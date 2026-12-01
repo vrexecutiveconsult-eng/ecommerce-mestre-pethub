@@ -654,6 +654,52 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleDeleteCatalog = async (
+    audit: CatalogAuditBreakdown
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!authSession) return { ok: false, error: 'Sessão expirada.' };
+    const res = await safeFetchJson<{
+      ok?: boolean;
+      catalogAudits?: CatalogAuditBreakdown[];
+      storeCompetitors?: RankingSeedCompetitor[];
+      error?: string;
+    }>('/api/catalogs', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authSession.token}`,
+        'Accept-Language': 'pt-BR,pt;q=0.9',
+      },
+      body: JSON.stringify({
+        storeName: audit.storeName,
+        tipoLoja: audit.tipoLoja,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'Falha ao remover catálogo da planilha Catalogo_Lojas.',
+      };
+    }
+    if (Array.isArray(res.data?.catalogAudits)) {
+      setCatalogAudits(res.data.catalogAudits);
+    } else {
+      setCatalogAudits((prev) =>
+        prev.filter(
+          (c) =>
+            !(
+              c.storeName.toLowerCase() === audit.storeName.toLowerCase() &&
+              c.tipoLoja === audit.tipoLoja
+            )
+        )
+      );
+    }
+    if (Array.isArray(res.data?.storeCompetitors)) {
+      setStoreCompetitors(res.data.storeCompetitors);
+    }
+    return { ok: true };
+  };
+
   const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedUrl = newUrl.trim();
@@ -1143,6 +1189,7 @@ export default function App() {
                 onUpdateListing={handleUpdateListing}
                 onDeleteListing={handleDeleteListing}
                 onDeleteFavorite={handleDeleteFavorite}
+                onDeleteCatalog={handleDeleteCatalog}
                 onOpenAddModal={(mode) => openAddModal(mode || 'anuncio_unico')}
               />
             )}

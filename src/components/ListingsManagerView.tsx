@@ -59,6 +59,9 @@ interface ListingsManagerViewProps {
   onDeleteFavorite?: (
     fav: FavoriteListingRecord
   ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteCatalog?: (
+    audit: CatalogAuditBreakdown
+  ) => Promise<{ ok: boolean; error?: string }>;
   onOpenAddModal: (defaultMode?: CatalogImportMode) => void;
 }
 
@@ -72,6 +75,7 @@ export function ListingsManagerView({
   onUpdateListing,
   onDeleteListing,
   onDeleteFavorite,
+  onDeleteCatalog,
   onOpenAddModal,
 }: ListingsManagerViewProps) {
   const [subTab, setSubTab] = useState<ManagerSubTab>('listings');
@@ -84,6 +88,10 @@ export function ListingsManagerView({
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteCatalogKey, setConfirmDeleteCatalogKey] = useState<string | null>(
+    null
+  );
+  const [busyCatalogKey, setBusyCatalogKey] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{
     type: 'ok' | 'error';
     text: string;
@@ -219,6 +227,32 @@ export function ListingsManagerView({
     });
   };
 
+  const handleConfirmDeleteCatalog = async (
+    audit: CatalogAuditBreakdown,
+    catKey: string
+  ) => {
+    if (!onDeleteCatalog) return;
+    setBusyCatalogKey(catKey);
+    const result = await onDeleteCatalog(audit);
+    setBusyCatalogKey(null);
+    setConfirmDeleteCatalogKey(null);
+
+    if (!result.ok) {
+      setActionFeedback({
+        type: 'error',
+        text:
+          result.error ||
+          `Não foi possível remover o catálogo "${audit.storeName}" da planilha Catalogo_Lojas.`,
+      });
+      return;
+    }
+
+    setActionFeedback({
+      type: 'ok',
+      text: `Catálogo "${audit.storeName}" (${audit.totalItens} itens) excluído da planilha Catalogo_Lojas.`,
+    });
+  };
+
   return (
     <section
       aria-label="Gestão Completa dos Meus Anúncios"
@@ -342,9 +376,14 @@ export function ListingsManagerView({
               </p>
             </div>
           ) : (
-            catalogAudits.map((audit) => (
+            catalogAudits.map((audit) => {
+              const catKey = `${audit.tipoLoja}-${audit.storeName}`;
+              const isConfirmingCat = confirmDeleteCatalogKey === catKey;
+              const isBusyCat = busyCatalogKey === catKey;
+              return (
               <article
-                key={`${audit.tipoLoja}-${audit.storeName}`}
+                key={catKey}
+                data-testid={`catalog-card-${audit.storeName}`}
                 className="glass-card rounded-2xl p-5 space-y-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#334155]/80 pb-4">
@@ -369,31 +408,71 @@ export function ListingsManagerView({
                     </h3>
                   </div>
 
-                  <div className="font-tabular flex flex-wrap items-center gap-5 text-xs">
-                    <div>
-                      <div className="text-slate-400">Vendas Período</div>
-                      <div className="mt-0.5 text-sm font-bold text-slate-100">
-                        {audit.totalVendasPeriodo.toLocaleString('pt-BR')} un.
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="font-tabular flex flex-wrap items-center gap-5 text-xs">
+                      <div>
+                        <div className="text-slate-400">Vendas Período</div>
+                        <div className="mt-0.5 text-sm font-bold text-slate-100">
+                          {audit.totalVendasPeriodo.toLocaleString('pt-BR')} un.
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">Faturamento Est.</div>
+                        <div className="mt-0.5 text-sm font-bold text-sky-300">
+                          {formatBrl(audit.faturamentoEstimadoTotal)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">Lucro Estimado</div>
+                        <div
+                          className={`mt-0.5 text-sm font-bold ${
+                            audit.lucroEstimadoTotal >= 0
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                          }`}
+                        >
+                          {formatBrl(audit.lucroEstimadoTotal)} ({audit.margemMediaEstimadaPct.toFixed(1)}%)
+                        </div>
                       </div>
                     </div>
-                    <div>
-                      <div className="text-slate-400">Faturamento Est.</div>
-                      <div className="mt-0.5 text-sm font-bold text-sky-300">
-                        {formatBrl(audit.faturamentoEstimadoTotal)}
+
+                    {onDeleteCatalog && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!isConfirmingCat ? (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCatalogKey(catKey)}
+                            data-testid={`delete-catalog-btn-${audit.storeName}`}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25 whitespace-nowrap shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Excluir Catálogo
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusyCat}
+                              onClick={() =>
+                                void handleConfirmDeleteCatalog(audit, catKey)
+                              }
+                              data-testid={`confirm-delete-catalog-btn-${audit.storeName}`}
+                              className="inline-flex min-h-[34px] items-center rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-rose-400 disabled:opacity-60 whitespace-nowrap shrink-0"
+                            >
+                              {isBusyCat ? 'Excluindo...' : 'Confirmar Exclusão'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusyCat}
+                              onClick={() => setConfirmDeleteCatalogKey(null)}
+                              className="inline-flex min-h-[34px] items-center rounded-xl border border-[#334155] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white"
+                            >
+                              Cancelar
+                            </button>
+                          </>
+                        )}
                       </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">Lucro Estimado</div>
-                      <div
-                        className={`mt-0.5 text-sm font-bold ${
-                          audit.lucroEstimadoTotal >= 0
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
-                        }`}
-                      >
-                        {formatBrl(audit.lucroEstimadoTotal)} ({audit.margemMediaEstimadaPct.toFixed(1)}%)
-                      </div>
-                    </div>
+                    )}
                   </div>
                 </div>
 
@@ -473,7 +552,8 @@ export function ListingsManagerView({
                   </div>
                 </div>
               </article>
-            ))
+              );
+            })
           )}
         </div>
       )}

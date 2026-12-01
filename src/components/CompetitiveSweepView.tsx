@@ -11,6 +11,7 @@ import {
   Search,
   Sparkles,
   Star,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -217,6 +218,7 @@ export function CompetitiveSweepView({
   const [sweepKpis, setSweepKpis] = useState<RadarKpis | null>(null);
   const [sweepSources, setSweepSources] = useState<string[]>([]);
   const [sweepGroundingUrls, setSweepGroundingUrls] = useState<string[]>([]);
+  const [deletingSweepKey, setDeletingSweepKey] = useState<string | null>(null);
 
   // Estados do Relatório Top Nicho por Categoria
   const [categoriaInput, setCategoriaInput] = useState('');
@@ -341,6 +343,66 @@ export function CompetitiveSweepView({
       });
     } finally {
       setHourlyLoading(false);
+    }
+  };
+
+  const handleDeleteSweepRow = async (
+    row: MarketSweepSummaryRow,
+    rowKey: string
+  ) => {
+    setDeletingSweepKey(rowKey);
+    setSweepError('');
+    try {
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        deletedRow?: number;
+        marketSweeps?: MarketSweepSummaryRow[];
+        error?: string;
+      }>(
+        '/api/sweep/history',
+        createBrazilRequestInit({
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            sheetRow: row.sheetRow,
+            dataHora: row.dataHora,
+            termoOuGrupo: row.termoOuGrupo,
+            marketplace: row.marketplace,
+          }),
+        })
+      );
+      if (!res.ok) {
+        setSweepError(
+          res.error || 'Não foi possível excluir o registro da planilha Varredura_Mercado.'
+        );
+        return;
+      }
+      if (Array.isArray(res.data?.marketSweeps)) {
+        onMarketSweepsUpdated?.(res.data.marketSweeps);
+      } else {
+        onMarketSweepsUpdated?.(
+          marketSweeps.filter(
+            (m) =>
+              !(
+                (row.sheetRow && m.sheetRow === row.sheetRow) ||
+                (m.dataHora === row.dataHora &&
+                  m.termoOuGrupo === row.termoOuGrupo &&
+                  m.marketplace === row.marketplace)
+              )
+          )
+        );
+      }
+      setHourlyFeedback({
+        ok: true,
+        text: `Registro "${row.termoOuGrupo}" (${row.dataHora}) removido da planilha Varredura_Mercado.`,
+      });
+    } catch {
+      setSweepError('Erro de conexão ao excluir histórico em Varredura_Mercado.');
+    } finally {
+      setDeletingSweepKey(null);
     }
   };
 
@@ -1024,7 +1086,8 @@ export function CompetitiveSweepView({
                       </th>
                       <th className="px-3 py-2 font-semibold">Lojas Preço Mínimo</th>
                       <th className="px-3 py-2 font-semibold">Lojas Preço Médio</th>
-                      <th className="pl-3 py-2 font-semibold">Lojas Preço Máximo</th>
+                      <th className="px-3 py-2 font-semibold">Lojas Preço Máximo</th>
+                      <th className="pl-3 py-2 text-right font-semibold">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="font-tabular divide-y divide-[#334155]/60 text-slate-200">
@@ -1033,9 +1096,11 @@ export function CompetitiveSweepView({
                       .reverse()
                       .map((row, idx) => {
                         const details = parseMarketSweepRowDetails(row);
+                        const rowKey = `${row.sheetRow ?? 'sr'}-${row.dataHora}-${row.termoOuGrupo}-${idx}`;
+                        const isDeleting = deletingSweepKey === rowKey;
                         return (
                           <tr
-                            key={`${row.dataHora}-${row.termoOuGrupo}-${idx}`}
+                            key={rowKey}
                             className="hover:bg-slate-800/35"
                           >
                             <td className="py-2.5 pr-3 font-sans">
@@ -1085,8 +1150,25 @@ export function CompetitiveSweepView({
                             <td className="max-w-[180px] px-3 py-2.5 font-sans text-[11px] text-sky-200">
                               {details.lojasMedTexto}
                             </td>
-                            <td className="max-w-[180px] pl-3 py-2.5 font-sans text-[11px] text-amber-200">
+                            <td className="max-w-[180px] px-3 py-2.5 font-sans text-[11px] text-amber-200">
                               {details.lojasMaxTexto}
+                            </td>
+                            <td className="pl-3 py-2.5 text-right font-sans whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => void handleDeleteSweepRow(row, rowKey)}
+                                data-testid={`delete-sweep-history-${idx}`}
+                                aria-label={`Excluir histórico de ${row.termoOuGrupo}`}
+                                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-60"
+                              >
+                                {isDeleting ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                                {isDeleting ? 'Excluindo...' : 'Excluir'}
+                              </button>
                             </td>
                           </tr>
                         );

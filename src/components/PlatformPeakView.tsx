@@ -38,7 +38,15 @@ function buildSmoothCurvePath(points: Array<{ x: number; y: number }>): string {
   return d;
 }
 
-function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
+function PlatformPeakChart({
+  series,
+  usaDemandaEstimada = false,
+  termo = '',
+}: {
+  series: PlatformPeakHourPoint[];
+  usaDemandaEstimada?: boolean;
+  termo?: string;
+}) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   if (series.length === 0) {
@@ -60,7 +68,10 @@ function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
   const slotW = innerW / series.length;
   const barW = Math.max(8, Math.min(20, slotW * 0.46));
 
-  const maxSales = Math.max(4, ...series.map((s) => s.vendasHistorico));
+  const getBarValue = (pt: PlatformPeakHourPoint) =>
+    usaDemandaEstimada ? pt.demandaEstimadaUn ?? 0 : pt.vendasHistorico;
+
+  const maxSales = Math.max(4, ...series.map((s) => getBarValue(s)));
   const scaledMaxSales = Math.ceil(maxSales / 4) * 4;
 
   const lineCoords = series.map((pt, idx) => ({
@@ -76,6 +87,9 @@ function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
       : '';
 
   const activePoint = hoveredIdx !== null ? series[hoveredIdx] : null;
+  const barMetricLabel = usaDemandaEstimada
+    ? 'Demanda Est. Mercado BR (un./h)'
+    : 'Vendas Reais Historico_Hora (un.)';
 
   return (
     <div className="glass-card rounded-2xl p-6">
@@ -83,16 +97,23 @@ function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
         <div>
           <h2 className="font-display text-lg font-semibold text-slate-100">
             Curva de Pico de Compradores (00h–23h · Brasília)
+            {termo.trim() && (
+              <span className="ml-2 text-sm font-medium text-sky-300">
+                · &ldquo;{termo.trim()}&rdquo;
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-400">
-            Barras verdes: vendas reais em Historico_Hora · Linha âmbar: índice de demanda de compradores no Brasil (0–100)
+            {usaDemandaEstimada
+              ? `Barras verdes: volume estimado de pedidos/hora para "${termo || 'o nicho'}" no Brasil · Linha âmbar: índice de demanda (0–100)`
+              : 'Barras verdes: vendas reais em Historico_Hora · Linha âmbar: índice de demanda de compradores no Brasil (0–100)'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-5 text-xs font-medium text-slate-300">
           <span className="flex items-center gap-2 whitespace-nowrap">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-400" />
-            Vendas Reais (un.)
+            {barMetricLabel}
           </span>
           <span className="flex items-center gap-2 whitespace-nowrap">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-amber-400" />
@@ -154,7 +175,8 @@ function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
 
           {series.map((pt, idx) => {
             const centerX = padL + idx * slotW + slotW / 2;
-            const barH = (Math.max(0, pt.vendasHistorico) / scaledMaxSales) * innerH;
+            const barVal = getBarValue(pt);
+            const barH = (Math.max(0, barVal) / scaledMaxSales) * innerH;
             const barY = padT + innerH - barH;
             const isActive = hoveredIdx === idx;
             return (
@@ -166,7 +188,7 @@ function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
                   height={Math.max(2, barH)}
                   rx={3}
                   fill={isActive ? '#34D399' : '#10B981'}
-                  fillOpacity={pt.vendasHistorico > 0 ? 0.85 : 0.2}
+                  fillOpacity={barVal > 0 ? 0.85 : 0.2}
                 />
                 {idx % 2 === 0 && (
                   <text
@@ -238,7 +260,8 @@ function PlatformPeakChart({ series }: { series: PlatformPeakHourPoint[] }) {
             <span className="font-semibold text-sky-300">{activePoint.hora}</span>
             <span aria-hidden="true">·</span>
             <span className="text-emerald-300">
-              Vendas Reais: {activePoint.vendasHistorico} un.
+              {usaDemandaEstimada ? 'Demanda Mercado Est.:' : 'Vendas Reais:'}{' '}
+              {getBarValue(activePoint)} un./h
             </span>
             <span aria-hidden="true">·</span>
             <span className="text-amber-300">
@@ -492,10 +515,19 @@ export function PlatformPeakView({
 
             <div className="glass-card rounded-2xl p-5">
               <div className="text-xs font-medium text-slate-400">
-                Vendas Reais Historico_Hora
+                {report.usaDemandaEstimada
+                  ? 'Volume Projetado 24h (BR)'
+                  : 'Vendas Reais Historico_Hora'}
               </div>
               <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
-                {report.totalVendasHistorico.toLocaleString('pt-BR')} un.
+                {(report.usaDemandaEstimada
+                  ? report.serieHoraria.reduce(
+                      (acc, r) => acc + (r.demandaEstimadaUn ?? 0),
+                      0
+                    )
+                  : report.totalVendasHistorico
+                ).toLocaleString('pt-BR')}{' '}
+                un.
               </div>
               <div className="mt-1 truncate text-xs text-slate-400">
                 {report.fonteDados}
@@ -503,7 +535,11 @@ export function PlatformPeakView({
             </div>
           </div>
 
-          <PlatformPeakChart series={report.serieHoraria} />
+          <PlatformPeakChart
+            series={report.serieHoraria}
+            usaDemandaEstimada={report.usaDemandaEstimada}
+            termo={report.termo}
+          />
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             <div className="glass-card rounded-2xl p-5 lg:col-span-5 space-y-4">
@@ -550,7 +586,7 @@ export function PlatformPeakView({
                     <tr className="border-b border-[#334155] text-slate-400">
                       <th className="py-2 pr-3 font-semibold">Hora</th>
                       <th className="px-3 py-2 text-right font-semibold">
-                        Vendas Reais
+                        {report.usaDemandaEstimada ? 'Demanda Est.' : 'Vendas Reais'}
                       </th>
                       <th className="px-3 py-2 text-right font-semibold">
                         Índice BR
@@ -565,7 +601,11 @@ export function PlatformPeakView({
                           {row.hora}
                         </td>
                         <td className="px-3 py-2 text-right text-emerald-300">
-                          {row.vendasHistorico} un.
+                          {(report.usaDemandaEstimada
+                            ? row.demandaEstimadaUn ?? 0
+                            : row.vendasHistorico
+                          ).toLocaleString('pt-BR')}{' '}
+                          un.
                         </td>
                         <td className="px-3 py-2 text-right text-amber-300">
                           {row.indiceBuscaBrasil}/100

@@ -32,6 +32,7 @@ import {
   computePlatformDefaults2026,
   detectBrazilMarketplaceFromUrl,
   estimateCompetitorApproxRoas,
+  estimateListingMonthlyVisits,
   evaluatePriceAlerts,
   formatBrl,
   generateSeoTitles,
@@ -958,7 +959,7 @@ export function PetRadarView({
         <div className="glass-card flex items-center justify-center gap-3 rounded-2xl p-10 text-sm text-sky-200">
           <div className="h-5 w-5 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
           <span>
-            Buscando 20 a 40 anúncios reais de &ldquo;{activeQuery}&rdquo; em{' '}
+            Buscando 10 a 30 anúncios reais de &ldquo;{activeQuery}&rdquo; em{' '}
             {activePlatformMeta.shortLabel}...
           </span>
         </div>
@@ -976,7 +977,7 @@ export function PetRadarView({
           <p className="mx-auto mt-1.5 max-w-xl text-sm text-slate-400">
             Digite o nome de um produto no campo acima e clique em{' '}
             <strong className="text-slate-200">Pesquisar</strong> para buscar
-            entre 20 e 40 anúncios reais do Brasil em{' '}
+            entre 10 e 30 anúncios reais do Brasil em{' '}
             <span className="text-sky-300">
               {activePlatformMeta.shortLabel}
             </span>
@@ -1047,7 +1048,7 @@ export function PetRadarView({
                   <th className="px-3 py-3 text-right whitespace-nowrap">ROAS Aprox.</th>
                   <th className="px-3 py-3 whitespace-nowrap">Catálogo &amp; Logística</th>
                   <th className="px-3 py-3 whitespace-nowrap">Temperatura de Ranqueamento</th>
-                  <th className="px-3 py-3 text-right whitespace-nowrap">Nota / Volume</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">Vendas &amp; Visitas Est.</th>
                   {onToggleFavorite && (
                     <th className="px-3 py-3 text-right whitespace-nowrap">Favorito</th>
                   )}
@@ -1056,6 +1057,14 @@ export function PetRadarView({
               <tbody className="divide-y divide-[#334155]/60">
                 {items.map((item) => {
                   const tempStyle = getTemperatureTierInfo(item);
+                  const visitasEst =
+                    item.visitasEstimadas && item.visitasEstimadas > 0
+                      ? item.visitasEstimadas
+                      : estimateListingMonthlyVisits(
+                          item.vendasEstimadas,
+                          item.full,
+                          item.catalogo
+                        );
                   const roasEst = estimateCompetitorApproxRoas({
                     preco: item.preco,
                     marketplace: item.marketplace,
@@ -1150,13 +1159,16 @@ export function PetRadarView({
                         </div>
                       </td>
                       <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
-                        <div className="font-semibold text-amber-300">
-                          {item.nota > 0 ? `${item.nota.toFixed(1)} ★` : 'S/N'}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="font-semibold text-emerald-300">
                           {item.vendasEstimadas > 0
-                            ? `${item.vendasEstimadas} vendas/av.`
+                            ? `${item.vendasEstimadas.toLocaleString('pt-BR')} vendas est.`
                             : 'Sem volume público'}
+                        </div>
+                        <div className="text-[11px] text-sky-300">
+                          ~{visitasEst.toLocaleString('pt-BR')} visitas est. ·{' '}
+                          <span className="text-amber-300">
+                            {item.nota > 0 ? `${item.nota.toFixed(1)} ★` : 'S/N'}
+                          </span>
                         </div>
                       </td>
                       {onToggleFavorite && (

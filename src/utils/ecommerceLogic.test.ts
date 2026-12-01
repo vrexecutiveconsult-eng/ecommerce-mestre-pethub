@@ -1934,4 +1934,64 @@ test('normalizeMarketTrendsReport builds Brazil .com.br URLs and preserves risin
   );
 });
 
+import {
+  buildDynamicBrazilPeakProfile,
+  buildMultiVariantBrazilMarketListings,
+  estimateListingMonthlyVisits,
+} from './ecommerceLogic';
+
+test('buildMultiVariantBrazilMarketListings generates multiple distinct SKUs with varied Min/Med/Max prices and visits', () => {
+  const variants = buildMultiVariantBrazilMarketListings(
+    'Sachê pedigree',
+    'mercadolivre',
+    15
+  );
+  assert.ok(variants.length >= 12);
+  const prices = new Set(variants.map((v) => v.preco));
+  const titles = new Set(variants.map((v) => v.titulo));
+  const sellers = new Set(variants.map((v) => v.vendedor));
+  assert.ok(prices.size >= 10, 'Precos devem variar entre faixas Mín/Méd/Máx');
+  assert.equal(titles.size, variants.length);
+  assert.ok(sellers.size >= 8);
+  for (const item of variants) {
+    assert.ok(!/oferta padr[aã]o/i.test(item.titulo));
+    assert.ok(matchesSearchQueryStrictly('Sachê pedigree', item.titulo));
+    assert.ok(item.visitasEstimadas > item.vendasEstimadas);
+    assert.ok(
+      item.visitasEstimadas >=
+        estimateListingMonthlyVisits(item.vendasEstimadas, item.full, item.catalogo)
+    );
+  }
+});
+
+test('buildDynamicBrazilPeakProfile produces distinct 24h curves and peak windows for Caneta vs Ração', () => {
+  const caneta = buildDynamicBrazilPeakProfile('todos', 'Caneta');
+  const racao = buildDynamicBrazilPeakProfile('todos', 'Ração');
+
+  assert.equal(caneta.indicesBusca24h.length, 24);
+  assert.equal(racao.indicesBusca24h.length, 24);
+  assert.equal(caneta.demandaEstimada24h.length, 24);
+  assert.notDeepEqual(caneta.indicesBusca24h, racao.indicesBusca24h);
+  assert.notEqual(caneta.janelaOuro, racao.janelaOuro);
+  assert.ok(caneta.resumoEstrategico.includes('Caneta'));
+  assert.ok(racao.resumoEstrategico.includes('Ração'));
+});
+
+test('buildHourlyPlatformSalesSeries returns zero sales when searched free keyword matches zero user listings', () => {
+  const sample: MonitoredListing[] = [
+    {
+      ...INITIAL_LISTINGS[0],
+      id: 'ml-pet-1',
+      marketplace: 'Mercado Livre',
+      grupoProduto: 'Ração Cães',
+      titulo: 'Ração Golden Formula Cães Adultos 15kg',
+      vendasPorHora: Array.from({ length: 24 }, () => 3),
+    },
+  ];
+  const unmatched = buildHourlyPlatformSalesSeries(sample, 'todos', 'Caneta');
+  assert.equal(unmatched.matchedListingsCount, 0);
+  assert.equal(unmatched.totalVendas, 0);
+});
+
+
 
