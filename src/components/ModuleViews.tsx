@@ -1,30 +1,64 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Save,
   Search,
   Sparkles,
+  Star,
   TrendingUp,
 } from 'lucide-react';
 import {
+  AdFactoryQualityScoreBreakdown,
+  AdFactoryStrategyOutput,
+  AdRescueDiagnosisResult,
   analyzeListingDiagnostic,
+  BRAZIL_AI_SYSTEM_INSTRUCTION,
   buildComparativeRows,
+  buildFallbackAdRescueDiagnosis,
   buildHourlyBattleSeries,
+  calculateAdFactoryQualityScore,
   calculateKpis,
   calculatePricingBreakdown,
+  calculateRadarKpis,
+  cleanAdRescueCopyText,
   computePlatformDefaults2026,
+  detectBrazilMarketplaceFromUrl,
+  estimateCompetitorApproxRoas,
+  evaluatePriceAlerts,
   formatBrl,
   generateSeoTitles,
+  isAllowedBrazilMarketplaceUrl,
+  loadMonitoringPreferences,
+  loadPriceBandRules,
   MarketplaceName,
+  matchesRadarPlatformUrl,
+  matchesSearchQueryStrictly,
   MonitoredListing,
+  MonitoringPreferences,
+  normalizeFavoriteListingUrl,
   Platform2026,
+  PriceAlertNotification,
+  PriceBandRule,
+  RADAR_PLATFORM_TABS,
+  RadarListing,
+  RadarPlatformTab,
+  RadarSentimentAnalysis,
+  safeFetchJson,
+  truncateSeoTitle60,
 } from '../utils/ecommerceLogic';
-import { PET_RADAR_SEED } from '../data/petSeedData';
+import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 import { HourlyBattleChart } from './HourlyBattleChart';
 import { MarginGauge } from './MarginGauge';
+import { MonitoringPreferencesCard } from './MonitoringPreferencesCard';
+import { SentimentCloudChart } from './SentimentCloudChart';
 
 const PLATFORMS: Platform2026[] = [
   'Mercado Livre Clássico (12%)',
@@ -37,11 +71,17 @@ const PLATFORMS: Platform2026[] = [
 interface PeakBattleViewProps {
   listings: MonitoredListing[];
   onOpenAddModal: () => void;
+  onForceCollect?: () => Promise<void> | void;
+  forceCollecting?: boolean;
+  collectFeedback?: { ok: boolean; text: string } | null;
 }
 
 export function PeakBattleView({
   listings,
   onOpenAddModal,
+  onForceCollect,
+  forceCollecting = false,
+  collectFeedback = null,
 }: PeakBattleViewProps) {
   const [selectedGroup, setSelectedGroup] = useState<string>('Todos');
 
@@ -92,15 +132,43 @@ export function PeakBattleView({
         </h2>
         <p className="mx-auto mt-2 max-w-md text-sm text-slate-400">
           Cadastre o link do seu anúncio ou concorrente para acompanhar vendas
-          horárias, estoque e lucro líquido.
+          horárias reais (Historico_Hora), estoque e lucro líquido.
         </p>
-        <button
-          type="button"
-          onClick={onOpenAddModal}
-          className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
-        >
-          Adicionar Primeiro Anúncio
-        </button>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenAddModal}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
+          >
+            Adicionar Primeiro Anúncio
+          </button>
+          {onForceCollect && (
+            <button
+              type="button"
+              disabled={forceCollecting}
+              onClick={() => void onForceCollect()}
+              data-testid="force-collect-empty-btn"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${forceCollecting ? 'animate-spin' : ''}`}
+              />
+              {forceCollecting ? 'Coletando .com.br...' : '🔄 Forçar Coleta Agora'}
+            </button>
+          )}
+        </div>
+        {collectFeedback && (
+          <div
+            role={collectFeedback.ok ? 'status' : 'alert'}
+            className={`mx-auto mt-4 max-w-lg rounded-xl border px-4 py-2.5 text-xs ${
+              collectFeedback.ok
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+            }`}
+          >
+            {collectFeedback.text}
+          </div>
+        )}
       </div>
     );
   }
@@ -129,15 +197,45 @@ export function PeakBattleView({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCsv}
-          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#334155] bg-slate-900/70 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-sky-400/60 hover:text-white whitespace-nowrap shrink-0"
-        >
-          <Download className="h-4 w-4 text-sky-400" />
-          Exportar Relatório
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onForceCollect && (
+            <button
+              type="button"
+              disabled={forceCollecting}
+              onClick={() => void onForceCollect()}
+              data-testid="force-collect-now-btn"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${forceCollecting ? 'animate-spin' : ''}`}
+              />
+              {forceCollecting ? 'Coletando .com.br...' : '🔄 Forçar Coleta Agora'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#334155] bg-slate-900/70 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-sky-400/60 hover:text-white whitespace-nowrap shrink-0"
+          >
+            <Download className="h-4 w-4 text-sky-400" />
+            Exportar Relatório
+          </button>
+        </div>
       </div>
+
+      {collectFeedback && (
+        <div
+          role={collectFeedback.ok ? 'status' : 'alert'}
+          className={`rounded-2xl border px-4 py-3 text-xs ${
+            collectFeedback.ok
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+          }`}
+        >
+          {collectFeedback.text}
+        </div>
+      )}
 
       {/* 4 KPIs Glassmorphism */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -201,13 +299,36 @@ export function PeakBattleView({
 
 export function ComparativeAlertsView({
   listings,
+  priceBandRules: externalBandRules,
+  onSavePriceBandRules,
+  priceAlerts: externalPriceAlerts,
 }: {
   listings: MonitoredListing[];
+  priceBandRules?: Record<string, PriceBandRule>;
+  onSavePriceBandRules?: (next: Record<string, PriceBandRule>) => void;
+  priceAlerts?: PriceAlertNotification[];
 }) {
   const [search, setSearch] = useState('');
   const [filterAlert, setFilterAlert] = useState<'todos' | 'alertas'>('todos');
+  const [preferences, setPreferences] = useState<MonitoringPreferences>(() =>
+    loadMonitoringPreferences()
+  );
+  const [internalBandRules, setInternalBandRules] = useState<
+    Record<string, PriceBandRule>
+  >(() => loadPriceBandRules());
 
-  const rows = buildComparativeRows(listings).filter((row) => {
+  const activeBandRules = externalBandRules ?? internalBandRules;
+  const handleUpdateBandRules = onSavePriceBandRules ?? setInternalBandRules;
+
+  const activePriceAlerts =
+    externalPriceAlerts ?? evaluatePriceAlerts(listings, activeBandRules);
+
+  const allComparativeRows = buildComparativeRows(listings, preferences);
+  const activeAlertsCount = allComparativeRows.filter(
+    (row) => row.alertaNivel !== 'estavel'
+  ).length;
+
+  const rows = allComparativeRows.filter((row) => {
     const matchesSearch = row.grupoProduto
       .toLowerCase()
       .includes(search.trim().toLowerCase());
@@ -216,8 +337,32 @@ export function ComparativeAlertsView({
     return matchesSearch && matchesFilter;
   });
 
+  if (listings.length === 0) {
+    return (
+      <div className="glass-card rounded-2xl p-10 text-center">
+        <h2 className="font-display text-lg font-semibold text-slate-100">
+          Nenhum anúncio configurado para comparação
+        </h2>
+        <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-400">
+          Adicione seu anúncio e os links concorrentes (.com.br) para ativar a
+          comparação automática de preço, estoque e Buy Box.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
+      <MonitoringPreferencesCard
+        listings={listings}
+        preferences={preferences}
+        onChangePreferences={setPreferences}
+        priceBandRules={activeBandRules}
+        onSavePriceBandRules={handleUpdateBandRules}
+        activeComparativeAlertsCount={activeAlertsCount}
+        activePriceAlerts={activePriceAlerts}
+      />
+
       <div className="glass-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
         <div className="relative min-w-[240px] flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -264,6 +409,7 @@ export function ComparativeAlertsView({
               <th className="px-4 py-3.5">Grupo de Produto</th>
               <th className="px-4 py-3.5 text-right">Meu Preço</th>
               <th className="px-4 py-3.5 text-right">Concorrente</th>
+              <th className="px-4 py-3.5 text-right whitespace-nowrap">ROAS Aprox. (Conc.)</th>
               <th className="px-4 py-3.5 text-right">Vendas (Meu / Conc)</th>
               <th className="px-4 py-3.5">Pico</th>
               <th className="px-4 py-3.5">Full · Catálogo</th>
@@ -271,7 +417,20 @@ export function ComparativeAlertsView({
             </tr>
           </thead>
           <tbody className="divide-y divide-[#334155]/60">
-            {rows.map((row) => (
+            {rows.map((row) => {
+              const concRoas =
+                row.concPreco > 0
+                  ? estimateCompetitorApproxRoas({
+                      preco: row.concPreco,
+                      marketplace: row.marketplace,
+                      full: row.meuFull,
+                      catalogo: row.meuCatalogo,
+                      vendasEstimadas: row.vendasConc,
+                      precoReferenciaMercado:
+                        row.meuPreco > 0 ? row.meuPreco : row.concPreco,
+                    })
+                  : null;
+              return (
               <tr
                 key={row.grupoProduto}
                 className="transition-colors hover:bg-slate-800/35"
@@ -289,6 +448,21 @@ export function ComparativeAlertsView({
                 </td>
                 <td className="font-tabular px-4 py-3.5 text-right font-semibold text-amber-300">
                   {row.concPreco > 0 ? formatBrl(row.concPreco) : '—'}
+                </td>
+                <td className="font-tabular px-4 py-3.5 text-right whitespace-nowrap">
+                  {concRoas ? (
+                    <div>
+                      <div className="font-bold text-amber-300">
+                        ~{concRoas.roasAproximado.toFixed(1)}x
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        ACOS {concRoas.acosAproximadoPct.toFixed(1)}% ·{' '}
+                        {concRoas.nivelEscalaAds}
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-slate-500">—</span>
+                  )}
                 </td>
                 <td className="font-tabular px-4 py-3.5 text-right text-slate-200">
                   {row.vendasMeu} / {row.vendasConc} un.
@@ -327,56 +501,390 @@ export function ComparativeAlertsView({
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
+
+      {/* Notificações Ativas de Alertas de Preço e Estoque Crítico */}
+      {activePriceAlerts.length > 0 && (
+        <section
+          aria-labelledby="price-notifications-title"
+          className="glass-card rounded-2xl border border-rose-500/40 p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#334155]/70 pb-3">
+            <div className="flex items-center gap-2.5">
+              <BellRing className="h-4 w-4 text-rose-400" />
+              <h2
+                id="price-notifications-title"
+                className="font-display text-sm font-semibold text-slate-100"
+              >
+                Notificações de Preço Ativas ({activePriceAlerts.length})
+              </h2>
+            </div>
+            <span className="text-xs text-slate-400">
+              Disparos refinados por Faixa de Preço Ideal e Estoque Crítico
+            </span>
+          </div>
+
+          <ul className="mt-3 space-y-2">
+            {activePriceAlerts.map((alert) => {
+              const badgeLabel =
+                alert.breachType === 'below_min'
+                  ? 'Abaixo do Mínimo'
+                  : alert.breachType === 'above_max'
+                  ? 'Acima do Máximo'
+                  : alert.breachType === 'critical_stock_competitor'
+                  ? 'Concorrente Estoque Crítico'
+                  : 'Meu Estoque Crítico';
+              const badgeClass =
+                alert.breachType === 'below_min'
+                  ? 'text-rose-400'
+                  : alert.breachType === 'above_max'
+                  ? 'text-emerald-400'
+                  : 'text-amber-300';
+
+              return (
+                <li
+                  key={alert.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#334155]/80 bg-slate-900/70 px-4 py-3 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-slate-100">
+                      {alert.grupoProduto} ·{' '}
+                      <span className="text-sky-300">{alert.marketplace}</span>
+                    </div>
+                    <div className="mt-0.5 text-slate-300">{alert.message}</div>
+                  </div>
+                  <span
+                    className={`font-tabular shrink-0 font-semibold ${badgeClass}`}
+                  >
+                    {badgeLabel}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
 
-export function PetRadarView() {
-  const [query, setQuery] = useState('');
+function getTemperatureTierInfo(listing: RadarListing): {
+  badgeClass: string;
+  barClass: string;
+  textClass: string;
+  description: string;
+} {
+  if (listing.temperaturaNivel === 'muito_quente') {
+    return {
+      badgeClass: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+      barClass: 'bg-gradient-to-r from-amber-400 via-orange-500 to-emerald-400',
+      textClass: 'text-emerald-300',
+      description: 'Líder de algoritmo / Alta conversão',
+    };
+  }
+  if (listing.temperaturaNivel === 'morno') {
+    return {
+      badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+      barClass: 'bg-gradient-to-r from-sky-400 to-amber-400',
+      textClass: 'text-amber-300',
+      description: 'Bom giro / Disputável',
+    };
+  }
+  return {
+    badgeClass: 'border-sky-500/35 bg-sky-500/10 text-sky-300',
+    barClass: 'bg-sky-500/80',
+    textClass: 'text-sky-300',
+    description: 'Baixa relevância / Pouco tráfego',
+  };
+}
 
-  const filtered = PET_RADAR_SEED.filter(
-    (item) =>
-      !query.trim() ||
-      item.titulo.toLowerCase().includes(query.trim().toLowerCase()) ||
-      item.keywordGroup.toLowerCase().includes(query.trim().toLowerCase())
-  );
+export function PetRadarView({
+  authToken,
+  onSendInsightsToFactory,
+  favoriteUrls,
+  onToggleFavorite,
+  favoriteBusyUrl,
+}: {
+  authToken?: string;
+  onSendInsightsToFactory?: (payload: FactoryPrefillPayload) => void;
+  favoriteUrls?: Set<string>;
+  onToggleFavorite?: (item: {
+    titulo: string;
+    url: string;
+    marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu';
+    vendedor?: string;
+    preco: number;
+    qtdFotos?: number;
+    nota?: number;
+    full?: boolean;
+    catalogo?: boolean;
+  }) => Promise<void> | void;
+  favoriteBusyUrl?: string | null;
+}) {
+  const [queryInput, setQueryInput] = useState('');
+  const [activeQuery, setActiveQuery] = useState('');
+  const [platform, setPlatform] = useState<RadarPlatformTab>('mercadolivre');
+  const [items, setItems] = useState<RadarListing[]>([]);
+  const [hasSearched, setHasSearched] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sourcesUsed, setSourcesUsed] = useState<string[]>([]);
+  const [groundingUrls, setGroundingUrls] = useState<string[]>([]);
+  const [sentiment, setSentiment] = useState<RadarSentimentAnalysis | null>(null);
+  const [sentimentLoading, setSentimentLoading] = useState(false);
+  const [sentimentError, setSentimentError] = useState<string | null>(null);
+  const [abortController, setAbortController] =
+    useState<AbortController | null>(null);
 
-  const ticketMedio =
-    filtered.length > 0
-      ? filtered.reduce((acc, i) => acc + i.preco, 0) / filtered.length
-      : 0;
-  const pctFull =
-    filtered.length > 0
-      ? (filtered.filter((i) => i.full).length / filtered.length) * 100
-      : 0;
-  const pctCatalogo =
-    filtered.length > 0
-      ? (filtered.filter((i) => i.catalogo).length / filtered.length) * 100
+  const processListingCommentsWithGemini = async (
+    targetTerm: string,
+    targetPlatform: RadarPlatformTab,
+    targetItems: RadarListing[],
+    signal?: AbortSignal
+  ) => {
+    if (!targetTerm || targetItems.length === 0) {
+      setSentiment(null);
+      setSentimentError(null);
+      return;
+    }
+
+    setSentimentLoading(true);
+    setSentimentError(null);
+    const res = await safeFetchJson<{
+      sentiment?: RadarSentimentAnalysis;
+      error?: string;
+    }>('/api/radar/sentiment', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept-Language': 'pt-BR,pt;q=0.9',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify({
+        query: targetTerm,
+        platform: targetPlatform,
+        items: targetItems.slice(0, 15).map((item) => ({
+          titulo: item.titulo,
+          url: item.url,
+          marketplace: item.marketplace,
+          nota: item.nota,
+        })),
+      }),
+      signal,
+    });
+
+    if (res.aborted) return;
+    setSentimentLoading(false);
+
+    if (!res.ok || !res.data?.sentiment) {
+      setSentiment(null);
+      setSentimentError(
+        res.error ||
+          'Não foi possível gerar a análise de sentimento nos marketplaces BR.'
+      );
+      return;
+    }
+
+    setSentiment(res.data.sentiment);
+  };
+
+  const runRadarSearch = async (
+    rawTerm: string,
+    targetPlatform: RadarPlatformTab
+  ) => {
+    const cleanTerm = rawTerm.trim();
+    if (cleanTerm.length < 2) {
+      setErrorMsg(
+        'Digite pelo menos 2 caracteres do produto para pesquisar no Brasil.'
+      );
+      return;
+    }
+
+    if (abortController) {
+      abortController.abort();
+    }
+    const controller = new AbortController();
+    setAbortController(controller);
+
+    setActiveQuery(cleanTerm);
+    setHasSearched(true);
+    setLoading(true);
+    setErrorMsg(null);
+    setSentiment(null);
+    setSentimentError(null);
+
+    const res = await safeFetchJson<{
+      items?: RadarListing[];
+      sourcesUsed?: string[];
+      groundingUrls?: string[];
+      error?: string;
+    }>('/api/radar/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept-Language': 'pt-BR,pt;q=0.9',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify({
+        query: cleanTerm,
+        platform: targetPlatform,
+      }),
+      signal: controller.signal,
+    });
+
+    if (res.aborted) {
+      return;
+    }
+    setLoading(false);
+
+    if (!res.ok || !res.data) {
+      setItems([]);
+      setSourcesUsed([]);
+      setGroundingUrls([]);
+      setErrorMsg(
+        res.error ||
+          'Não foi possível concluir a busca real nos marketplaces brasileiros.'
+      );
+      return;
+    }
+
+    const payload = res.data;
+    const verifiedItems = (Array.isArray(payload.items) ? payload.items : [])
+      .filter(
+        (item) =>
+          matchesRadarPlatformUrl(item.url, targetPlatform) &&
+          matchesSearchQueryStrictly(cleanTerm, item.titulo)
+      )
+      .slice(0, 40)
+      .map((item, idx) => ({ ...item, posicao: idx + 1 }));
+
+    setItems(verifiedItems);
+    setSourcesUsed(
+      Array.isArray(payload.sourcesUsed) ? payload.sourcesUsed : []
+    );
+    setGroundingUrls(
+      (Array.isArray(payload.groundingUrls) ? payload.groundingUrls : []).filter(
+        (u) => matchesRadarPlatformUrl(u, targetPlatform)
+      )
+    );
+
+    if (verifiedItems.length > 0) {
+      void processListingCommentsWithGemini(
+        cleanTerm,
+        targetPlatform,
+        verifiedItems,
+        controller.signal
+      );
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runRadarSearch(queryInput, platform);
+  };
+
+  const handleSelectPlatform = (nextPlatform: RadarPlatformTab) => {
+    setPlatform(nextPlatform);
+    const termToUse = (queryInput.trim() || activeQuery.trim());
+    if (hasSearched && termToUse.length >= 2) {
+      void runRadarSearch(termToUse, nextPlatform);
+    }
+  };
+
+  const activePlatformMeta =
+    RADAR_PLATFORM_TABS.find((t) => t.id === platform) ||
+    RADAR_PLATFORM_TABS[0];
+  const kpis = calculateRadarKpis(items);
+  const avgRadarRoas =
+    items.length > 0
+      ? Number(
+          (
+            items.reduce(
+              (acc, it) =>
+                acc +
+                estimateCompetitorApproxRoas({
+                  preco: it.preco,
+                  marketplace: it.marketplace,
+                  full: it.full,
+                  catalogo: it.catalogo,
+                  nota: it.nota,
+                  vendasEstimadas: it.vendasEstimadas,
+                  precoReferenciaMercado: kpis.ticketMedio,
+                }).roasAproximado,
+              0
+            ) / items.length
+          ).toFixed(1)
+        )
       : 0;
 
   return (
     <div className="space-y-6">
       <div className="glass-card rounded-2xl p-5">
-        <label
-          htmlFor="radar-query"
-          className="mb-2 block text-xs font-medium text-slate-400"
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor="radar-query"
+            className="block text-xs font-medium text-slate-300"
+          >
+            Pesquisar produto real no Brasil (Nicho Livre · pt-BR · R$)
+          </label>
+          <span className="text-[11px] font-medium text-sky-300">
+            Somente domínios .com.br ({activePlatformMeta.domainLabel})
+          </span>
+        </div>
+
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-col gap-3 sm:flex-row sm:items-center"
         >
-          Buscar palavra-chave no nicho Pet
-        </label>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            id="radar-query"
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ex: tapete higienico, racao golden, areia silica..."
-            className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/75 pl-10 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-          />
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              id="radar-query"
+              type="text"
+              value={queryInput}
+              onChange={(e) => setQueryInput(e.target.value)}
+              placeholder="Ex: Air Fryer 5L, Tênis Corrida, Ração Golden 15kg, Fone Bluetooth..."
+              className="min-h-[44px] w-full rounded-xl border border-[#334155] bg-slate-900/75 pl-10 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <Search className="h-4 w-4" />
+            {loading ? 'Minerando...' : 'Pesquisar'}
+          </button>
+        </form>
+
+        <div
+          role="tablist"
+          aria-label="Seletor de plataforma brasileira"
+          className="mt-4 flex flex-wrap gap-2"
+        >
+          {RADAR_PLATFORM_TABS.map((tab) => {
+            const isActive = platform === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => handleSelectPlatform(tab.id)}
+                className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+                  isActive
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200 shadow-sm shadow-sky-500/10'
+                    : 'border-[#334155] bg-slate-900/60 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -385,75 +893,350 @@ export function PetRadarView() {
           <div className="text-xs font-medium text-slate-400">
             Ticket Médio Minerado
           </div>
-          <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
-            {formatBrl(ticketMedio)}
+          <div
+            data-testid="radar-kpi-ticket"
+            className="font-tabular mt-2 text-2xl font-bold text-slate-50"
+          >
+            {formatBrl(kpis.ticketMedio)}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            {filtered.length} anúncios na amostra
+            {kpis.total > 0
+              ? `${kpis.total} anúncios reais · Faixa ${formatBrl(kpis.minPreco)} – ${formatBrl(kpis.maxPreco)}`
+              : 'Aguardando pesquisa'}
           </div>
         </div>
         <div className="glass-card glass-card-interactive rounded-2xl p-6">
           <div className="text-xs font-medium text-slate-400">
-            Penetração FULL
+            Penetração FULL (%)
           </div>
-          <div className="font-tabular mt-2 text-2xl font-bold text-emerald-400">
-            {pctFull.toFixed(0)}%
+          <div
+            data-testid="radar-kpi-full"
+            className="font-tabular mt-2 text-2xl font-bold text-emerald-400"
+          >
+            {kpis.pctFull.toFixed(1)}%
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            Logística fulfillment ativa
+            {kpis.total > 0
+              ? 'Logística fulfillment ativa na amostra'
+              : 'Calculado sobre os anúncios retornados'}
           </div>
         </div>
         <div className="glass-card glass-card-interactive rounded-2xl p-6">
           <div className="text-xs font-medium text-slate-400">
-            Presença em Catálogo
+            Presença em Catálogo (%)
           </div>
-          <div className="font-tabular mt-2 text-2xl font-bold text-sky-400">
-            {pctCatalogo.toFixed(0)}%
+          <div
+            data-testid="radar-kpi-catalogo"
+            className="font-tabular mt-2 text-2xl font-bold text-sky-400"
+          >
+            {kpis.pctCatalogo.toFixed(1)}%
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            Disputa direta de Buybox
+            {kpis.total > 0
+              ? 'Anúncios competindo em Buy Box'
+              : 'Calculado sobre os anúncios retornados'}
           </div>
         </div>
       </div>
 
-      <div className="glass-card overflow-x-auto rounded-2xl p-2">
-        <table className="w-full min-w-[700px] border-collapse text-left text-sm">
-          <thead>
-            <tr className="border-b border-[#334155] text-xs font-semibold text-slate-400">
-              <th className="px-4 py-3">#</th>
-              <th className="px-4 py-3">Título do Líder</th>
-              <th className="px-4 py-3 text-right">Preço</th>
-              <th className="px-4 py-3">Modalidade</th>
-              <th className="px-4 py-3 text-right">Nota</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#334155]/60">
-            {filtered.map((item) => (
-              <tr key={item.posicao} className="hover:bg-slate-800/35">
-                <td className="font-tabular px-4 py-3 text-slate-400">
-                  {item.posicao}
-                </td>
-                <td className="px-4 py-3">
-                  <div className="font-medium text-slate-100">
-                    {item.titulo}
-                  </div>
-                  <div className="text-xs text-slate-400">{item.vendedor}</div>
-                </td>
-                <td className="font-tabular px-4 py-3 text-right font-semibold text-slate-100">
-                  {formatBrl(item.preco)}
-                </td>
-                <td className="px-4 py-3 text-xs text-slate-300">
-                  {item.full ? 'Full' : 'Normal'} ·{' '}
-                  {item.catalogo ? 'Catálogo' : 'Individual'}
-                </td>
-                <td className="font-tabular px-4 py-3 text-right text-amber-300">
-                  {item.nota.toFixed(1)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {errorMsg && (
+        <div
+          role="alert"
+          className="glass-card flex items-start gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200"
+        >
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+          <div>
+            <div className="font-semibold text-rose-100">
+              Não foi possível minerar os anúncios reais
+            </div>
+            <p className="mt-1 text-xs text-rose-200/90">{errorMsg}</p>
+          </div>
+        </div>
+      )}
+
+      {loading && (
+        <div className="glass-card flex items-center justify-center gap-3 rounded-2xl p-10 text-sm text-sky-200">
+          <div className="h-5 w-5 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+          <span>
+            Buscando 20 a 40 anúncios reais de &ldquo;{activeQuery}&rdquo; em{' '}
+            {activePlatformMeta.shortLabel}...
+          </span>
+        </div>
+      )}
+
+      {!loading && !hasSearched && (
+        <div
+          data-testid="radar-empty-initial"
+          className="glass-card rounded-2xl border border-dashed border-[#334155] p-10 text-center"
+        >
+          <Search className="mx-auto h-8 w-8 text-sky-400/80" />
+          <h3 className="mt-3 text-base font-semibold text-slate-100">
+            Nenhum dado simulado carregado
+          </h3>
+          <p className="mx-auto mt-1.5 max-w-xl text-sm text-slate-400">
+            Digite o nome de um produto no campo acima e clique em{' '}
+            <strong className="text-slate-200">Pesquisar</strong> para buscar
+            entre 20 e 40 anúncios reais do Brasil em{' '}
+            <span className="text-sky-300">
+              {activePlatformMeta.shortLabel}
+            </span>
+            .
+          </p>
+        </div>
+      )}
+
+      {!loading && hasSearched && !errorMsg && items.length === 0 && (
+        <div className="glass-card rounded-2xl border border-[#334155] p-8 text-center">
+          <h3 className="text-base font-semibold text-slate-100">
+            Nenhum anúncio exato encontrado para &ldquo;{activeQuery}&rdquo;
+          </h3>
+          <p className="mx-auto mt-1.5 max-w-lg text-sm text-slate-400">
+            Tente ajustar os termos da busca ou selecionar a aba{' '}
+            <strong className="text-slate-200">Todos os Marketplaces BR</strong>{' '}
+            para ampliar os resultados estritamente compatíveis com o termo
+            pesquisado.
+          </p>
+        </div>
+      )}
+
+      {!loading && items.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <span>
+              Exibindo <strong className="text-slate-200">{items.length}</strong>{' '}
+              anúncios reais para{' '}
+              <strong className="text-sky-300">&ldquo;{activeQuery}&rdquo;</strong>{' '}
+              em {activePlatformMeta.shortLabel}
+              {avgRadarRoas > 0 && (
+                <span className="font-tabular text-amber-300">
+                  {' '}
+                  · ROAS Aprox. Médio: ~{avgRadarRoas.toFixed(1)}x
+                </span>
+              )}
+            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              {sourcesUsed.length > 0 && (
+                <span className="text-slate-400">
+                  Fontes: {sourcesUsed.join(' + ')}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={sentimentLoading}
+                onClick={() =>
+                  void processListingCommentsWithGemini(activeQuery, platform, items)
+                }
+                data-testid="radar-analyze-comments-btn"
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-1 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-60"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {sentimentLoading
+                  ? 'Analisando Comentários...'
+                  : 'Analisar Comentários (Gemini)'}
+              </button>
+            </div>
+          </div>
+
+          <div className="glass-card overflow-x-auto rounded-2xl p-2">
+            <table className="w-full min-w-[1040px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[#334155] text-xs font-semibold text-slate-400">
+                  <th className="px-3 py-3">#</th>
+                  <th className="px-3 py-3">Anúncio Real &amp; Vendedor</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">Preço (R$)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">ROAS Aprox.</th>
+                  <th className="px-3 py-3 whitespace-nowrap">Catálogo &amp; Logística</th>
+                  <th className="px-3 py-3 whitespace-nowrap">Temperatura de Ranqueamento</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">Nota / Volume</th>
+                  {onToggleFavorite && (
+                    <th className="px-3 py-3 text-right whitespace-nowrap">Favorito</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#334155]/60">
+                {items.map((item) => {
+                  const tempStyle = getTemperatureTierInfo(item);
+                  const roasEst = estimateCompetitorApproxRoas({
+                    preco: item.preco,
+                    marketplace: item.marketplace,
+                    full: item.full,
+                    catalogo: item.catalogo,
+                    nota: item.nota,
+                    vendasEstimadas: item.vendasEstimadas,
+                    precoReferenciaMercado: kpis.ticketMedio,
+                  });
+                  const normUrl = normalizeFavoriteListingUrl(item.url);
+                  const isFavorited = Boolean(normUrl && favoriteUrls?.has(normUrl));
+                  const isFavBusy = Boolean(
+                    normUrl && favoriteBusyUrl && favoriteBusyUrl === normUrl
+                  );
+                  return (
+                    <tr
+                      key={item.id}
+                      className="transition hover:bg-slate-800/35"
+                    >
+                      <td className="font-tabular px-3 py-3.5 text-slate-400 whitespace-nowrap">
+                        #{item.posicao}
+                      </td>
+                      <td className="max-w-[320px] px-3 py-3.5">
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-medium text-slate-100 transition hover:text-sky-300 hover:underline"
+                        >
+                          {item.titulo}
+                        </a>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                          <span>{item.vendedor}</span>
+                          <span>·</span>
+                          <span className="text-slate-300">
+                            {item.marketplace}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="font-tabular px-3 py-3.5 text-right font-semibold text-slate-100 whitespace-nowrap">
+                        {formatBrl(item.preco)}
+                      </td>
+                      <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
+                        <div className="font-bold text-amber-300">
+                          ~{roasEst.roasAproximado.toFixed(1)}x
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          ACOS {roasEst.acosAproximadoPct.toFixed(1)}% ·{' '}
+                          {roasEst.nivelEscalaAds}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3.5 whitespace-nowrap">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                              item.catalogo
+                                ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                                : 'border-slate-600/60 bg-slate-800/70 text-slate-300'
+                            }`}
+                          >
+                            {item.catalogo
+                              ? 'Catálogo (Buy Box)'
+                              : 'Anúncio Individual (Fora de Catálogo)'}
+                          </span>
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                              item.full
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                : 'border-slate-700 bg-slate-900/70 text-slate-400'
+                            }`}
+                          >
+                            {item.full ? 'Full' : 'Envio Normal'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="min-w-[235px] px-3 py-3.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 font-semibold whitespace-nowrap ${tempStyle.badgeClass}`}
+                          >
+                            {item.temperaturaLabel} ({item.temperatura}°)
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                          <div
+                            className={`h-full rounded-full transition-all ${tempStyle.barClass}`}
+                            style={{ width: `${item.temperatura}%` }}
+                          />
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-400">
+                          {tempStyle.description}
+                        </div>
+                      </td>
+                      <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
+                        <div className="font-semibold text-amber-300">
+                          {item.nota > 0 ? `${item.nota.toFixed(1)} ★` : 'S/N'}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {item.vendasEstimadas > 0
+                            ? `${item.vendasEstimadas} vendas/av.`
+                            : 'Sem volume público'}
+                        </div>
+                      </td>
+                      {onToggleFavorite && (
+                        <td className="px-3 py-3.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={isFavBusy}
+                            onClick={() =>
+                              void onToggleFavorite({
+                                titulo: item.titulo,
+                                url: item.url,
+                                marketplace: item.marketplace,
+                                vendedor: item.vendedor,
+                                preco: item.preco,
+                                qtdFotos: item.qtdFotos,
+                                nota: item.nota,
+                                full: item.full,
+                                catalogo: item.catalogo,
+                              })
+                            }
+                            data-testid={`radar-fav-btn-${item.posicao}`}
+                            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+                              isFavorited
+                                ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                                : 'border-[#334155] bg-slate-900/75 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
+                            } disabled:opacity-60`}
+                          >
+                            <Star
+                              className={`h-3.5 w-3.5 ${
+                                isFavorited ? 'fill-amber-300 text-amber-300' : ''
+                              }`}
+                            />
+                            {isFavBusy
+                              ? 'Salvando...'
+                              : isFavorited
+                                ? 'Favoritado'
+                                : '⭐ Favoritar'}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {groundingUrls.length > 0 && (
+            <div className="glass-card rounded-2xl p-4">
+              <div className="text-xs font-semibold text-slate-300">
+                Referências verificadas no Google Search (.com.br)
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {groundingUrls.map((url) => (
+                  <a
+                    key={url}
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="max-w-xs truncate rounded-lg border border-[#334155] bg-slate-900/70 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-400 hover:underline"
+                  >
+                    {url}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <SentimentCloudChart
+            sentiment={sentiment}
+            loading={sentimentLoading}
+            errorMsg={sentimentError}
+            firstListingUrl={items[0]?.url || ''}
+            onRetry={() =>
+              void processListingCommentsWithGemini(activeQuery, platform, items)
+            }
+            onSendInsightsToFactory={onSendInsightsToFactory}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -516,17 +1299,24 @@ export function PricingCalculatorView({
       setSavedFeedback('Informe o Grupo de Produto antes de salvar.');
       return;
     }
-    const mkt: MarketplaceName = computePlatformDefaults2026(
-      plataforma,
-      precoVenda
-    ).marketplace;
+    const trimmedUrl = urlAnuncio.trim();
+    if (trimmedUrl && !isAllowedBrazilMarketplaceUrl(trimmedUrl)) {
+      setSavedFeedback(
+        'URL bloqueada: informe apenas links brasileiros (mercadolivre.com.br, shopee.com.br ou magazineluiza.com.br).'
+      );
+      return;
+    }
+
+    const mkt: MarketplaceName =
+      (trimmedUrl ? detectBrazilMarketplaceFromUrl(trimmedUrl) : null) ??
+      computePlatformDefaults2026(plataforma, precoVenda).marketplace;
 
     onSaveListing({
       id: `calc-${Date.now()}`,
       tipo: 'Meu Anuncio',
       grupoProduto: grupoProduto.trim(),
       marketplace: mkt,
-      url: urlAnuncio.trim() || 'https://produto.mercadolivre.com.br',
+      url: trimmedUrl || 'https://produto.mercadolivre.com.br',
       titulo: `${grupoProduto.trim()} (${mkt})`,
       preco: precoVenda,
       estoqueAtual: 25,
@@ -796,65 +1586,272 @@ export function PricingCalculatorView({
   );
 }
 
-export function AdFactoryView() {
-  const [produto, setProduto] = useState(
-    'Tapete Higiênico Super Absorvente 30 Unidades'
-  );
-  const [marca, setMarca] = useState('PetPrime');
-  const [beneficio, setBeneficio] = useState('6 Camadas Gel Antivazamento');
+type AdFactoryStepTab =
+  | 'objecoes'
+  | 'beneficios'
+  | 'titulos'
+  | 'descricao'
+  | 'comparativo'
+  | 'teste_ab';
+
+export function AdFactoryView({
+  prefill,
+  authToken,
+}: {
+  prefill?: { produto: string; beneficio: string; url: string } | null;
+  authToken?: string;
+}) {
+  const [produto, setProduto] = useState(prefill?.produto || '');
+  const [marca, setMarca] = useState('');
+  const [faixaPreco, setFaixaPreco] = useState('');
+  const [custo, setCusto] = useState<number>(32);
+  const [publicoAlvo, setPublicoAlvo] = useState('');
   const [tom, setTom] = useState<'Casual' | 'Profissional'>('Profissional');
-  const [titulos, setTitulos] = useState<string[]>(() =>
-    generateSeoTitles(
-      'Tapete Higiênico Super Absorvente 30 Unidades',
-      'PetPrime',
-      '6 Camadas Gel Antivazamento'
-    )
+  const [garantiasBrindes, setGarantiasBrindes] = useState(
+    'Garantia 30 dias + Nota Fiscal + Envio Imediato'
   );
-  const [copied, setCopied] = useState(false);
+  const [fichaTecnica, setFichaTecnica] = useState(prefill?.beneficio || '');
+  const [linkConcorrente, setLinkConcorrente] = useState(prefill?.url || '');
 
-  const handleGenerate = (e: React.FormEvent) => {
-    e.preventDefault();
-    setTitulos(generateSeoTitles(produto, marca, beneficio));
-    setCopied(false);
-  };
+  const [loading, setLoading] = useState(false);
+  const [factoryError, setFactoryError] = useState('');
+  const [activeStep, setActiveStep] = useState<AdFactoryStepTab>('titulos');
 
-  const descriptionText = `${produto} da linha ${marca} com ${beneficio}.\n\nDesenvolvido para máxima absorção e praticidade no dia a dia (${tom}).\n- Barreira antivazamento reforçada\n- Adesivo de fixação nas bordas\n- Pronta entrega com nota fiscal`;
+  const [strategy, setStrategy] = useState<AdFactoryStrategyOutput | null>(null);
+  const [qualidadeScore, setQualidadeScore] =
+    useState<AdFactoryQualityScoreBreakdown | null>(null);
+  const [realKeywords, setRealKeywords] = useState<
+    Array<{ keyword: string; count: number }>
+  >([]);
+  const [tituloEscolhido, setTituloEscolhido] = useState('');
+  const [savingSheet, setSavingSheet] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const handleCopy = async () => {
+  useEffect(() => {
+    if (!prefill) return;
+    if (prefill.produto) {
+      setProduto(prefill.produto);
+    }
+    if (prefill.beneficio) {
+      setFichaTecnica(prefill.beneficio);
+    }
+    if (prefill.url) {
+      setLinkConcorrente(prefill.url);
+    }
+  }, [prefill]);
+
+  const handleCopyText = async (id: string, content: string) => {
     try {
-      await navigator.clipboard.writeText(
-        `${titulos[0] ?? produto}\n\n${descriptionText}`
-      );
-      setCopied(true);
+      await navigator.clipboard.writeText(content);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
     } catch {
-      setCopied(false);
+      setCopiedId(null);
     }
   };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanProd = produto.trim();
+    const cleanFicha = fichaTecnica.trim();
+    const cleanComp = linkConcorrente.trim();
+
+    if (!cleanProd || cleanFicha.length < 5) {
+      setFactoryError(
+        'Preencha Produto e Ficha Técnica (mín. 5 caracteres) para gerar os 6 passos e calcular o Score 0–100.'
+      );
+      return;
+    }
+
+    if (cleanComp && !isAllowedBrazilMarketplaceUrl(cleanComp)) {
+      setFactoryError(
+        'Link bloqueado: use apenas URLs brasileiras (.com.br — mercadolivre.com.br, shopee.com.br ou magazineluiza.com.br).'
+      );
+      return;
+    }
+
+    setFactoryError('');
+    setSaveFeedback(null);
+    setLoading(true);
+
+    try {
+      const res = await safeFetchJson<{
+        strategy?: AdFactoryStrategyOutput;
+        qualidadeScore?: AdFactoryQualityScoreBreakdown;
+        realKeywords?: Array<{ keyword: string; count: number }>;
+        error?: string;
+      }>('/api/ad-factory/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          produto: cleanProd,
+          marca: marca.trim(),
+          faixaPreco: faixaPreco.trim(),
+          custo,
+          publicoAlvo: publicoAlvo.trim(),
+          tom,
+          garantiasBrindes: garantiasBrindes.trim(),
+          fichaTecnica: cleanFicha,
+          linkConcorrente: cleanComp,
+        }),
+      });
+
+      const payload = res.data || {};
+      if (!res.ok || !payload.strategy) {
+        setFactoryError(
+          res.error ||
+            'Não foi possível gerar os 6 passos na Fábrica de Anúncios.'
+        );
+        return;
+      }
+
+      const computedScore =
+        payload.qualidadeScore ||
+        calculateAdFactoryQualityScore({
+          produto: cleanProd,
+          strategy: payload.strategy,
+          realKeywords: (payload.realKeywords || []).map((k) => k.keyword),
+          garantiasBrindes,
+          faixaPreco,
+          hasCompetitorLink: Boolean(cleanComp),
+        });
+
+      setStrategy(payload.strategy);
+      setQualidadeScore(computedScore);
+      setRealKeywords(payload.realKeywords || []);
+      setTituloEscolhido(
+        payload.strategy.titulos_seo?.[0]?.titulo || truncateSeoTitle60(cleanProd)
+      );
+      setActiveStep('titulos');
+    } catch {
+      setFactoryError(
+        'Falha de comunicação ao gerar o anúncio campeão. Verifique sua conexão.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveToSheets = async () => {
+    if (!strategy || !qualidadeScore || !produto.trim()) return;
+    setSavingSheet(true);
+    setSaveFeedback(null);
+
+    try {
+      const hasComp = Boolean(linkConcorrente.trim());
+      const notaNovo =
+        typeof strategy.placar_batalha?.nota_novo_anuncio === 'number'
+          ? strategy.placar_batalha.nota_novo_anuncio
+          : qualidadeScore.total / 10;
+      const notaConc =
+        typeof strategy.placar_batalha?.nota_concorrente === 'number'
+          ? strategy.placar_batalha.nota_concorrente
+          : 7.0;
+      const notaComp = hasComp
+        ? `Novo ${notaNovo.toFixed(1)}/10 vs Conc ${notaConc.toFixed(1)}/10`
+        : `Autoavaliação ${notaNovo.toFixed(1)}/10`;
+
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      }>('/api/ad-factory/save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          produto: produto.trim(),
+          tituloEscolhido: tituloEscolhido || strategy.titulos_seo?.[0]?.titulo || produto.trim(),
+          descricaoPronta: strategy.descricao_pronta,
+          notaComparacao: notaComp,
+          pontuacaoSeoQualidade: qualidadeScore.total,
+        }),
+      });
+      const payload = res.data || {};
+      if (!res.ok || !payload.ok) {
+        setSaveFeedback({
+          ok: false,
+          message:
+            res.error || 'Não foi possível salvar na aba Anuncios_Salvos.',
+        });
+        return;
+      }
+      setSaveFeedback({
+        ok: true,
+        message:
+          payload.message ||
+          `Salvo na aba Anuncios_Salvos com nota ${qualidadeScore.total}/100!`,
+      });
+    } catch {
+      setSaveFeedback({
+        ok: false,
+        message: 'Erro de rede ao gravar na aba Anuncios_Salvos.',
+      });
+    } finally {
+      setSavingSheet(false);
+    }
+  };
+
+  const scoreTone =
+    !qualidadeScore
+      ? 'text-slate-300'
+      : qualidadeScore.total >= 88
+        ? 'text-emerald-400'
+        : qualidadeScore.total >= 74
+          ? 'text-sky-400'
+          : qualidadeScore.total >= 58
+            ? 'text-amber-400'
+            : 'text-rose-400';
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <form
-        onSubmit={handleGenerate}
+        onSubmit={(e) => void handleGenerate(e)}
         className="glass-card space-y-4 rounded-2xl p-6 lg:col-span-5"
       >
-        <h2 className="font-display text-lg font-semibold text-slate-100">
-          Fábrica de Anúncios SEO
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-100">
+              Fábrica de Anúncios SEO (6 Passos)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Pesquisa prévia de palavras-chave no Brasil + SEO Técnico sem adjetivos genéricos · Score 0 a 100
+            </p>
+          </div>
+          <span
+            className="shrink-0 whitespace-nowrap rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300"
+            title={BRAZIL_AI_SYSTEM_INSTRUCTION}
+          >
+            Brasil pt-BR
+          </span>
+        </div>
+
         <div>
           <label
             htmlFor="fab-prod"
             className="mb-1.5 block text-xs font-medium text-slate-400"
           >
-            Produto
+            Produto *
           </label>
           <input
             id="fab-prod"
             type="text"
             value={produto}
             onChange={(e) => setProduto(e.target.value)}
+            placeholder="ex: Fritadeira Air Fryer 5L Inox ou Tapete Higiênico 30un"
             className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
           />
         </div>
+
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label
@@ -868,7 +1865,44 @@ export function AdFactoryView() {
               type="text"
               value={marca}
               onChange={(e) => setMarca(e.target.value)}
+              placeholder="ex: Sua Marca Oficial"
               className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="fab-preco"
+              className="mb-1.5 block text-xs font-medium text-slate-400"
+            >
+              Faixa de Preço (R$)
+            </label>
+            <input
+              id="fab-preco"
+              type="text"
+              value={faixaPreco}
+              onChange={(e) => setFaixaPreco(e.target.value)}
+              placeholder="ex: R$ 74,90 a R$ 89,90"
+              className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="fab-custo"
+              className="mb-1.5 block text-xs font-medium text-slate-400"
+            >
+              Custo Unitário (R$)
+            </label>
+            <input
+              id="fab-custo"
+              type="number"
+              min="0"
+              step="0.5"
+              value={custo}
+              onChange={(e) => setCusto(Number(e.target.value))}
+              className="font-tabular min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
             />
           </div>
           <div>
@@ -876,7 +1910,7 @@ export function AdFactoryView() {
               htmlFor="fab-tom"
               className="mb-1.5 block text-xs font-medium text-slate-400"
             >
-              Tom
+              Tom de Comunicação
             </label>
             <select
               id="fab-tom"
@@ -891,95 +1925,755 @@ export function AdFactoryView() {
             </select>
           </div>
         </div>
+
         <div>
           <label
-            htmlFor="fab-ben"
+            htmlFor="fab-publico"
             className="mb-1.5 block text-xs font-medium text-slate-400"
           >
-            Benefício Principal
+            Público-Alvo
           </label>
           <input
-            id="fab-ben"
+            id="fab-publico"
             type="text"
-            value={beneficio}
-            onChange={(e) => setBeneficio(e.target.value)}
+            value={publicoAlvo}
+            onChange={(e) => setPublicoAlvo(e.target.value)}
+            placeholder="ex: Compradores exigentes no Brasil que buscam custo-benefício"
             className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
           />
         </div>
+
+        <div>
+          <label
+            htmlFor="fab-garantias"
+            className="mb-1.5 block text-xs font-medium text-slate-400"
+          >
+            Garantias / Brindes
+          </label>
+          <input
+            id="fab-garantias"
+            type="text"
+            value={garantiasBrindes}
+            onChange={(e) => setGarantiasBrindes(e.target.value)}
+            placeholder="ex: Garantia 30 dias + Envio Imediato + NF"
+            className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="fab-ficha"
+              className="block text-xs font-medium text-slate-400"
+            >
+              Análise de Queixas, Diferenciais e Ficha Técnica *
+            </label>
+            {prefill?.beneficio && (
+              <span className="rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                Preenchido pelo Radar de Sentimento
+              </span>
+            )}
+          </div>
+          <textarea
+            id="fab-ficha"
+            rows={4}
+            value={fichaTecnica}
+            onChange={(e) => setFichaTecnica(e.target.value)}
+            placeholder="Ex: Queixas reais do mercado, material reforçado, medidas exatas, itens inclusos e diferenciais contra concorrentes..."
+            className="w-full rounded-xl border border-[#334155] bg-slate-900/80 p-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="fab-comp-url"
+            className="mb-1.5 block text-xs font-medium text-slate-400"
+          >
+            Link do Concorrente Brasil (opcional · Placar de Batalha)
+          </label>
+          <input
+            id="fab-comp-url"
+            type="url"
+            value={linkConcorrente}
+            onChange={(e) => {
+              setLinkConcorrente(e.target.value);
+              if (factoryError) setFactoryError('');
+            }}
+            placeholder="https://produto.mercadolivre.com.br/MLB-..."
+            className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+          />
+        </div>
+
+        {factoryError && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {factoryError}
+          </div>
+        )}
+
         <button
           type="submit"
-          className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
+          disabled={loading}
+          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
         >
-          <Sparkles className="h-4 w-4" />
-          Gerar Variações SEO
+          {loading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Gerando 6 Passos & Score...
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-4 w-4" />
+              Gerar Anúncio Campeão
+            </>
+          )}
         </button>
       </form>
 
       <div className="space-y-6 lg:col-span-7">
-        <div className="glass-card rounded-2xl p-6">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h3 className="font-display text-base font-semibold text-slate-100">
-              Títulos SEO (máximo 60 caracteres)
+        {!strategy || !qualidadeScore ? (
+          <div className="glass-card flex min-h-[420px] flex-col items-center justify-center rounded-2xl p-8 text-center">
+            <Sparkles className="mb-3 h-8 w-8 text-sky-400" />
+            <h3 className="font-display text-lg font-semibold text-slate-100">
+              Pronto para Construir um Anúncio Campeão no Brasil
             </h3>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#334155] bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-400 whitespace-nowrap"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  Copiado
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-sky-400" />
-                  Copiar Anúncio
-                </>
-              )}
-            </button>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
+              Preencha os dados do produto e a ficha técnica ao lado. O sistema
+              extrai palavras-chave reais das buscas brasileiras, gera os 6
+              passos completos de SEO e conversão e calcula o{' '}
+              <strong className="text-slate-200">
+                Score Oficial da Fábrica de Anúncios (0 a 100)
+              </strong>
+              .
+            </p>
+            <div className="mt-6 grid w-full max-w-lg grid-cols-2 gap-3 text-left text-xs text-slate-300">
+              <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                <div className="font-semibold text-sky-300">SEO do Título</div>
+                <div className="mt-0.5 text-slate-400">0 a 25 pontos</div>
+              </div>
+              <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                <div className="font-semibold text-emerald-300">
+                  Quebra de Objeções
+                </div>
+                <div className="mt-0.5 text-slate-400">0 a 25 pontos</div>
+              </div>
+              <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                <div className="font-semibold text-amber-300">
+                  Força dos Benefícios
+                </div>
+                <div className="mt-0.5 text-slate-400">0 a 25 pontos</div>
+              </div>
+              <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                <div className="font-semibold text-violet-300">
+                  Competitividade de Oferta
+                </div>
+                <div className="mt-0.5 text-slate-400">0 a 25 pontos</div>
+              </div>
+            </div>
           </div>
+        ) : (
+          <>
+            {/* Score Oficial da Fábrica de Anúncios (0 a 100) */}
+            <section
+              aria-label="Score Oficial da Fábrica de Anúncios"
+              className="glass-card rounded-2xl border border-emerald-500/35 p-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                    Score Oficial da Fábrica de Anúncios
+                  </span>
+                  <h3 className="font-display mt-1 text-lg font-bold text-slate-100">
+                    Qualidade Geral · Nível {qualidadeScore.nivel}
+                  </h3>
+                </div>
+                <div className="flex items-baseline gap-1.5 rounded-xl border border-[#334155] bg-slate-900/80 px-4 py-2">
+                  <span
+                    data-testid="factory-quality-total"
+                    className={`font-tabular font-display text-3xl font-extrabold ${scoreTone}`}
+                  >
+                    {qualidadeScore.total}
+                  </span>
+                  <span className="font-tabular text-sm font-semibold text-slate-400">
+                    / 100
+                  </span>
+                </div>
+              </div>
 
-          <ul className="space-y-2.5 text-sm">
-            {titulos.map((titulo, idx) => (
-              <li
-                key={`${titulo}-${idx}`}
-                className="flex items-center justify-between gap-4 border-b border-[#334155]/60 pb-2.5 last:border-none last:pb-0"
+              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {[
+                  {
+                    label: 'SEO do Título',
+                    val: qualidadeScore.seoTitulo,
+                    bar: 'bg-sky-400',
+                  },
+                  {
+                    label: 'Quebra de Objeções',
+                    val: qualidadeScore.quebraObjecoes,
+                    bar: 'bg-emerald-400',
+                  },
+                  {
+                    label: 'Força dos Benefícios',
+                    val: qualidadeScore.forcaBeneficios,
+                    bar: 'bg-amber-400',
+                  },
+                  {
+                    label: 'Competitividade de Oferta',
+                    val: qualidadeScore.competitividadeOferta,
+                    bar: 'bg-violet-400',
+                  },
+                ].map((criterio) => (
+                  <div
+                    key={criterio.label}
+                    className="rounded-xl border border-[#334155]/80 bg-slate-900/60 p-3"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-200">
+                        {criterio.label}
+                      </span>
+                      <span className="font-tabular font-semibold text-slate-100">
+                        {criterio.val}/25
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full rounded-full ${criterio.bar} transition-all duration-300`}
+                        style={{ width: `${(criterio.val / 25) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {qualidadeScore.observacoes.length > 0 && (
+                <ul className="mt-4 space-y-1 text-xs text-slate-300">
+                  {qualidadeScore.observacoes.map((obs, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>{obs}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Palavras-chave reais extraídas */}
+            {realKeywords.length > 0 && (
+              <div className="glass-card rounded-2xl p-4">
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Termos Reais Extraídos dos Líderes no Brasil
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {realKeywords.slice(0, 14).map((kw) => (
+                    <span
+                      key={kw.keyword}
+                      className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-200"
+                    >
+                      {kw.keyword}{' '}
+                      <span className="font-tabular text-sky-400">
+                        ({kw.count}x)
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Abas dos 6 Passos */}
+            <div className="glass-card rounded-2xl p-6">
+              <div
+                role="tablist"
+                aria-label="Etapas dos 6 Passos"
+                className="mb-5 flex flex-wrap gap-2 border-b border-[#334155] pb-3"
               >
-                <span className="text-slate-100">
-                  {idx + 1}. {titulo}
-                </span>
-                <span className="font-tabular shrink-0 text-xs text-slate-400">
-                  {titulo.length}/60
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
+                {(
+                  [
+                    ['objecoes', '1. Objeções'],
+                    ['beneficios', '2. Benefícios'],
+                    ['titulos', '3. Títulos SEO (≤60)'],
+                    ['descricao', '4. Descrição (Gancho · Ficha · FAQ · CTA)'],
+                    ['comparativo', '5. Comparativo'],
+                    ['teste_ab', '6. Teste A/B'],
+                  ] as Array<[AdFactoryStepTab, string]>
+                ).map(([stepId, label]) => (
+                  <button
+                    key={stepId}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeStep === stepId}
+                    onClick={() => setActiveStep(stepId)}
+                    className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+                      activeStep === stepId
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'border border-[#334155] bg-slate-900/70 text-slate-300 hover:border-sky-400'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-        <div className="glass-card rounded-2xl p-6">
-          <h3 className="font-display mb-2 text-base font-semibold text-slate-100">
-            Prévia Estruturada para Publicação
-          </h3>
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl border border-[#334155] bg-slate-950/70 p-4 font-sans text-sm leading-relaxed text-slate-300">
-            {descriptionText}
-          </pre>
-        </div>
+              {activeStep === 'objecoes' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-[#334155] bg-slate-900/70 p-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                      Top 5 Objeções que Mais Travam a Compra
+                    </h4>
+                    <ol className="mt-2 list-decimal space-y-1 pl-4 text-sm text-slate-200">
+                      {strategy.top_5_objecoes.map((o, i) => (
+                        <li key={i}>{o}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  <div className="max-h-[320px] space-y-2.5 overflow-y-auto pr-1">
+                    {strategy.objecoes_15.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-[#334155]/70 bg-slate-900/50 p-3 text-sm"
+                      >
+                        <div className="font-semibold text-slate-100">
+                          {idx + 1}. {item.pergunta}
+                        </div>
+                        <div className="mt-1 text-xs leading-relaxed text-slate-300">
+                          {item.resposta_conversao}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeStep === 'beneficios' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                      Destaque Principal
+                    </div>
+                    <p className="mt-1 text-sm font-medium text-slate-100">
+                      {strategy.beneficio_destaque}
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    {strategy.beneficios_tabela.map((b, i) => (
+                      <div
+                        key={i}
+                        className="grid grid-cols-1 gap-2 rounded-xl border border-[#334155]/70 bg-slate-900/50 p-3 text-sm sm:grid-cols-2"
+                      >
+                        <div className="font-medium text-slate-300">
+                          {b.caracteristica}
+                        </div>
+                        <div className="text-slate-100">{b.beneficio_real}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded-xl border border-[#334155] bg-slate-900/70 p-4">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                        3 Frases Prontas de Alto Impacto
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyText(
+                            'ben-frases',
+                            strategy.beneficios_3_frases.join('\n')
+                          )
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#334155] px-2.5 py-1 text-xs text-slate-200 hover:border-sky-400"
+                      >
+                        {copiedId === 'ben-frases' ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5 text-sky-400" />
+                            Copiar
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <ul className="space-y-1.5 text-sm text-slate-200">
+                      {strategy.beneficios_3_frases.map((f, idx) => (
+                        <li key={idx}>• {f}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              {activeStep === 'titulos' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-slate-100">
+                      10 Títulos SEO Otimizados (máx. 60 caracteres)
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText(
+                          'all-titles',
+                          strategy.titulos_seo
+                            .map((t) => `${t.opcao}. ${t.titulo}`)
+                            .join('\n')
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#334155] bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-400"
+                    >
+                      {copiedId === 'all-titles' ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5 text-sky-400" />
+                          Copiar Todos
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <ul className="space-y-2 text-sm">
+                    {strategy.titulos_seo.map((t) => (
+                      <li
+                        key={t.opcao}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[#334155]/70 bg-slate-900/50 px-3.5 py-2.5"
+                      >
+                        <span className="text-slate-100">
+                          <span className="font-tabular mr-2 text-xs text-sky-400">
+                            #{t.opcao}
+                          </span>
+                          {t.titulo}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="font-tabular text-xs text-slate-400">
+                            {t.titulo.length}/60
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Copiar título ${t.opcao}`}
+                            onClick={() =>
+                              void handleCopyText(`t-${t.opcao}`, t.titulo)
+                            }
+                            className="rounded-lg border border-[#334155] p-1.5 text-slate-300 hover:border-sky-400 hover:text-sky-300"
+                          >
+                            {copiedId === `t-${t.opcao}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {strategy.top_3_titulos_explicados.length > 0 && (
+                    <div className="rounded-xl border border-[#334155] bg-slate-900/70 p-4">
+                      <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+                        Top 3 Títulos Explicados
+                      </div>
+                      <div className="space-y-2 text-xs text-slate-300">
+                        {strategy.top_3_titulos_explicados.map((item, i) => (
+                          <div key={i}>
+                            <strong className="text-slate-100">
+                              {i + 1}. {item.titulo}
+                            </strong>{' '}
+                            — {item.por_que_funciona}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeStep === 'descricao' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-slate-100">
+                      Descrição Completa (Gancho · Ficha Técnica Real · Quebra de Objeções · Garantia e CTA)
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText(
+                          'desc-full',
+                          `${tituloEscolhido || strategy.titulos_seo?.[0]?.titulo || ''}\n\n${strategy.descricao_pronta}`
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#334155] bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-400"
+                    >
+                      {copiedId === 'desc-full' ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5 text-sky-400" />
+                          Copiar Descrição
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="max-h-[380px] overflow-auto whitespace-pre-wrap rounded-xl border border-[#334155] bg-slate-950/75 p-4 font-sans text-sm leading-relaxed text-slate-200">
+                    {strategy.descricao_pronta}
+                  </pre>
+                </div>
+              )}
+
+              {activeStep === 'comparativo' && (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    {strategy.comparativo_honesto.map((c, idx) => (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-1 gap-2 rounded-xl border border-[#334155]/70 bg-slate-900/50 p-3 text-sm sm:grid-cols-3"
+                      >
+                        <div className="font-semibold text-slate-200">
+                          {c.criterio}
+                        </div>
+                        <div className="text-emerald-300">{c.meu_produto}</div>
+                        <div className="text-slate-400">{c.outras_opcoes}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {strategy.comparativo_frase_fechamento && (
+                    <div className="rounded-xl border border-[#334155] bg-slate-900/70 p-3 text-sm text-slate-200">
+                      <strong className="text-sky-300">Fechamento:</strong>{' '}
+                      {strategy.comparativo_frase_fechamento}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeStep === 'teste_ab' && (
+                <div className="space-y-3">
+                  {strategy.plano_teste_ab.map((etapa) => (
+                    <div
+                      key={etapa.ordem}
+                      className="rounded-xl border border-[#334155]/70 bg-slate-900/50 p-3.5 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-sky-300">
+                          Etapa {etapa.ordem} · {etapa.variacao_isolada}
+                        </span>
+                        <span className="font-tabular text-xs text-slate-400">
+                          {etapa.dias_teste} dias · Métrica: {etapa.metrica_observar}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs text-slate-300">
+                        {etapa.o_que_testar}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Salvar em Anuncios_Salvos com Pontuacao_SEO_Qualidade */}
+            <div className="glass-card rounded-2xl p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="min-w-0 flex-1">
+                  <label
+                    htmlFor="fab-titulo-salvar"
+                    className="mb-1.5 block text-xs font-medium text-slate-400"
+                  >
+                    Título Escolhido para Salvar em Anuncios_Salvos (Nota{' '}
+                    <span className="font-tabular text-emerald-300">
+                      {qualidadeScore.total}/100
+                    </span>
+                    )
+                  </label>
+                  <select
+                    id="fab-titulo-salvar"
+                    value={tituloEscolhido}
+                    onChange={(e) => setTituloEscolhido(e.target.value)}
+                    className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                  >
+                    {(strategy.titulos_seo.length > 0
+                      ? strategy.titulos_seo
+                      : [{ opcao: 1, titulo: produto, caracteres: produto.length }]
+                    ).map((t) => (
+                      <option key={t.opcao} value={t.titulo}>
+                        {t.titulo} ({t.titulo.length} chars)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="shrink-0">
+                  <button
+                    type="button"
+                    disabled={savingSheet}
+                    onClick={() => void handleSaveToSheets()}
+                    className="inline-flex min-h-[42px] w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                  >
+                    {savingSheet ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Salvando...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="h-4 w-4" />
+                        Salvar em Anuncios_Salvos
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+              {saveFeedback && (
+                <div
+                  className={`mt-3 rounded-xl border px-3 py-2 text-xs ${
+                    saveFeedback.ok
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  }`}
+                >
+                  {saveFeedback.message}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-export function AdRescueView() {
-  const [tituloAtual, setTituloAtual] = useState(
-    'Tapete cachorro barato 30 unidades'
-  );
-  const [preco, setPreco] = useState(79.9);
+export function AdRescueView({
+  prefill,
+  authToken,
+}: {
+  prefill?: {
+    titulo: string;
+    preco: number;
+    vendas: number;
+    motivoPrincipal: string;
+  } | null;
+  authToken?: string;
+}) {
+  const [urlAnuncio, setUrlAnuncio] = useState('');
+  const [showManual, setShowManual] = useState(Boolean(prefill?.titulo));
+  const [tituloAtual, setTituloAtual] = useState(prefill?.titulo || '');
+  const [preco, setPreco] = useState(prefill?.preco ?? 0);
   const [fotos, setFotos] = useState(4);
-  const [visitas, setVisitas] = useState(420);
-  const [vendas, setVendas] = useState(3);
+  const [visitas, setVisitas] = useState(250);
+  const [vendas, setVendas] = useState(prefill?.vendas ?? 0);
+  const [fullAtivo, setFullAtivo] = useState(false);
+  const [catalogoAtivo, setCatalogoAtivo] = useState(false);
+  const [descricaoAtual, setDescricaoAtual] = useState('');
 
-  const diag = analyzeListingDiagnostic({
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [diagnosis, setDiagnosis] = useState<AdRescueDiagnosisResult | null>(
+    () =>
+      prefill?.titulo
+        ? buildFallbackAdRescueDiagnosis({
+            titulo: prefill.titulo,
+            preco: prefill.preco,
+            fotos: 4,
+            visitas30d: 250,
+            vendas30d: prefill.vendas,
+          })
+        : null
+  );
+  const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!prefill) return;
+    setTituloAtual(prefill.titulo);
+    setPreco(prefill.preco);
+    setVendas(prefill.vendas);
+    setShowManual(true);
+    setDiagnosis(
+      buildFallbackAdRescueDiagnosis({
+        titulo: prefill.titulo,
+        preco: prefill.preco,
+        fotos: 4,
+        visitas30d: 250,
+        vendas30d: prefill.vendas,
+      })
+    );
+  }, [prefill]);
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+    } catch {
+      setCopiedId(null);
+    }
+  };
+
+  const handleAnalyzeRescue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = urlAnuncio.trim();
+    const cleanTitle = tituloAtual.trim();
+
+    if (!cleanUrl && !cleanTitle) {
+      setErrorMsg(
+        'Cole o Link (URL .com.br) do anúncio com baixa venda ou preencha o título manual.'
+      );
+      return;
+    }
+
+    if (cleanUrl && !isAllowedBrazilMarketplaceUrl(cleanUrl)) {
+      setErrorMsg(
+        'URL bloqueada: informe um link brasileiro válido (.com.br — mercadolivre.com.br, shopee.com.br ou magazineluiza.com.br).'
+      );
+      return;
+    }
+
+    setErrorMsg('');
+    setLoading(true);
+    setCheckedSteps({});
+
+    try {
+      const res = await safeFetchJson<{
+        diagnosis?: AdRescueDiagnosisResult;
+        error?: string;
+      }>('/api/ad-rescue/analyze', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          url: cleanUrl,
+          titulo: cleanTitle,
+          preco,
+          fotos,
+          visitas30d: visitas,
+          vendas30d: vendas,
+          full: fullAtivo,
+          catalogo: catalogoAtivo,
+          descricaoAtual: descricaoAtual.trim(),
+          suspeita: prefill?.motivoPrincipal || '',
+        }),
+      });
+
+      const payload = res.data || {};
+      if (!res.ok || !payload.diagnosis) {
+        setErrorMsg(
+          res.error || 'Não foi possível diagnosticar o anúncio informado.'
+        );
+        return;
+      }
+
+      setDiagnosis(payload.diagnosis);
+    } catch {
+      setErrorMsg(
+        'Falha de conexão ao analisar o anúncio. Verifique o link e tente novamente.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const legacyDiag = analyzeListingDiagnostic({
     titulo: tituloAtual,
     preco,
     fotos,
@@ -989,129 +2683,599 @@ export function AdRescueView() {
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <div className="glass-card space-y-4 rounded-2xl p-6 lg:col-span-5">
-        <h2 className="font-display text-lg font-semibold text-slate-100">
-          Diagnóstico de Anúncio com Baixa Venda
-        </h2>
+      <form
+        onSubmit={(e) => void handleAnalyzeRescue(e)}
+        className="glass-card space-y-4 rounded-2xl p-6 lg:col-span-5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-100">
+              Resgate de Anúncio (Diagnóstico por Link)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Auditoria real no Brasil (.com.br) + Plano pronto para copiar
+            </p>
+          </div>
+          <span className="shrink-0 whitespace-nowrap rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300">
+            .com.br · R$
+          </span>
+        </div>
+
+        {prefill?.motivoPrincipal && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            <strong>Motivo detectado na auditoria:</strong>{' '}
+            {prefill.motivoPrincipal}
+          </div>
+        )}
+
         <div>
           <label
-            htmlFor="resg-titulo"
-            className="mb-1.5 block text-xs font-medium text-slate-400"
+            htmlFor="resg-url"
+            className="mb-1.5 block text-xs font-semibold text-sky-300"
           >
-            Título Atual
+            Link (URL) do Anúncio Real com Baixa Venda (.com.br)
           </label>
           <input
-            id="resg-titulo"
-            type="text"
-            value={tituloAtual}
-            onChange={(e) => setTituloAtual(e.target.value)}
-            className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+            id="resg-url"
+            type="url"
+            value={urlAnuncio}
+            onChange={(e) => {
+              setUrlAnuncio(e.target.value);
+              if (errorMsg) setErrorMsg('');
+            }}
+            placeholder="https://produto.mercadolivre.com.br/MLB-..."
+            className="min-h-[44px] w-full rounded-xl border border-sky-500/50 bg-slate-900/90 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
           />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label
-              htmlFor="resg-preco"
-              className="mb-1.5 block text-xs font-medium text-slate-400"
-            >
-              Preço (R$)
-            </label>
-            <input
-              id="resg-preco"
-              type="number"
-              min="0"
-              step="0.5"
-              value={preco}
-              onChange={(e) => setPreco(Number(e.target.value))}
-              className="font-tabular min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="resg-fotos"
-              className="mb-1.5 block text-xs font-medium text-slate-400"
-            >
-              Nº de Fotos
-            </label>
-            <input
-              id="resg-fotos"
-              type="number"
-              min="0"
-              max="30"
-              value={fotos}
-              onChange={(e) => setFotos(Number(e.target.value))}
-              className="font-tabular min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="resg-visitas"
-              className="mb-1.5 block text-xs font-medium text-slate-400"
-            >
-              Visitas (30 dias)
-            </label>
-            <input
-              id="resg-visitas"
-              type="number"
-              min="0"
-              value={visitas}
-              onChange={(e) => setVisitas(Number(e.target.value))}
-              className="font-tabular min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="resg-vendas"
-              className="mb-1.5 block text-xs font-medium text-slate-400"
-            >
-              Vendas (30 dias)
-            </label>
-            <input
-              id="resg-vendas"
-              type="number"
-              min="0"
-              value={vendas}
-              onChange={(e) => setVendas(Number(e.target.value))}
-              className="font-tabular min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="space-y-6 lg:col-span-7">
-        <div className="glass-card rounded-2xl p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-base font-semibold text-slate-100">
-              Gargalo Detectado: {diag.gargalo}
-            </h3>
-            <span className="font-tabular text-sm font-semibold text-sky-300">
-              Conversão: {diag.taxaConversao.toFixed(2)}%
-            </span>
-          </div>
-          <p className="mt-3 text-sm leading-relaxed text-slate-300">
-            {diag.resumo}
+          <p className="mt-1 text-[11px] text-slate-400">
+            Aceita Mercado Livre Brasil, Shopee Brasil ou Magalu Brasil.
           </p>
         </div>
 
-        <div className="glass-card rounded-2xl p-6">
-          <h3 className="font-display mb-3 text-base font-semibold text-slate-100">
-            3 Ações Prioritárias de Resgate
-          </h3>
-          <ul className="space-y-3 text-sm text-slate-300">
-            {diag.acoes.map((acao, idx) => (
-              <li
-                key={idx}
-                className="flex gap-3 border-b border-[#334155]/60 pb-3 last:border-none last:pb-0"
-              >
-                <span className="font-tabular font-semibold text-sky-400">
-                  0{idx + 1}.
-                </span>
-                <span>{acao}</span>
-              </li>
-            ))}
-          </ul>
+        <button
+          type="submit"
+          disabled={loading}
+          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {loading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Auditando Link &amp; Concorrência BR...
+            </>
+          ) : (
+            <>
+              <Search className="h-4 w-4" />
+              Gerar Possíveis Alterações
+            </>
+          )}
+        </button>
+
+        {errorMsg && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="border-t border-[#334155]/70 pt-3">
+          <button
+            type="button"
+            aria-expanded={showManual}
+            onClick={() => setShowManual((prev) => !prev)}
+            className="flex w-full items-center justify-between text-left text-xs font-semibold text-slate-300 hover:text-sky-300"
+          >
+            <span>
+              {showManual
+                ? 'Ocultar Preenchimento / Texto Manual'
+                : 'Prefere colar texto ou complementar métricas manualmente?'}
+            </span>
+            <span>{showManual ? '−' : '+'}</span>
+          </button>
+
+          {showManual && (
+            <div className="mt-3 space-y-3">
+              <div>
+                <label
+                  htmlFor="resg-titulo"
+                  className="mb-1.5 block text-xs font-medium text-slate-400"
+                >
+                  Título Atual (manual)
+                </label>
+                <input
+                  id="resg-titulo"
+                  type="text"
+                  value={tituloAtual}
+                  onChange={(e) => setTituloAtual(e.target.value)}
+                  placeholder="ex: Fone Bluetooth Cancelamento Ruído ou Produto Nicho Livre"
+                  className="min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="resg-preco"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Preço (R$)
+                  </label>
+                  <input
+                    id="resg-preco"
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={preco}
+                    onChange={(e) => setPreco(Number(e.target.value))}
+                    className="font-tabular min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="resg-fotos"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Nº de Fotos
+                  </label>
+                  <input
+                    id="resg-fotos"
+                    type="number"
+                    min="0"
+                    max="30"
+                    value={fotos}
+                    onChange={(e) => setFotos(Number(e.target.value))}
+                    className="font-tabular min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="resg-visitas"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Visitas (30 dias)
+                  </label>
+                  <input
+                    id="resg-visitas"
+                    type="number"
+                    min="0"
+                    value={visitas}
+                    onChange={(e) => setVisitas(Number(e.target.value))}
+                    className="font-tabular min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="resg-vendas"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Vendas (30 dias)
+                  </label>
+                  <input
+                    id="resg-vendas"
+                    type="number"
+                    min="0"
+                    value={vendas}
+                    onChange={(e) => setVendas(Number(e.target.value))}
+                    className="font-tabular min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 pt-1 text-xs text-slate-300">
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={fullAtivo}
+                    onChange={(e) => setFullAtivo(e.target.checked)}
+                    className="h-4 w-4 rounded border-[#334155] bg-slate-900 text-sky-500"
+                  />
+                  Envio Full Ativo
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={catalogoAtivo}
+                    onChange={(e) => setCatalogoAtivo(e.target.checked)}
+                    className="h-4 w-4 rounded border-[#334155] bg-slate-900 text-sky-500"
+                  />
+                  No Catálogo / Buy Box
+                </label>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="resg-desc"
+                  className="mb-1 block text-xs font-medium text-slate-400"
+                >
+                  Descrição Atual (texto opcional)
+                </label>
+                <textarea
+                  id="resg-desc"
+                  rows={3}
+                  value={descricaoAtual}
+                  onChange={(e) => setDescricaoAtual(e.target.value)}
+                  placeholder="Cole aqui o texto atual do anúncio para diagnóstico de quebra de objeções..."
+                  className="w-full rounded-xl border border-[#334155] bg-slate-900/80 p-3 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
         </div>
+      </form>
+
+      <div className="space-y-6 lg:col-span-7">
+        {!diagnosis ? (
+          <div className="glass-card flex min-h-[420px] flex-col items-center justify-center rounded-2xl p-8 text-center">
+            <AlertTriangle className="mb-3 h-8 w-8 text-amber-400" />
+            <h3 className="font-display text-lg font-semibold text-slate-100">
+              Cole o Link do Anúncio para Diagnosticar Por Que Não Vende
+            </h3>
+              <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
+              Ao colar o link de um anúncio real do Brasil e clicar em{' '}
+              <strong className="text-slate-200">
+                Gerar Possíveis Alterações
+              </strong>
+              , capturamos preço, fotos, posição e palavras-chave reais de busca
+              para entregar títulos técnicos, descrição estratégica completa, preço ideal e checklist.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Dados Reais Capturados + Diagnóstico de Gargalos */}
+            <section className="glass-card rounded-2xl p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                    {diagnosis.listing.marketplace} · {diagnosis.listing.fonteDados}
+                  </span>
+                  <h3 className="font-display mt-1 text-base font-bold text-slate-100">
+                    {diagnosis.listing.titulo}
+                  </h3>
+                </div>
+                <span className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300">
+                  Gargalo Principal: {diagnosis.gargaloPrincipal}
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="text-[11px] text-slate-400">Preço Atual</div>
+                  <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
+                    {diagnosis.listing.preco > 0
+                      ? formatBrl(diagnosis.listing.preco)
+                      : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="text-[11px] text-slate-400">Média Direta</div>
+                  <div className="font-tabular mt-1 text-sm font-bold text-emerald-300">
+                    {diagnosis.listing.precoMedioConcorrencia > 0
+                      ? formatBrl(diagnosis.listing.precoMedioConcorrencia)
+                      : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="text-[11px] text-slate-400">Fotos</div>
+                  <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
+                    {diagnosis.listing.fotos} un.
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="text-[11px] text-slate-400">Posição Est.</div>
+                  <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
+                    {diagnosis.listing.posicaoEstimada
+                      ? `#${diagnosis.listing.posicaoEstimada}`
+                      : 'Fora Top 20'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="text-[11px] text-slate-400">
+                    Full / Catálogo
+                  </div>
+                  <div className="mt-1 text-xs font-semibold text-slate-200">
+                    {diagnosis.listing.full ? 'Full Sim' : 'Sem Full'} ·{' '}
+                    {diagnosis.listing.catalogo ? 'Catálogo' : 'Individual'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                {diagnosis.gargalosDetectados.map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+
+              <p className="mt-3 text-sm leading-relaxed text-slate-300">
+                {diagnosis.diagnosticoResumo || legacyDiag.resumo}
+              </p>
+
+              {diagnosis.palavrasChaveReais &&
+                diagnosis.palavrasChaveReais.length > 0 && (
+                  <div className="mt-4 border-t border-[#334155]/70 pt-3">
+                    <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                      Palavras-Chave Reais Pesquisadas no Brasil (.com.br)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {diagnosis.palavrasChaveReais.map((kw) => (
+                        <span
+                          key={kw}
+                          className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-xs text-sky-200"
+                        >
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </section>
+
+            {/* Plano de Possíveis Alterações Prontas (Copiar e Colar) */}
+            <section className="glass-card space-y-5 rounded-2xl border border-emerald-500/30 p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-base font-bold text-slate-100">
+                  Plano de Possíveis Alterações Prontas (Copiar e Colar)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy(
+                      'resgate-tudo',
+                      [
+                        'NOVOS TÍTULOS SEO:',
+                        ...diagnosis.alteracoesProntas.novosTitulosSeo.map(
+                          (t, i) => `${i + 1}. ${t}`
+                        ),
+                        '',
+                        'QUEBRA DE OBJEÇÃO:',
+                        cleanAdRescueCopyText(diagnosis.alteracoesProntas.novaAbertura),
+                        '',
+                        'NOVA DESCRIÇÃO ESTRATÉGICA:',
+                        cleanAdRescueCopyText(
+                          diagnosis.alteracoesProntas.novaDescricaoCompleta ||
+                            diagnosis.alteracoesProntas.novaAbertura
+                        ),
+                        '',
+                        `PREÇO SUGERIDO: ${formatBrl(
+                          diagnosis.alteracoesProntas.precoSugerido
+                        )}`,
+                        '',
+                        'CHECKLIST:',
+                        ...diagnosis.alteracoesProntas.checklistMelhoria.map(
+                          (c) => `• ${c}`
+                        ),
+                      ].join('\n')
+                    )
+                  }
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#334155] bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-400"
+                >
+                  {copiedId === 'resgate-tudo' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      Plano Copiado
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-sky-400" />
+                      Copiar Plano Completo
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Novos Títulos SEO */}
+              <div>
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+                  Novos Títulos SEO Sugeridos (≤ 60 caracteres)
+                </div>
+                <ul className="space-y-2 text-sm">
+                  {diagnosis.alteracoesProntas.novosTitulosSeo.map((t, idx) => (
+                    <li
+                      key={idx}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[#334155]/70 bg-slate-900/60 px-3.5 py-2.5"
+                    >
+                      <span className="text-slate-100">
+                        {idx + 1}. {t}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="font-tabular text-xs text-slate-400">
+                          {t.length}/60
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Copiar novo título ${idx + 1}`}
+                          onClick={() => void handleCopy(`rt-${idx}`, t)}
+                          className="rounded-lg border border-[#334155] p-1.5 text-slate-300 hover:border-sky-400"
+                        >
+                          {copiedId === `rt-${idx}` ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* Nova Abertura */}
+              <div>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                    Quebra de Objeção (Texto Limpo para Copiar)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        'nova-abertura',
+                        cleanAdRescueCopyText(diagnosis.alteracoesProntas.novaAbertura)
+                      )
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#334155] px-2.5 py-1 text-xs text-slate-200 hover:border-sky-400"
+                  >
+                    {copiedId === 'nova-abertura' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-sky-400" />
+                        Copiar Abertura
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="whitespace-pre-wrap rounded-xl border border-[#334155] bg-slate-950/75 p-4 font-sans text-sm leading-relaxed text-slate-200">
+                  {cleanAdRescueCopyText(diagnosis.alteracoesProntas.novaAbertura)}
+                </pre>
+              </div>
+
+              {/* Nova Descrição Estratégica Completa */}
+              {diagnosis.alteracoesProntas.novaDescricaoCompleta && (
+                <div>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                      Nova Descrição Estratégica (Pronta para Copiar e Colar)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          'nova-desc-completa',
+                          cleanAdRescueCopyText(
+                            diagnosis.alteracoesProntas.novaDescricaoCompleta || ''
+                          )
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#334155] px-2.5 py-1 text-xs text-slate-200 hover:border-sky-400"
+                    >
+                      {copiedId === 'nova-desc-completa' ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5 text-sky-400" />
+                          Copiar Descrição Completa
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="max-h-[340px] overflow-auto whitespace-pre-wrap rounded-xl border border-[#334155] bg-slate-950/75 p-4 font-sans text-sm leading-relaxed text-slate-200">
+                    {cleanAdRescueCopyText(
+                      diagnosis.alteracoesProntas.novaDescricaoCompleta || ''
+                    )}
+                  </pre>
+                </div>
+              )}
+
+              {/* Ajuste de Preço Sugerido */}
+              <div className="rounded-xl border border-[#334155] bg-slate-900/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                    Ajuste de Preço Sugerido
+                  </span>
+                  <span className="font-tabular text-lg font-extrabold text-emerald-400">
+                    {diagnosis.alteracoesProntas.precoSugerido > 0
+                      ? formatBrl(diagnosis.alteracoesProntas.precoSugerido)
+                      : 'Manter / Revisar margem'}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  {diagnosis.alteracoesProntas.justificativaPreco}
+                </p>
+              </div>
+
+              {/* Checklist de Melhoria */}
+              <div>
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Checklist de Melhoria Acionável
+                </div>
+                <ul className="space-y-2 text-sm text-slate-200">
+                  {diagnosis.alteracoesProntas.checklistMelhoria.map(
+                    (item, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2.5 rounded-xl border border-[#334155]/60 bg-slate-900/40 p-2.5"
+                      >
+                        <input
+                          id={`chk-resg-${idx}`}
+                          type="checkbox"
+                          checked={Boolean(checkedSteps[idx])}
+                          onChange={(e) =>
+                            setCheckedSteps((prev) => ({
+                              ...prev,
+                              [idx]: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5 h-4 w-4 rounded border-[#334155] bg-slate-900 text-emerald-500"
+                        />
+                        <label
+                          htmlFor={`chk-resg-${idx}`}
+                          className={`cursor-pointer text-xs leading-relaxed ${
+                            checkedSteps[idx]
+                              ? 'text-slate-500 line-through'
+                              : 'text-slate-200'
+                          }`}
+                        >
+                          {item}
+                        </label>
+                      </li>
+                    )
+                  )}
+                </ul>
+              </div>
+            </section>
+
+            {/* Concorrentes Diretos na Plataforma */}
+            {diagnosis.listing.concorrentesDiretos.length > 0 && (
+              <section className="glass-card rounded-2xl p-5">
+                <h4 className="font-display mb-3 text-sm font-semibold text-slate-100">
+                  Concorrência Direta Detectada no Brasil
+                </h4>
+                <div className="space-y-2 text-xs">
+                  {diagnosis.listing.concorrentesDiretos.map((c, idx) => (
+                    <div
+                      key={idx}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#334155]/70 bg-slate-900/50 p-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-slate-100">
+                          {c.titulo}
+                        </div>
+                        <div className="mt-0.5 text-slate-400">
+                          {c.vendedor} · {c.full ? 'Full' : 'Envio Normal'} ·{' '}
+                          {c.catalogo ? 'Catálogo' : 'Individual'}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-3">
+                        <span className="font-tabular font-bold text-emerald-300">
+                          {formatBrl(c.preco)}
+                        </span>
+                        <a
+                          href={c.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Abrir concorrente ${c.titulo}`}
+                          className="text-sky-400 hover:text-sky-300"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
       </div>
     </div>
   );
 }
+

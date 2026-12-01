@@ -1,10 +1,14 @@
 import base64
+import hashlib
+import hmac
 import html as html_lib
+import ipaddress
 import json
 import logging
 import os
 import random
 import re
+import socket
 import time
 import unicodedata
 from datetime import datetime
@@ -99,6 +103,7 @@ HEADERS_CATALOGO_LOJAS = [
     "Tendencia",
     "Escalabilidade",
     "URL_Produto",
+    "Qtd_Fotos",
 ]
 
 HEADERS_CONFIG_NOTIFICACOES = [
@@ -111,6 +116,7 @@ HEADERS_CONFIG_NOTIFICACOES = [
     "Alerta_Venda_Pico",
     "Limite_Venda_Hora",
     "Alerta_Catalogo_Full",
+    "Webhook_URL",
 ]
 
 HEADERS_HISTORICO_NOTIFICACOES = [
@@ -121,6 +127,38 @@ HEADERS_HISTORICO_NOTIFICACOES = [
     "Produto",
     "Mensagem",
     "Lida",
+]
+
+TAB_HISTORICO_RESUMO = "Historico_Resumo"
+TAB_VARREDURA_MERCADO = "Varredura_Mercado"
+
+HEADERS_HISTORICO_RESUMO = [
+    "Usuario",
+    "Data_Hora",
+    "Total_Vendas_Hoje",
+    "Faturamento_Hoje",
+    "Anuncio_Vencedor",
+    "Qtd_Conformes_100",
+    "Qtd_Para_Melhorar",
+    "Top_Concorrente",
+    "Detalhes_JSON",
+]
+
+HEADERS_VARREDURA_MERCADO = [
+    "Usuario",
+    "Data_Hora",
+    "Termo_ou_Grupo",
+    "Marketplace",
+    "Preco_Min",
+    "Preco_Med",
+    "Preco_Max",
+    "Total_Anuncios_Analisados",
+    "Qtd_Lojas_Catalogo",
+    "Pct_Catalogo",
+    "Lojas_Preco_Min",
+    "Lojas_Preco_Med",
+    "Lojas_Preco_Max",
+    "Campeao_Geral_JSON",
 ]
 
 USER_AGENTS = [
@@ -137,6 +175,54 @@ USER_AGENTS = [
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),
 ]
+
+BRAZIL_ALLOWED_DOMAINS = (
+    "mercadolivre.com.br",
+    "shopee.com.br",
+    "magazineluiza.com.br",
+)
+
+BRAZIL_HTTP_HEADERS: Dict[str, str] = {
+    "Accept-Language": "pt-BR,pt;q=0.9",
+    "X-Country": "BR",
+}
+
+
+def is_allowed_brazil_marketplace_url(url: str) -> bool:
+    """
+    Bloqueia qualquer consulta fora dos domínios brasileiros permitidos:
+    - mercadolivre.com.br (e subdomínios)
+    - shopee.com.br (e subdomínios)
+    - magazineluiza.com.br (e subdomínios)
+    - endpoint público oficial MLB (https://api.mercadolibre.com/sites/MLB...)
+    """
+    clean = (url or "").strip()
+    if not clean:
+        return False
+    try:
+        parsed = urlparse(clean)
+    except Exception:
+        return False
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+
+    if host == "api.mercadolibre.com":
+        upper_path = parsed.path.upper()
+        return (
+            upper_path.startswith("/SITES/MLB")
+            or upper_path.startswith("/REVIEWS/ITEM/MLB")
+        )
+
+    for domain in BRAZIL_ALLOWED_DOMAINS:
+        if host == domain or host.endswith(f".{domain}"):
+            return True
+
+    return False
 
 
 # ==============================================================================
@@ -337,6 +423,12 @@ def get_or_create_worksheet(
         existing_first_row = ws.row_values(1)
         if not existing_first_row:
             ws.append_row(expected_headers, value_input_option="RAW")
+        else:
+            existing_lower = {str(h).strip().lower() for h in existing_first_row}
+            missing = [h for h in expected_headers if h.lower() not in existing_lower]
+            if missing:
+                updated_headers = [str(h).strip() for h in existing_first_row] + missing
+                ws.update("1:1", [updated_headers], value_input_option="RAW")
         return ws
     except Exception as exc:
         logger.error("Erro ao acessar/criar aba '%s': %s", title, exc)
@@ -375,7 +467,7 @@ def read_sheet_records(worksheet: Optional[gspread.Worksheet]) -> List[Dict[str,
 
 
 def create_http_session() -> requests.Session:
-    """Cria sessão HTTP com headers realistas para coleta pública."""
+    """Cria sessão HTTP com headers estritos do Brasil (pt-BR e X-Country: BR)."""
     session = requests.Session()
     session.headers.update(
         {
@@ -384,7 +476,7 @@ def create_http_session() -> requests.Session:
                 "text/html,application/xhtml+xml,application/xml;q=0.9,"
                 "image/avif,image/webp,*/*;q=0.8"
             ),
-            "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            **BRAZIL_HTTP_HEADERS,
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
             "Upgrade-Insecure-Requests": "1",
@@ -396,16 +488,31 @@ def create_http_session() -> requests.Session:
 def fetch_html_resilient(
     session: requests.Session, url: str, max_attempts: int = 3, timeout: int = 20
 ) -> Tuple[Optional[str], str]:
-    """Faz download do HTML público com retries, rotação de User-Agent e try/except."""
-    if not url or not url.startswith(("http://", "https://")):
-        logger.warning("URL inválida ignorada: %s", url)
+    """Faz download do HTML público no Brasil (.com.br / MLB) com retries e headers pt-BR/BR."""
+    if not is_allowed_brazil_marketplace_url(url):
+        logger.warning(
+            "URL bloqueada (fora dos domínios .com.br / MLB permitidos): %s", url
+        )
         return None, url
 
     for attempt in range(1, max_attempts + 1):
         try:
             session.headers["User-Agent"] = random.choice(USER_AGENTS)
-            response = session.get(url, timeout=timeout, allow_redirects=True)
+            session.headers.update(BRAZIL_HTTP_HEADERS)
+            response = session.get(
+                url,
+                headers=BRAZIL_HTTP_HEADERS,
+                timeout=timeout,
+                allow_redirects=True,
+            )
             final_url = response.url or url
+            if not is_allowed_brazil_marketplace_url(final_url):
+                logger.warning(
+                    "Redirecionamento bloqueado fora dos domínios .com.br permitidos: %s -> %s",
+                    url,
+                    final_url,
+                )
+                return None, final_url
             if response.status_code == 200 and response.text:
                 return response.text, final_url
 
@@ -521,20 +628,18 @@ def _extract_embedded_state_jsons(soup: BeautifulSoup, html: str) -> List[Dict[s
 
 
 def _detect_marketplace(url: str, declared_marketplace: str) -> str:
-    """Identifica o marketplace pela URL ou pelo campo declarado na Configuracao."""
-    host = urlparse(url).netloc.lower()
-    if "mercadolivre" in host or "mercadolibre" in host:
+    """Identifica o marketplace brasileiro permitido pela URL ou pelo campo declarado na Configuracao."""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    if (
+        host == "mercadolivre.com.br"
+        or host.endswith(".mercadolivre.com.br")
+        or host == "api.mercadolibre.com"
+    ):
         return "mercadolivre"
-    if "amazon." in host:
-        return "amazon"
-    if "shopee." in host:
+    if host == "shopee.com.br" or host.endswith(".shopee.com.br"):
         return "shopee"
-    if "magazineluiza" in host or "magalu" in host:
+    if host == "magazineluiza.com.br" or host.endswith(".magazineluiza.com.br"):
         return "magalu"
-    if "petz." in host:
-        return "petz"
-    if "cobasi." in host:
-        return "cobasi"
     return normalize_text(declared_marketplace) or "generico"
 
 
@@ -1010,10 +1115,13 @@ def extract_product_data_from_html(
 def scrape_listing_publicly(
     session: requests.Session, url: str, declared_marketplace: str = ""
 ) -> Optional[Dict[str, Any]]:
-    """Executa a coleta pública completa com proteção total contra falhas."""
+    """Executa a coleta pública completa no Brasil com proteção total contra falhas."""
     try:
+        if not is_allowed_brazil_marketplace_url(url):
+            logger.warning("Anúncio ignorado (fora dos domínios .com.br / MLB): %s", url)
+            return None
         html, final_url = fetch_html_resilient(session, url)
-        if not html:
+        if not html or not is_allowed_brazil_marketplace_url(final_url):
             return None
         return extract_product_data_from_html(html, final_url, declared_marketplace)
     except Exception as exc:
@@ -1200,66 +1308,102 @@ def _extract_ml_seller_id(url_loja: str, html: str = "") -> Optional[str]:
     return None
 
 
+def _is_retryable_gemini_error(exc: Exception) -> bool:
+    msg = str(exc or "").upper()
+    return any(
+        tok in msg
+        for tok in ("429", "RESOURCE_EXHAUSTED", "QUOTA", "RATE LIMIT", "503", "UNAVAILABLE", "404")
+    )
+
+
+def _extract_json_array_from_text(raw_text: str) -> List[Dict[str, Any]]:
+    cleaned = re.sub(r"```json|```", "", str(raw_text or ""), flags=re.IGNORECASE).strip()
+    if not cleaned or cleaned.lstrip().startswith("<"):
+        return []
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)]
+    except Exception:
+        pass
+    matched = re.search(r"\{[\s\S]*\}|\[[\s\S]*\]", cleaned)
+    if matched:
+        try:
+            parsed = json.loads(matched.group(0))
+            if isinstance(parsed, list):
+                return [x for x in parsed if isinstance(x, dict)]
+            if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
+                return [x for x in parsed["items"] if isinstance(x, dict)]
+        except Exception:
+            pass
+    return []
+
+
+def generate_gemini_content_with_cascade(
+    prompt: str,
+    *,
+    use_google_search: bool = False,
+    system_instruction: str = "",
+) -> str:
+    """Executa chamada Gemini com cascata: gemini-2.5-flash -> sleep 2s -> gemini-2.5-flash-lite -> sleep 2s retry."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return ""
+    try:
+        from google import genai
+        from google.genai import types
+    except Exception:
+        return ""
+
+    client = genai.Client(api_key=api_key)
+    config_kwargs: Dict[str, Any] = {}
+    if use_google_search:
+        config_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+    if system_instruction:
+        config_kwargs["system_instruction"] = system_instruction
+
+    models_sequence = ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash-lite")
+    last_exc: Optional[Exception] = None
+    for idx, model_name in enumerate(models_sequence):
+        try:
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(**config_kwargs) if config_kwargs else None,
+            )
+            return str(getattr(resp, "text", "") or "")
+        except Exception as exc:
+            last_exc = exc
+            if idx < len(models_sequence) - 1 and _is_retryable_gemini_error(exc):
+                time.sleep(2.0)
+                continue
+            if idx == 0:
+                time.sleep(2.0)
+                continue
+            break
+    if last_exc:
+        logger.debug("Gemini cascade fallback falhou: %s", last_exc)
+    return ""
+
+
 def _fetch_ml_seller_api_items(
     session: requests.Session, seller_id: str, max_items: int = 50
 ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    """Consulta a API pública de busca por vendedor do Mercado Livre (/sites/MLB/search?seller_id=...)."""
+    """Varre a vitrine pública brasileira (.com.br) via _CustId_ sem chamar api.mercadolibre.com (evita HTTP 403)."""
     try:
-        api_url = (
-            f"https://api.mercadolibre.com/sites/MLB/search"
-            f"?seller_id={seller_id}&limit={max_items}"
-        )
-        resp = session.get(api_url, timeout=18)
-        if resp.status_code != 200:
+        store_url = f"https://lista.mercadolivre.com.br/_CustId_{seller_id}"
+        if not is_allowed_brazil_marketplace_url(store_url):
             return [], None
-
-        payload = resp.json()
-        results = payload.get("results", [])
-        if not results:
-            return [], None
-
-        seller_name = None
-        seller_obj = payload.get("seller") or {}
-        if isinstance(seller_obj, dict) and seller_obj.get("nickname"):
-            seller_name = str(seller_obj["nickname"]).strip()
-
-        items: List[Dict[str, Any]] = []
-        for entry in results[:max_items]:
-            item_id = str(entry.get("id", "")).strip()
-            if not item_id:
-                continue
-            shipping = entry.get("shipping") or {}
-            is_full = shipping.get("logistic_type") == "fulfillment"
-            is_catalog = bool(
-                entry.get("catalog_listing") or entry.get("catalog_product_id")
+        html_str, final_url = fetch_html_resilient(session, store_url)
+        if html_str and is_allowed_brazil_marketplace_url(final_url):
+            items, detected_name = _scrape_ml_storefront_html(
+                html_str, final_url, max_items=max_items
             )
-            if not seller_name:
-                ent_seller = entry.get("seller") or {}
-                if isinstance(ent_seller, dict) and ent_seller.get("nickname"):
-                    seller_name = str(ent_seller["nickname"]).strip()
-
-            reviews = entry.get("reviews") or {}
-            nota = parse_number(
-                reviews.get("rating_average") if isinstance(reviews, dict) else 0.0,
-                0.0,
-            )
-
-            items.append(
-                {
-                    "id_anuncio": item_id,
-                    "titulo": str(entry.get("title", "")).strip() or item_id,
-                    "preco": round(parse_number(entry.get("price"), 0.0), 2),
-                    "estoque": max(0, parse_int(entry.get("available_quantity"), 0)),
-                    "sold_quantity": max(0, parse_int(entry.get("sold_quantity"), 0)),
-                    "full": "Sim" if is_full else "Não",
-                    "catalogo": "Sim" if is_catalog else "Não",
-                    "nota": round(nota, 2),
-                    "url_produto": str(entry.get("permalink", "")).strip(),
-                }
-            )
-        return items, seller_name
+            if items:
+                return items, detected_name
+        return [], None
     except Exception as exc:
-        logger.debug("Fallback HTML será usado para seller_id %s: %s", seller_id, exc)
+        logger.debug("Fallback vitrine .com.br para seller_id %s: %s", seller_id, exc)
         return [], None
 
 
@@ -1318,6 +1462,7 @@ def _scrape_ml_storefront_html(
 
         rating_el = card.select_one(".poly-reviews__rating, .ui-search-reviews__rating-number")
         nota = parse_number(rating_el.get_text(strip=True), 0.0) if rating_el else 0.0
+        qtd_fotos = max(1, len(card.select("img[src], img[data-src]")))
 
         items.append(
             {
@@ -1330,6 +1475,7 @@ def _scrape_ml_storefront_html(
                 "catalogo": "Sim" if is_catalog else "Não",
                 "nota": round(nota, 2),
                 "url_produto": url_prod,
+                "qtd_fotos": qtd_fotos,
             }
         )
 
@@ -1364,6 +1510,8 @@ def _scrape_generic_storefront(
                     if id_str and id_str not in seen_ids:
                         seen_ids.add(id_str)
                         raw_url = str(node.get("permalink") or node.get("url") or url_loja)
+                        pics = node.get("pictures") or node.get("images")
+                        qtd_fotos = len(pics) if isinstance(pics, list) and pics else max(1, parse_int(node.get("photos_count"), 1))
                         items.append(
                             {
                                 "id_anuncio": id_str,
@@ -1375,6 +1523,7 @@ def _scrape_generic_storefront(
                                 "catalogo": "Sim" if node.get("catalog_listing") else "Não",
                                 "nota": round(parse_number(node.get("rating") or node.get("rating_average"), 0.0), 2),
                                 "url_produto": raw_url,
+                                "qtd_fotos": qtd_fotos,
                             }
                         )
                 for val in node.values():
@@ -1418,6 +1567,7 @@ def _scrape_generic_storefront(
                             "catalogo": "Não",
                             "nota": round(parse_number((prod.get("aggregateRating") or {}).get("ratingValue"), 0.0), 2),
                             "url_produto": prod_url,
+                            "qtd_fotos": 1,
                         }
                     )
 
@@ -1431,12 +1581,18 @@ def scrape_store_catalog_publicly(
     declared_name: str = "",
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
-    Varre todos os anúncios ativos de uma URL_Loja e extrai Nome_Loja automaticamente
-    quando não informado. Protegido integralmente contra falhas de rede.
+    Varre todos os anúncios ativos de uma URL_Loja brasileira (.com.br / MLB) e extrai
+    Nome_Loja automaticamente quando não informado. Protegido contra falhas de rede.
     """
     try:
+        if not is_allowed_brazil_marketplace_url(url_loja):
+            logger.warning("Loja ignorada (fora dos domínios .com.br / MLB): %s", url_loja)
+            return [], (declared_name.strip() or extract_store_name_from_url_or_html(url_loja))
+
         mkt = _detect_marketplace(url_loja, declared_marketplace)
         html, final_url = fetch_html_resilient(session, url_loja)
+        if not is_allowed_brazil_marketplace_url(final_url):
+            return [], (declared_name.strip() or extract_store_name_from_url_or_html(url_loja))
         html_str = html or ""
 
         if mkt == "mercadolivre":
@@ -1570,7 +1726,12 @@ def send_telegram_notification(
         "disable_web_page_preview": True,
     }
     try:
-        resp = requests.post(endpoint, json=payload, timeout=timeout)
+        resp = requests.post(
+            endpoint,
+            headers=BRAZIL_HTTP_HEADERS,
+            json=payload,
+            timeout=timeout,
+        )
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict) and data.get("ok"):
@@ -1583,6 +1744,173 @@ def send_telegram_notification(
         return False
     except Exception as exc:
         logger.error("Erro de rede ao enviar mensagem Telegram: %s", exc)
+        return False
+
+
+def _is_disallowed_ip_address(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def is_safe_webhook_url(url: str) -> bool:
+    """
+    Valida URL de Webhook contra ataques SSRF:
+    - Aceita apenas http:// ou https:// com hostname válido.
+    - Bloqueia localhost, domínios internos (.local/.internal/metadata) e IPs privados/loopback/link-local.
+    """
+    clean = str(url or "").strip()
+    if not clean or len(clean) > 2048:
+        return False
+    try:
+        parsed = urlparse(clean)
+    except Exception:
+        return False
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    if parsed.username or parsed.password:
+        return False
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+
+    blocked_hosts = {
+        "localhost",
+        "metadata",
+        "metadata.google.internal",
+        "169.254.169.254",
+    }
+    if (
+        host in blocked_hosts
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        return False
+
+    try:
+        # Se for IP literal, valida diretamente
+        ipaddress.ip_address(host)
+        return not _is_disallowed_ip_address(host)
+    except ValueError:
+        pass
+
+    # Precisa parecer hostname público com pelo menos um ponto
+    if "." not in host:
+        return False
+
+    # Se o DNS resolver localmente, garante que nenhum IP resolvido é privado/interno
+    try:
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        for item in addr_info:
+            resolved_ip = item[4][0]
+            if _is_disallowed_ip_address(resolved_ip):
+                return False
+    except socket.gaierror:
+        # DNS pode estar indisponível em testes unitários offline; formato público já validado
+        pass
+    except Exception:
+        return False
+
+    return True
+
+
+def is_critical_alert(tipo_alerta: str) -> bool:
+    """Retorna True para alertas críticos de estoque ou variação de preço."""
+    norm = normalize_text(tipo_alerta)
+    return any(
+        token in norm
+        for token in (
+            "estoque zerado",
+            "estoque baixo",
+            "promocao",
+            "queda de preco",
+            "alteracao de preco",
+            "preco fora",
+        )
+    )
+
+
+def send_webhook_notification(
+    webhook_url: str,
+    payload: Dict[str, Any],
+    webhook_secret: str = "",
+    timeout: int = 10,
+) -> bool:
+    """Dispara notificação em tempo real para o Webhook validado (suporta ntfy.sh e JSON assinado)."""
+    clean_url = str(webhook_url or "").strip()
+    if not is_safe_webhook_url(clean_url):
+        logger.warning("Webhook bloqueado por URL inválida ou insegura.")
+        return False
+
+    parsed = urlparse(clean_url)
+    host = (parsed.hostname or "").strip().lower()
+    is_ntfy = (host == "ntfy.sh" or host.endswith(".ntfy.sh")) and len(parsed.path.strip("/")) > 0
+
+    headers: Dict[str, str] = {
+        **BRAZIL_HTTP_HEADERS,
+        "User-Agent": "PetPulse-BI-Webhook/1.0",
+    }
+
+    if is_ntfy:
+        tipo_txt = str(payload.get("tipo_alerta", "Alerta Crítico")).replace("\r", " ").replace("\n", " ")
+        lines = [
+            f"Loja/Usuário: {payload.get('usuario')}" if payload.get("usuario") else "",
+            f"Produto: {payload.get('produto')}" if payload.get("produto") else "",
+            f"Origem: {payload.get('concorrente')}" if payload.get("concorrente") else "",
+            f"Detalhe: {payload.get('mensagem')}" if payload.get("mensagem") else "",
+            f"Horário (BRT): {payload.get('data_hora_br')}" if payload.get("data_hora_br") else "",
+        ]
+        body_bytes = "\n".join(line for line in lines if line).encode("utf-8")
+        headers["Content-Type"] = "text/plain; charset=utf-8"
+        headers["Title"] = f"PetPulse BI · {tipo_txt}"
+        headers["Priority"] = "high" if payload.get("critico") else "default"
+        headers["Tags"] = "rotating_light,chart_with_downwards_trend" if payload.get("critico") else "white_check_mark"
+    else:
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+        secret_clean = str(webhook_secret or os.getenv("WEBHOOK_SECRET", "")).strip()
+        if secret_clean:
+            digest = hmac.new(
+                secret_clean.encode("utf-8"), body_bytes, hashlib.sha256
+            ).hexdigest()
+            headers["X-PetPulse-Signature"] = f"sha256={digest}"
+
+    try:
+        resp = requests.post(
+            clean_url,
+            data=body_bytes,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if 200 <= resp.status_code < 300:
+            logger.info(
+                "Webhook disparado com sucesso (HTTP %s) para alerta '%s'.",
+                resp.status_code,
+                payload.get("tipo_alerta", ""),
+            )
+            return True
+        logger.warning(
+            "Webhook retornou HTTP %s: %s",
+            resp.status_code,
+            resp.text[:200] if resp.text else "",
+        )
+        return False
+    except Exception as exc:
+        logger.error("Erro de rede ao disparar webhook em tempo real: %s", exc)
         return False
 
 
@@ -1736,12 +2064,25 @@ def dispatch_alerts_to_telegram_and_rows(
     alerts: List[Dict[str, str]],
     user_notif_cfg: Optional[Dict[str, Any]],
     telegram_bot_token: str,
+    preco_atual: Optional[float] = None,
+    estoque_atual: Optional[int] = None,
+    url_produto: str = "",
+    webhook_secret: str = "",
 ) -> List[List[Any]]:
-    """Formata, dispara no Telegram (quando configurado) e gera linhas para Historico_Notificacoes."""
+    """
+    Formata e dispara alertas em tempo real:
+    - Telegram (quando configurado)
+    - Webhook HTTP POST (para alertas críticos de estoque ou preço)
+    - Linhas estruturadas para Historico_Notificacoes
+    """
     if not alerts:
         return []
 
     chat_id = str((user_notif_cfg or {}).get("Telegram_Chat_ID", "")).strip()
+    webhook_url = (
+        str((user_notif_cfg or {}).get("Webhook_URL", "")).strip()
+        or str(os.getenv("WEBHOOK_URL", "")).strip()
+    )
     icon_map = {
         "Estoque Zerado": "🟢",
         "Estoque Baixo": "🟡",
@@ -1780,6 +2121,28 @@ def dispatch_alerts_to_telegram_and_rows(
                 f"<i>Horário (BRT): {html_lib.escape(data_hora_br)}</i>"
             )
             send_telegram_notification(chat_id, telegram_bot_token, tg_msg)
+
+        if webhook_url and is_critical_alert(tipo_alerta):
+            webhook_payload: Dict[str, Any] = {
+                "event": "petpulse.alerta_critico",
+                "critico": True,
+                "usuario": usuario,
+                "data_hora_br": data_hora_br,
+                "tipo_alerta": tipo_alerta,
+                "concorrente": concorrente,
+                "produto": produto,
+                "mensagem": mensagem,
+                "preco": round(float(preco_atual), 2) if preco_atual is not None else None,
+                "estoque": int(estoque_atual) if estoque_atual is not None else None,
+                "url_produto": url_produto or None,
+                "marketplace": "BR",
+                "moeda": "BRL",
+            }
+            send_webhook_notification(
+                webhook_url=webhook_url,
+                payload=webhook_payload,
+                webhook_secret=webhook_secret,
+            )
 
     return rows
 
@@ -1908,6 +2271,7 @@ def run_store_xray_monitor(
                     tendencia,
                     escalabilidade,
                     item["url_produto"],
+                    max(1, parse_int(item.get("qtd_fotos"), 1)),
                 ]
             )
 
@@ -1937,6 +2301,9 @@ def run_store_xray_monitor(
                             alerts=alerts,
                             user_notif_cfg=user_notif_cfg,
                             telegram_bot_token=telegram_bot_token,
+                            preco_atual=item.get("preco"),
+                            estoque_atual=item.get("estoque"),
+                            url_produto=str(item.get("url_produto", "")).strip(),
                         )
                     )
 
@@ -2078,9 +2445,9 @@ def run_monitor() -> int:
             ]
             rows_to_append.append(row)
 
-            # Detecção de alertas inteligentes para anúncios de concorrentes
+            # Detecção de alertas inteligentes para anúncios de concorrentes e estoque crítico próprio
+            user_notif_cfg = notif_config_index.get(normalize_text(usuario))
             if normalize_text(tipo) == "concorrente":
-                user_notif_cfg = notif_config_index.get(normalize_text(usuario))
                 competitor_label = f"{marketplace} ({grupo_produto})" if grupo_produto else marketplace
                 alerts = evaluate_competitor_alerts(
                     user_notif_cfg=user_notif_cfg,
@@ -2102,6 +2469,56 @@ def run_monitor() -> int:
                             alerts=alerts,
                             user_notif_cfg=user_notif_cfg,
                             telegram_bot_token=telegram_bot_token,
+                            preco_atual=scraped.get("preco"),
+                            estoque_atual=scraped.get("estoque_atual"),
+                            url_produto=url,
+                        )
+                    )
+            elif (
+                user_notif_cfg is not None
+                and _is_flag_sim(user_notif_cfg.get("Ativo_Geral"))
+                and _is_flag_sim(user_notif_cfg.get("Alerta_Estoque_Baixo"))
+                and previous_reading is not None
+            ):
+                est_ant_meu = parse_int(previous_reading.get("Estoque_Atual"), -1)
+                est_atual_meu = max(0, parse_int(scraped.get("estoque_atual"), 0))
+                lim_est_meu = max(0, parse_int(user_notif_cfg.get("Limite_Estoque"), 5))
+                own_alerts: List[Dict[str, str]] = []
+                if est_ant_meu > 0 and est_atual_meu == 0:
+                    own_alerts.append(
+                        {
+                            "tipo_alerta": "Estoque Zerado",
+                            "concorrente": f"Minha Loja ({marketplace})",
+                            "produto": scraped["titulo"],
+                            "mensagem": (
+                                f"SEU anúncio ZEROU o estoque (de {est_ant_meu} un. para 0 un.). "
+                                "Reponha imediatamente para não perder relevância."
+                            ),
+                        }
+                    )
+                elif est_ant_meu > lim_est_meu and 0 < est_atual_meu <= lim_est_meu:
+                    own_alerts.append(
+                        {
+                            "tipo_alerta": "Estoque Baixo",
+                            "concorrente": f"Minha Loja ({marketplace})",
+                            "produto": scraped["titulo"],
+                            "mensagem": (
+                                f"SEU estoque entrou em nível crítico: {est_atual_meu} un. "
+                                f"(limite configurado: {lim_est_meu} un.)."
+                            ),
+                        }
+                    )
+                if own_alerts:
+                    notification_rows_to_append.extend(
+                        dispatch_alerts_to_telegram_and_rows(
+                            usuario=usuario,
+                            data_hora_br=data_hora_br,
+                            alerts=own_alerts,
+                            user_notif_cfg=user_notif_cfg,
+                            telegram_bot_token=telegram_bot_token,
+                            preco_atual=scraped.get("preco"),
+                            estoque_atual=scraped.get("estoque_atual"),
+                            url_produto=url,
                         )
                     )
 
@@ -2147,6 +2564,19 @@ def run_monitor() -> int:
         notification_rows_out=notification_rows_to_append,
     )
 
+    # Executa varredura real hora a hora de mercado por Grupo_Produto (Varredura_Mercado)
+    sweep_status = run_market_sweep_monitor(
+        spreadsheet=spreadsheet,
+        session=session,
+        config_records=config_records,
+    )
+
+    # Salva snapshot executivo datado na aba Historico_Resumo por usuário
+    summary_status = append_executive_summary_snapshots(
+        spreadsheet=spreadsheet,
+        config_records=config_records,
+    )
+
     if notification_rows_to_append and ws_notif_hist is not None:
         try:
             ws_notif_hist.append_rows(
@@ -2164,7 +2594,584 @@ def run_monitor() -> int:
                 exc,
             )
 
-    return xray_status
+    if xray_status != 0:
+        return xray_status
+    if sweep_status != 0:
+        return sweep_status
+    return summary_status
+
+
+# ==============================================================================
+# VARREDURA REAL DE MERCADO (.com.br) & RESUMO EXECUTIVO (Historico_Resumo)
+# ==============================================================================
+
+
+def _tokens_match_group(termo: str, title: str) -> bool:
+    """Verifica aderência mínima dos tokens numéricos/textuais do Grupo_Produto no título."""
+    norm_q = normalize_text(termo)
+    norm_t = normalize_text(title)
+    if not norm_q or not norm_t:
+        return False
+    q_tokens = [
+        tok
+        for tok in re.findall(r"[a-z0-9]+", norm_q)
+        if len(tok) >= 2 and tok not in {"de", "da", "do", "para", "com", "em", "kit"}
+    ]
+    if not q_tokens:
+        return True
+    matched = sum(1 for tok in q_tokens if tok in norm_t)
+    required = max(1, int(len(q_tokens) * 0.6 + 0.999))
+    return matched >= required
+
+
+def scan_brazil_market_for_term(
+    session: requests.Session,
+    termo: str,
+    marketplace: str = "Mercado Livre",
+    max_items: int = 35,
+) -> List[Dict[str, Any]]:
+    """
+    Executa busca real pública nos marketplaces brasileiros (.com.br / sites/MLB)
+    para um Termo_ou_Grupo monitorado, respeitando BRAZIL_HTTP_HEADERS.
+    """
+    clean_term = (termo or "").strip()
+    if len(clean_term) < 2:
+        return []
+
+    mkt_norm = normalize_text(marketplace)
+    items: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    session.headers.update(BRAZIL_HTTP_HEADERS)
+
+    # 1. Mercado Livre Brasil (somente HTML público .com.br, sem api.mercadolibre.com)
+    if not mkt_norm or "mercado" in mkt_norm or mkt_norm == "todos":
+        slug = re.sub(r"\s+", "-", clean_term.lower())
+        ml_web = f"https://lista.mercadolivre.com.br/{requests.utils.quote(slug)}"
+        if is_allowed_brazil_marketplace_url(ml_web):
+            html_str, final_url = fetch_html_resilient(session, ml_web)
+            if html_str and is_allowed_brazil_marketplace_url(final_url):
+                scraped_ml, _ = _scrape_ml_storefront_html(
+                    html_str, final_url, max_items=max_items
+                )
+                for s_it in scraped_ml:
+                    u = str(s_it.get("url_produto", "")).strip()
+                    p = round(parse_number(s_it.get("preco"), 0.0), 2)
+                    if (
+                        not u
+                        or p <= 0
+                        or not is_allowed_brazil_marketplace_url(u)
+                        or u in seen_urls
+                    ):
+                        continue
+                    seen_urls.add(u)
+                    items.append(
+                        {
+                            "titulo": str(s_it.get("titulo", "")).strip(),
+                            "loja": "Mercado Livre Brasil",
+                            "marketplace": "Mercado Livre",
+                            "preco": p,
+                            "catalogo": _is_flag_sim(s_it.get("catalogo")),
+                            "full": _is_flag_sim(s_it.get("full")),
+                            "vendas_est": parse_int(s_it.get("sold_quantity"), 0),
+                            "url": u,
+                            "qtd_fotos": max(1, parse_int(s_it.get("qtd_fotos"), 1)),
+                        }
+                    )
+
+    # 2. Magalu Brasil (magazineluiza.com.br) quando selecionado
+    if "magalu" in mkt_norm or "magazine" in mkt_norm:
+        magalu_url = f"https://www.magazineluiza.com.br/busca/{requests.utils.quote(clean_term)}/"
+        if is_allowed_brazil_marketplace_url(magalu_url):
+            html_str, final_url = fetch_html_resilient(session, magalu_url)
+            if html_str and is_allowed_brazil_marketplace_url(final_url):
+                scraped_mg, _ = _scrape_generic_storefront(
+                    html_str, final_url, max_items=max_items
+                )
+                for g_it in scraped_mg:
+                    u = str(g_it.get("url_produto", "")).strip()
+                    p = round(parse_number(g_it.get("preco"), 0.0), 2)
+                    if (
+                        not u
+                        or p <= 0
+                        or not is_allowed_brazil_marketplace_url(u)
+                        or u in seen_urls
+                    ):
+                        continue
+                    seen_urls.add(u)
+                    items.append(
+                        {
+                            "titulo": str(g_it.get("titulo", "")).strip(),
+                            "loja": "Magalu Brasil",
+                            "marketplace": "Magalu",
+                            "preco": p,
+                            "catalogo": _is_flag_sim(g_it.get("catalogo")),
+                            "full": _is_flag_sim(g_it.get("full")),
+                            "vendas_est": parse_int(g_it.get("sold_quantity"), 0),
+                            "url": u,
+                            "qtd_fotos": max(1, parse_int(g_it.get("qtd_fotos"), 1)),
+                        }
+                    )
+
+    # 3. Fallback Gemini Search Grounding (.com.br) quando scraping público retornar < 8 itens
+    if len(items) < 8 and os.environ.get("GEMINI_API_KEY", "").strip():
+        site_filter = "site:mercadolivre.com.br OR site:shopee.com.br OR site:magazineluiza.com.br"
+        if "shopee" in mkt_norm:
+            site_filter = "site:shopee.com.br"
+        elif "magalu" in mkt_norm or "magazine" in mkt_norm:
+            site_filter = "site:magazineluiza.com.br"
+        elif "mercado" in mkt_norm:
+            site_filter = "site:mercadolivre.com.br"
+
+        ai_prompt = (
+            f"Pesquise EXCLUSIVAMENTE no Brasil ({site_filter}) até 20 anúncios reais para '{clean_term}' em Reais (BRL). "
+            "Retorne APENAS um array JSON válido com objetos contendo: "
+            '{"titulo": "...", "loja": "...", "marketplace": "Mercado Livre"|"Shopee"|"Magalu", '
+            '"preco": 99.90, "catalogo": false, "full": true, "vendas_est": 120, "url": "https://... (.com.br)", "qtd_fotos": 6}'
+        )
+        raw_ai = generate_gemini_content_with_cascade(
+            ai_prompt,
+            use_google_search=True,
+            system_instruction="Responda exclusivamente em português do Brasil (pt-BR), moeda BRL (R$) e domínios .com.br.",
+        )
+        for g_entry in _extract_json_array_from_text(raw_ai):
+            u = str(g_entry.get("url", "")).strip()
+            t = str(g_entry.get("titulo", "")).strip()
+            p = round(parse_number(g_entry.get("preco"), 0.0), 2)
+            if not u or not t or p <= 0 or not is_allowed_brazil_marketplace_url(u) or u in seen_urls:
+                continue
+            seen_urls.add(u)
+            items.append(
+                {
+                    "titulo": t,
+                    "loja": str(g_entry.get("loja") or "Loja Brasil").strip(),
+                    "marketplace": str(g_entry.get("marketplace") or marketplace or "Mercado Livre").strip(),
+                    "preco": p,
+                    "catalogo": bool(g_entry.get("catalogo")),
+                    "full": bool(g_entry.get("full")),
+                    "vendas_est": max(0, parse_int(g_entry.get("vendas_est"), 0)),
+                    "url": u,
+                    "qtd_fotos": max(1, parse_int(g_entry.get("qtd_fotos"), 1)),
+                }
+            )
+
+    strict = [it for it in items if _tokens_match_group(clean_term, it["titulo"])]
+    return (strict if strict else items)[:max_items]
+
+
+def _format_band_stores_cell(stores: List[str]) -> str:
+    if not stores:
+        return "0 lojas"
+    preview = ", ".join(stores[:5])
+    extra = f" (+{len(stores) - 5})" if len(stores) > 5 else ""
+    return f"{len(stores)} loja(s): {preview}{extra}"
+
+
+def build_market_sweep_row(
+    usuario: str,
+    data_hora_br: str,
+    termo: str,
+    marketplace: str,
+    market_items: List[Dict[str, Any]],
+    store_catalog_items: List[Dict[str, Any]],
+) -> List[Any]:
+    """Calcula estatísticas exatas da linha para a aba Varredura_Mercado."""
+    valid_items = [
+        it for it in market_items if parse_number(it.get("preco"), 0.0) > 0
+    ]
+    prices = sorted(round(parse_number(it.get("preco"), 0.0), 2) for it in valid_items)
+    preco_min = round(prices[0], 2) if prices else 0.0
+    preco_max = round(prices[-1], 2) if prices else 0.0
+    preco_med = round(sum(prices) / len(prices), 2) if prices else 0.0
+    preco_mediano = prices[len(prices) // 2] if prices else 0.0
+
+    total_analisados = len(market_items)
+    vendas_estimadas_total = sum(
+        max(0, parse_int(it.get("vendas_est"), 0)) for it in market_items
+    )
+
+    unique_stores: List[str] = []
+    catalog_stores: List[str] = []
+    seen_stores: set[str] = set()
+    seen_cat_stores: set[str] = set()
+
+    for it in market_items:
+        loja_nome = str(it.get("loja", "")).strip() or f"{marketplace or 'Mercado Livre'} Brasil"
+        if loja_nome not in seen_stores:
+            seen_stores.add(loja_nome)
+            unique_stores.append(loja_nome)
+        if bool(it.get("catalogo")) and loja_nome not in seen_cat_stores:
+            seen_cat_stores.add(loja_nome)
+            catalog_stores.append(loja_nome)
+
+    qtd_catalogo = len(catalog_stores)
+    total_lojas_unicas = len(unique_stores)
+    pct_catalogo = (
+        round((qtd_catalogo / total_lojas_unicas) * 100.0, 1)
+        if total_lojas_unicas > 0
+        else 0.0
+    )
+
+    # Faixas Mínimo / Médio / Máximo com contagem e nomes das lojas
+    spread = max(0.0, preco_max - preco_min)
+    cut_low = round(preco_min + spread * 0.33, 2)
+    cut_high = round(preco_min + spread * 0.67, 2)
+
+    min_stores: List[str] = []
+    med_stores: List[str] = []
+    max_stores: List[str] = []
+    for it in valid_items:
+        p = round(parse_number(it.get("preco"), 0.0), 2)
+        loja_nome = str(it.get("loja", "")).strip() or f"{marketplace or 'Mercado Livre'} Brasil"
+        if spread < 0.01:
+            if loja_nome not in med_stores:
+                med_stores.append(loja_nome)
+        elif p <= cut_low:
+            if loja_nome not in min_stores:
+                min_stores.append(loja_nome)
+        elif p >= cut_high:
+            if loja_nome not in max_stores:
+                max_stores.append(loja_nome)
+        else:
+            if loja_nome not in med_stores:
+                med_stores.append(loja_nome)
+
+    # Fallback para lojas do catálogo local se varredura externa não trouxer lojas suficientes
+    if not valid_items and store_catalog_items:
+        for s in store_catalog_items:
+            if _tokens_match_group(termo, str(s.get("Titulo", ""))):
+                loja_nome = str(s.get("Nome_Loja", "")).strip() or "Loja Catálogo"
+                if loja_nome not in med_stores:
+                    med_stores.append(loja_nome)
+
+    # Melhor Concorrente cruzando Precificação + Relevância + Escala
+    max_sales = max(
+        [max(0, parse_int(i.get("vendas_est"), 0)) for i in market_items] + [1]
+    )
+    champion_obj: Dict[str, Any] = {}
+    best_cross_score = -1.0
+    for it in market_items:
+        p = parse_number(it.get("preco"), 0.0)
+        precificacao_score = 60
+        if preco_mediano > 0 and p > 0:
+            ratio = p / preco_mediano
+            if ratio <= 0.92:
+                precificacao_score = 96
+            elif ratio <= 1.0:
+                precificacao_score = 90
+            elif ratio <= 1.08:
+                precificacao_score = 76
+            elif ratio <= 1.2:
+                precificacao_score = 58
+            else:
+                precificacao_score = 35
+        nota_val = parse_number(it.get("nota"), 4.6)
+        rating_part = (nota_val / 5.0) * 45.0 if nota_val > 0 else 22.0
+        cat_part = 30.0 if it.get("catalogo") else 8.0
+        full_part = 25.0 if it.get("full") else 5.0
+        relevancia_score = min(100, round(rating_part + cat_part + full_part))
+        vol = max(0, parse_int(it.get("vendas_est"), 0))
+        escala_score = (
+            min(100, round((math.log10(vol + 1) / math.log10(max_sales + 1)) * 100))
+            if vol > 0
+            else 15
+        )
+        score_cruzado = round(
+            precificacao_score * 0.34 + relevancia_score * 0.36 + escala_score * 0.30,
+            1,
+        )
+        if score_cruzado > best_cross_score:
+            best_cross_score = score_cruzado
+            champion_obj = {
+                "titulo": it.get("titulo", ""),
+                "vendedor": it.get("loja", "") or f"{marketplace or 'Mercado Livre'} Brasil",
+                "loja": it.get("loja", "") or f"{marketplace or 'Mercado Livre'} Brasil",
+                "marketplace": it.get("marketplace", marketplace),
+                "preco": round(p, 2),
+                "vendas_est": vol,
+                "catalogo": bool(it.get("catalogo")),
+                "full": bool(it.get("full")),
+                "url": it.get("url", ""),
+                "precificacaoScore": precificacao_score,
+                "relevanciaScore": relevancia_score,
+                "escalaScore": escala_score,
+                "scoreCruzado": score_cruzado,
+            }
+
+    payload_json = {
+        "vendasEstimadasTotal": vendas_estimadas_total,
+        "totalLojasUnicas": total_lojas_unicas,
+        "lojasNoCatalogo": catalog_stores[:20],
+        "melhorConcorrente": champion_obj,
+        "faixasPreco": [
+            {"faixaId": "minimo", "qtdLojas": len(min_stores), "lojas": min_stores[:20]},
+            {"faixaId": "medio", "qtdLojas": len(med_stores), "lojas": med_stores[:20]},
+            {"faixaId": "maximo", "qtdLojas": len(max_stores), "lojas": max_stores[:20]},
+        ],
+    }
+
+    return [
+        usuario,
+        data_hora_br,
+        termo,
+        marketplace or "Mercado Livre",
+        preco_min,
+        preco_med,
+        preco_max,
+        total_analisados,
+        qtd_catalogo,
+        pct_catalogo,
+        _format_band_stores_cell(min_stores),
+        _format_band_stores_cell(med_stores),
+        _format_band_stores_cell(max_stores),
+        json.dumps(payload_json, ensure_ascii=False),
+    ]
+
+
+def run_market_sweep_monitor(
+    spreadsheet: gspread.Spreadsheet,
+    session: requests.Session,
+    config_records: List[Dict[str, Any]],
+) -> int:
+    """
+    Lê Grupo_Produto da Configuracao e Lojas_Monitoradas/Catalogo_Lojas, realiza varredura
+    real do mercado brasileiro (.com.br) e grava em Varredura_Mercado.
+    """
+    ws_sweep = get_or_create_worksheet(
+        spreadsheet, TAB_VARREDURA_MERCADO, HEADERS_VARREDURA_MERCADO
+    )
+    if ws_sweep is None:
+        logger.error("Não foi possível acessar a aba '%s'.", TAB_VARREDURA_MERCADO)
+        return 1
+
+    ws_catalogo = get_or_create_worksheet(
+        spreadsheet, TAB_CATALOGO_LOJAS, HEADERS_CATALOGO_LOJAS
+    )
+    catalogo_records = read_sheet_records(ws_catalogo) if ws_catalogo else []
+
+    seen_groups: set[Tuple[str, str, str]] = set()
+    rows_to_append: List[List[Any]] = []
+    data_hora_br, _ = format_timestamps_brasilia()
+
+    for cfg in config_records:
+        usuario = str(cfg.get("Usuario", "")).strip()
+        grupo = str(cfg.get("Grupo_Produto", "")).strip()
+        marketplace = str(cfg.get("Marketplace", "")).strip() or "Mercado Livre"
+        if not usuario or not grupo:
+            continue
+
+        key = (normalize_text(usuario), normalize_text(grupo), normalize_text(marketplace))
+        if key in seen_groups:
+            continue
+        seen_groups.add(key)
+
+        user_store_items = [
+            r
+            for r in catalogo_records
+            if normalize_text(r.get("Usuario")) == normalize_text(usuario)
+        ]
+
+        market_items = scan_brazil_market_for_term(session, grupo, marketplace)
+        rows_to_append.append(
+            build_market_sweep_row(
+                usuario=usuario,
+                data_hora_br=data_hora_br,
+                termo=grupo,
+                marketplace=marketplace,
+                market_items=market_items,
+                store_catalog_items=user_store_items,
+            )
+        )
+        time.sleep(random.uniform(0.6, 1.2))
+
+    if rows_to_append:
+        try:
+            ws_sweep.append_rows(rows_to_append, value_input_option="RAW")
+            logger.info(
+                "Gravadas %d linhas na aba '%s'.",
+                len(rows_to_append),
+                TAB_VARREDURA_MERCADO,
+            )
+        except Exception as exc:
+            logger.error("Erro ao gravar em '%s': %s", TAB_VARREDURA_MERCADO, exc)
+            return 1
+    return 0
+
+
+def compute_executive_summary_snapshot(
+    usuario: str,
+    data_hora_br: str,
+    user_history_rows: List[Dict[str, Any]],
+    user_catalog_rows: List[Dict[str, Any]],
+) -> List[Any]:
+    """Calcula a linha consolidada do Resumo Executivo para Historico_Resumo."""
+    today_prefix = data_hora_br[:10]
+    today_rows = [
+        r for r in user_history_rows if str(r.get("Data_Hora", "")).startswith(today_prefix)
+    ]
+    ref_rows = today_rows if today_rows else user_history_rows
+
+    meus_rows = [
+        r for r in ref_rows if normalize_text(r.get("Tipo")) == "meu anuncio"
+    ]
+    conc_rows = [
+        r for r in ref_rows if normalize_text(r.get("Tipo")) != "meu anuncio"
+    ]
+
+    total_vendas_hoje = sum(max(0, parse_int(r.get("Vendas_na_Hora"), 0)) for r in meus_rows)
+    faturamento_hoje = round(
+        sum(max(0.0, parse_number(r.get("Faturamento_Hora"), 0.0)) for r in meus_rows),
+        2,
+    )
+
+    # Consolida último estado por Grupo_Produto dos anúncios do usuário
+    latest_by_group: Dict[str, Dict[str, Any]] = {}
+    sales_by_group: Dict[str, int] = {}
+    profit_by_group: Dict[str, float] = {}
+    for r in sorted(meus_rows, key=lambda x: str(x.get("Data_Hora", ""))):
+        grp = str(r.get("Grupo_Produto", "")).strip() or str(r.get("Titulo", "")).strip()
+        if not grp:
+            continue
+        latest_by_group[grp] = r
+        sales_by_group[grp] = sales_by_group.get(grp, 0) + max(
+            0, parse_int(r.get("Vendas_na_Hora"), 0)
+        )
+        profit_by_group[grp] = profit_by_group.get(grp, 0.0) + parse_number(
+            r.get("Lucro_Liquido_Hora"), 0.0
+        )
+
+    conc_avg_by_group: Dict[str, float] = {}
+    conc_prices_acc: Dict[str, List[float]] = {}
+    for r in conc_rows:
+        grp = str(r.get("Grupo_Produto", "")).strip()
+        p = parse_number(r.get("Preco"), 0.0)
+        if grp and p > 0:
+            conc_prices_acc.setdefault(grp, []).append(p)
+    for grp, plist in conc_prices_acc.items():
+        conc_avg_by_group[grp] = sum(plist) / len(plist)
+
+    qtd_conformes = 0
+    qtd_para_melhorar = 0
+    best_title = "Sem anúncio ativo"
+    best_score = -1.0
+
+    for grp, row in latest_by_group.items():
+        is_cat = _is_flag_sim(row.get("Catalogo"))
+        is_full = _is_flag_sim(row.get("Full"))
+        preco = parse_number(row.get("Preco"), 0.0)
+        vendas_g = sales_by_group.get(grp, 0)
+        lucro_g = profit_by_group.get(grp, 0.0)
+        avg_c = conc_avg_by_group.get(grp, 0.0)
+        price_ok = avg_c <= 0 or preco <= avg_c
+
+        if is_cat and is_full and price_ok and vendas_g > 0:
+            qtd_conformes += 1
+        else:
+            qtd_para_melhorar += 1
+
+        score = (
+            vendas_g * 4.0
+            + max(0.0, lucro_g) * 0.25
+            + (25.0 if is_cat else 0.0)
+            + (15.0 if is_full else 0.0)
+        )
+        if score > best_score:
+            best_score = score
+            best_title = str(row.get("Titulo", "")).strip() or grp
+
+    top_conc = "Nenhum concorrente"
+    top_conc_rev = -1.0
+    store_revs: Dict[str, float] = {}
+    for r in user_catalog_rows:
+        if normalize_text(r.get("Tipo")) != "concorrente":
+            continue
+        loja = str(r.get("Nome_Loja", "")).strip() or "Concorrente"
+        rev = parse_number(r.get("Preco"), 0.0) * max(
+            0, parse_int(r.get("Vendas_Periodo"), 0)
+        )
+        store_revs[loja] = store_revs.get(loja, 0.0) + rev
+    for loja, rev in store_revs.items():
+        if rev > top_conc_rev:
+            top_conc_rev = rev
+            top_conc = loja
+
+    details_json = json.dumps(
+        {
+            "anunciosAtivos": len(latest_by_group),
+            "lucroLiquidoHoje": round(sum(profit_by_group.values()), 2),
+        },
+        ensure_ascii=False,
+    )
+
+    return [
+        usuario,
+        data_hora_br,
+        total_vendas_hoje,
+        faturamento_hoje,
+        best_title,
+        qtd_conformes,
+        qtd_para_melhorar,
+        top_conc,
+        details_json,
+    ]
+
+
+def append_executive_summary_snapshots(
+    spreadsheet: gspread.Spreadsheet,
+    config_records: List[Dict[str, Any]],
+) -> int:
+    """Grava snapshot executivo datado na aba Historico_Resumo para cada usuário ativo."""
+    ws_resumo = get_or_create_worksheet(
+        spreadsheet, TAB_HISTORICO_RESUMO, HEADERS_HISTORICO_RESUMO
+    )
+    ws_historico = get_or_create_worksheet(
+        spreadsheet, TAB_HISTORICO_HORA, HEADERS_HISTORICO_HORA
+    )
+    ws_catalogo = get_or_create_worksheet(
+        spreadsheet, TAB_CATALOGO_LOJAS, HEADERS_CATALOGO_LOJAS
+    )
+    if ws_resumo is None or ws_historico is None:
+        return 1
+
+    historico_records = read_sheet_records(ws_historico)
+    catalogo_records = read_sheet_records(ws_catalogo) if ws_catalogo else []
+
+    usuarios: List[str] = []
+    seen_u: set[str] = set()
+    for cfg in config_records:
+        u = str(cfg.get("Usuario", "")).strip()
+        if u and normalize_text(u) not in seen_u:
+            seen_u.add(normalize_text(u))
+            usuarios.append(u)
+
+    if not usuarios:
+        return 0
+
+    data_hora_br, _ = format_timestamps_brasilia()
+    rows_to_append: List[List[Any]] = []
+    for usuario in usuarios:
+        u_norm = normalize_text(usuario)
+        u_hist = [r for r in historico_records if normalize_text(r.get("Usuario")) == u_norm]
+        u_cat = [r for r in catalogo_records if normalize_text(r.get("Usuario")) == u_norm]
+        rows_to_append.append(
+            compute_executive_summary_snapshot(
+                usuario=usuario,
+                data_hora_br=data_hora_br,
+                user_history_rows=u_hist,
+                user_catalog_rows=u_cat,
+            )
+        )
+
+    try:
+        ws_resumo.append_rows(rows_to_append, value_input_option="RAW")
+        logger.info(
+            "Gravados %d snapshots executivos em '%s'.",
+            len(rows_to_append),
+            TAB_HISTORICO_RESUMO,
+        )
+    except Exception as exc:
+        logger.error("Erro ao gravar em '%s': %s", TAB_HISTORICO_RESUMO, exc)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -2,14 +2,238 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeListingDiagnostic,
+  auditMyListings,
   buildComparativeRows,
+  buildExecutiveSummaryData,
+  buildExecutiveSummaryHistoryRecord,
   buildHourlyBattleSeries,
+  buildTopCompetitorBars,
   calculateKpis,
   calculatePricingBreakdown,
+  computeMyStoreGlobalStats,
   computePlatformDefaults2026,
+  extractJsonBlockFromText,
+  extractMlbItemIdFromUrl,
   generateSeoTitles,
+  normalizeRadarSentimentPayload,
+  selectWinningListing,
+  type MonitoredListing,
+  type RankingSeedCompetitor,
 } from './ecommerceLogic';
-import { INITIAL_LISTINGS } from '../data/petSeedData';
+
+const INITIAL_LISTINGS: MonitoredListing[] = [
+  {
+    id: 'ml-tapete-meu',
+    tipo: 'Meu Anuncio',
+    grupoProduto: 'Tapete Higiênico 30un',
+    marketplace: 'Mercado Livre',
+    url: 'https://produto.mercadolivre.com.br/MLB-4120983110-tapete-higienico-30un',
+    titulo: 'Tapete Higiênico Teste Super Seco 80x60cm 30 Unidades',
+    preco: 79.9,
+    estoqueAtual: 48,
+    vendasHoje: 24,
+    horarioPico: '20h',
+    full: true,
+    catalogo: true,
+    nota: 4.9,
+    meuCusto: 31.5,
+    impostoPct: 6,
+    comissaoPct: 17,
+    taxaFixa: 0,
+    freteEstimado: 15.9,
+    vendasPorHora: [
+      0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 2, 3, 1, 0, 0,
+    ],
+  },
+  {
+    id: 'ml-tapete-conc',
+    tipo: 'Concorrente',
+    grupoProduto: 'Tapete Higiênico 30un',
+    marketplace: 'Mercado Livre',
+    url: 'https://produto.mercadolivre.com.br/MLB-3988124401-tapete-dogclean',
+    titulo: 'Tapete Higiênico Cães Slim 30un Com Gel Absorvente',
+    preco: 84.9,
+    estoqueAtual: 0,
+    vendasHoje: 18,
+    horarioPico: '20h',
+    full: true,
+    catalogo: true,
+    nota: 4.7,
+    meuCusto: 0,
+    impostoPct: 0,
+    comissaoPct: 0,
+    taxaFixa: 0,
+    freteEstimado: 0,
+    vendasPorHora: [
+      0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 0, 0, 0,
+    ],
+  },
+  {
+    id: 'ml-racao-meu',
+    tipo: 'Meu Anuncio',
+    grupoProduto: 'Ração Golden Gatos 10,1kg',
+    marketplace: 'Mercado Livre',
+    url: 'https://produto.mercadolivre.com.br/MLB-5011229901-racao-golden-gatos',
+    titulo: 'Ração Golden Gatos Castrados Salmão 10,1kg Original',
+    preco: 164.9,
+    estoqueAtual: 19,
+    vendasHoje: 14,
+    horarioPico: '19h',
+    full: true,
+    catalogo: false,
+    nota: 4.9,
+    meuCusto: 102.0,
+    impostoPct: 6,
+    comissaoPct: 12,
+    taxaFixa: 0,
+    freteEstimado: 19.5,
+    vendasPorHora: [
+      0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 2, 1, 0, 0, 0,
+    ],
+  },
+  {
+    id: 'ml-racao-conc',
+    tipo: 'Concorrente',
+    grupoProduto: 'Ração Golden Gatos 10,1kg',
+    marketplace: 'Mercado Livre',
+    url: 'https://produto.mercadolivre.com.br/MLB-5099881122-racao-golden-salmao',
+    titulo: 'Ração Premier Golden Gatos Adultos Castrados 10,1kg',
+    preco: 158.0,
+    estoqueAtual: 34,
+    vendasHoje: 21,
+    horarioPico: '21h',
+    full: true,
+    catalogo: true,
+    nota: 4.8,
+    meuCusto: 0,
+    impostoPct: 0,
+    comissaoPct: 0,
+    taxaFixa: 0,
+    freteEstimado: 0,
+    vendasPorHora: [
+      0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 1, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 0, 0,
+    ],
+  },
+  {
+    id: 'shp-areia-meu',
+    tipo: 'Meu Anuncio',
+    grupoProduto: 'Areia Sílica Cristal 1,8kg Kit 3',
+    marketplace: 'Shopee',
+    url: 'https://shopee.com.br/product/123456/areia-silica-cristal-kit-3',
+    titulo: 'Kit 3 Areia Sílica Micro Cristais Gatos 1,8kg Antiodor',
+    preco: 94.9,
+    estoqueAtual: 4,
+    vendasHoje: 16,
+    horarioPico: '14h',
+    full: false,
+    catalogo: false,
+    nota: 4.8,
+    meuCusto: 42.0,
+    impostoPct: 6,
+    comissaoPct: 14,
+    taxaFixa: 16.0,
+    freteEstimado: 0,
+    vendasPorHora: [
+      0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 1, 3, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    ],
+  },
+  {
+    id: 'shp-areia-conc',
+    tipo: 'Concorrente',
+    grupoProduto: 'Areia Sílica Cristal 1,8kg Kit 3',
+    marketplace: 'Shopee',
+    url: 'https://shopee.com.br/product/654321/silica-gatos-kit-3',
+    titulo: 'Areia Higiênica Sílica Gatos 1,8kg Pacote Com 3 Unidades',
+    preco: 96.5,
+    estoqueAtual: 29,
+    vendasHoje: 12,
+    horarioPico: '14h',
+    full: true,
+    catalogo: false,
+    nota: 4.7,
+    meuCusto: 0,
+    impostoPct: 0,
+    comissaoPct: 0,
+    taxaFixa: 0,
+    freteEstimado: 0,
+    vendasPorHora: [
+      0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    ],
+  },
+];
+
+const RANKING_STORE_SEED: RankingSeedCompetitor[] = [
+  {
+    id: 'rank-petlider-tapete',
+    lojaConcorrente: 'PetLíder Teste',
+    marketplace: 'Mercado Livre',
+    titulo: 'Tapete Higiênico Super Seco Cães 80x60cm 30 Unidades Gel',
+    url: 'https://produto.mercadolivre.com.br/MLB-3988124401-tapete-dogclean',
+    preco: 84.9,
+    estoqueAtual: 62,
+    vendasPeriodo: 38,
+    full: true,
+    catalogo: true,
+    nota: 4.9,
+    sparklineSeries: [4, 5, 6, 7, 9, 12],
+  },
+  {
+    id: 'rank-megapet-golden',
+    lojaConcorrente: 'MegaPet Teste',
+    marketplace: 'Mercado Livre',
+    titulo: 'Ração Premier Golden Gatos Castrados Salmão 10,1kg',
+    url: 'https://produto.mercadolivre.com.br/MLB-5099881122-racao-golden-salmao',
+    preco: 158.0,
+    estoqueAtual: 34,
+    vendasPeriodo: 27,
+    full: true,
+    catalogo: true,
+    nota: 4.8,
+    sparklineSeries: [3, 4, 4, 5, 6, 8],
+  },
+  {
+    id: 'rank-catlovers-areia',
+    lojaConcorrente: 'CatLovers Teste',
+    marketplace: 'Shopee',
+    titulo: 'Kit 3 Areia Sílica Cristais Gatos 1,8kg Antiodor Pacote',
+    url: 'https://shopee.com.br/product/654321/silica-gatos-kit-3',
+    preco: 96.5,
+    estoqueAtual: 29,
+    vendasPeriodo: 14,
+    full: true,
+    catalogo: false,
+    nota: 4.7,
+    sparklineSeries: [3, 3, 2, 3, 3, 3],
+  },
+  {
+    id: 'rank-agropet-arranhador',
+    lojaConcorrente: 'AgroPet Teste',
+    marketplace: 'Mercado Livre',
+    titulo: 'Arranhador Torre Pelúcia Sisal Gatos Adultos Grande',
+    url: 'https://produto.mercadolivre.com.br/MLB-4411223344-arranhador-torre',
+    preco: 189.9,
+    estoqueAtual: 14,
+    vendasPeriodo: 9,
+    full: false,
+    catalogo: false,
+    nota: 4.6,
+    sparklineSeries: [2, 2, 2, 1, 2, 2],
+  },
+  {
+    id: 'rank-casapet-comedouro',
+    lojaConcorrente: 'Casa do Pet Teste',
+    marketplace: 'Magalu',
+    titulo: 'Comedouro Elevado Duplo Inox Cães Médio Porte Ergonômico',
+    url: 'https://www.magazineluiza.com.br/comedouro-elevado-inox/p/12345',
+    preco: 64.9,
+    estoqueAtual: 8,
+    vendasPeriodo: 4,
+    full: false,
+    catalogo: false,
+    nota: 4.3,
+    sparklineSeries: [5, 4, 3, 2, 1, 0],
+  },
+];
 
 test('computePlatformDefaults2026 applies Mercado Livre, Shopee CNPJ/CPF and Magalu 2026 tiers', () => {
   assert.deepEqual(
@@ -110,7 +334,6 @@ import {
   inferListingScalability,
   inferListingTrend,
 } from './ecommerceLogic';
-import { RANKING_STORE_SEED } from '../data/petSeedData';
 
 test('Ranking Geral computes conditional sparkline colors, similarity >= 45%, battle score, and sorted ranking', () => {
   assert.equal(getSparklineColor('up'), '#00E676');
@@ -156,4 +379,1559 @@ test('Ranking Geral computes conditional sparkline colors, similarity >= 45%, ba
   });
   assert.ok(scoreCheck >= 8 && scoreCheck <= 10, `Expected high score, got ${scoreCheck}`);
 });
+
+import {
+  BRAZIL_AI_SYSTEM_INSTRUCTION,
+  BRAZIL_HTTP_HEADERS,
+  createBrazilRequestInit,
+  detectBrazilMarketplaceFromUrl,
+  isAllowedBrazilMarketplaceUrl,
+} from './ecommerceLogic';
+
+test('Brazil-only restriction validates .com.br / MLB domains, headers, and AI instruction', () => {
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://produto.mercadolivre.com.br/MLB-12345'),
+    true
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://mercadolivre.com.br/tapete'),
+    true
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://api.mercadolibre.com/sites/MLB/search?q=racao'),
+    true
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://shopee.com.br/product/123/456'),
+    true
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://www.magazineluiza.com.br/comedouro/p/123'),
+    true
+  );
+
+  // Blocked foreign or non-Brazilian domains
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://api.mercadolibre.com/sites/MLA/search?q=racao'),
+    false
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://articulo.mercadolibre.com.mx/MLM-123'),
+    false
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://www.mercadolibre.com.ar/MLB-123'),
+    false
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://shopee.sg/product/1/2'),
+    false
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://www.amazon.com/dp/B001'),
+    false
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://evil.com/?next=mercadolivre.com.br'),
+    false
+  );
+
+  assert.equal(
+    detectBrazilMarketplaceFromUrl('https://shopee.com.br/item/1'),
+    'Shopee'
+  );
+  assert.equal(
+    detectBrazilMarketplaceFromUrl('https://shopee.com/item/1'),
+    null
+  );
+
+  assert.equal(BRAZIL_HTTP_HEADERS['Accept-Language'], 'pt-BR,pt;q=0.9');
+  assert.equal(BRAZIL_HTTP_HEADERS['X-Country'], 'BR');
+  const reqInit = createBrazilRequestInit({ method: 'GET' });
+  assert.deepEqual(reqInit.headers, {
+    'Accept-Language': 'pt-BR,pt;q=0.9',
+    'X-Country': 'BR',
+  });
+  assert.ok(BRAZIL_AI_SYSTEM_INSTRUCTION.includes('EXCLUSIVAMENTE o mercado brasileiro'));
+});
+
+import {
+  DEFAULT_MONITORING_PREFERENCES,
+  sanitizeMonitoringPreferences,
+} from './ecommerceLogic';
+
+test('MonitoringPreferences calibrates stock, price, peak sales, and master alert triggers in buildComparativeRows', () => {
+  const sanitized = sanitizeMonitoringPreferences({
+    limiteEstoqueBaixo: -3,
+    diferencaPrecoAlertaPct: 0,
+    limiteVendaPico: 0,
+  });
+  assert.equal(sanitized.limiteEstoqueBaixo, 0);
+  assert.equal(sanitized.diferencaPrecoAlertaPct, 1);
+  assert.equal(sanitized.limiteVendaPico, 1);
+
+  const paused = buildComparativeRows(INITIAL_LISTINGS, {
+    ...DEFAULT_MONITORING_PREFERENCES,
+    ativoGeral: false,
+  });
+  assert.ok(paused.every((r) => r.alertaNivel === 'estavel'));
+
+  // Ração Golden has meuEstoque=19, conc.catalogo=true, meu.catalogo=false, vendasConc=21, diffPct=+4.37%
+  const customStock = buildComparativeRows(INITIAL_LISTINGS, {
+    ...DEFAULT_MONITORING_PREFERENCES,
+    limiteEstoqueBaixo: 20,
+    alertaCatalogoFull: false,
+  });
+  const goldenStockRow = customStock.find(
+    (r) => r.grupoProduto === 'Ração Golden Gatos 10,1kg'
+  );
+  assert.ok(goldenStockRow);
+  assert.equal(goldenStockRow.alertaNivel, 'atencao');
+  assert.ok(goldenStockRow.alertaTexto.includes('limite 20'));
+
+  const customPrice = buildComparativeRows(INITIAL_LISTINGS, {
+    ...DEFAULT_MONITORING_PREFERENCES,
+    limiteEstoqueBaixo: 2,
+    alertaCatalogoFull: false,
+    diferencaPrecoAlertaPct: 3,
+  });
+  const goldenPriceRow = customPrice.find(
+    (r) => r.grupoProduto === 'Ração Golden Gatos 10,1kg'
+  );
+  assert.ok(goldenPriceRow);
+  assert.equal(goldenPriceRow.alertaNivel, 'atencao');
+  assert.ok(goldenPriceRow.alertaTexto.includes('acima do concorrente'));
+
+  const customPeak = buildComparativeRows(INITIAL_LISTINGS, {
+    ...DEFAULT_MONITORING_PREFERENCES,
+    limiteEstoqueBaixo: 2,
+    alertaCatalogoFull: false,
+    alertaDiferencaPreco: false,
+    alertaVendaPico: true,
+    limiteVendaPico: 20,
+  });
+  const goldenPeakRow = customPeak.find(
+    (r) => r.grupoProduto === 'Ração Golden Gatos 10,1kg'
+  );
+  assert.ok(goldenPeakRow);
+  assert.equal(goldenPeakRow.alertaNivel, 'atencao');
+  assert.ok(goldenPeakRow.alertaTexto.includes('pico de vendas'));
+});
+
+import {
+  buildGeneralRankingCsv,
+  evaluatePriceAlerts,
+} from './ecommerceLogic';
+
+test('buildGeneralRankingCsv outputs UTF-8 BOM, Excel columns, and escapes quotes/commas', () => {
+  const rows = buildGeneralRankingRows(INITIAL_LISTINGS, RANKING_STORE_SEED);
+  const modified = rows.map((r, i) =>
+    i === 0 ? { ...r, titulo: 'Tapete "Super", 30un' } : r
+  );
+  const csv = buildGeneralRankingCsv(modified);
+  assert.ok(csv.startsWith('\uFEFF'), 'Expected UTF-8 BOM for Excel');
+  const lines = csv.slice(1).split('\r\n');
+  assert.equal(lines.length, modified.length + 1);
+  assert.ok(lines[0].startsWith('Posicao,Loja_Concorrente,Marketplace,Titulo,Preco_BRL'));
+  assert.ok(lines[1].includes('"Tapete ""Super"", 30un"'));
+  assert.ok(lines[1].includes(modified[0].url));
+});
+
+test('evaluatePriceAlerts triggers below_min and above_max alerts and ignores disabled/in-band rules', () => {
+  // ml-racao-meu has competitor ml-racao-conc at 158.00
+  const alertsBelow = evaluatePriceAlerts(INITIAL_LISTINGS, {
+    'ml-racao-meu': {
+      listingId: 'ml-racao-meu',
+      minPrice: 160,
+      maxPrice: 175,
+      enabled: true,
+    },
+  });
+  assert.equal(alertsBelow.length, 1);
+  assert.equal(alertsBelow[0].breachType, 'below_min');
+  assert.equal(alertsBelow[0].competitorPrice, 158);
+  assert.equal(alertsBelow[0].deltaValue, 2);
+
+  // ml-tapete-meu has competitor ml-tapete-conc at 84.90
+  const alertsAbove = evaluatePriceAlerts(INITIAL_LISTINGS, {
+    'ml-tapete-meu': {
+      listingId: 'ml-tapete-meu',
+      minPrice: 70,
+      maxPrice: 80,
+      enabled: true,
+    },
+  });
+  assert.equal(alertsAbove.length, 1);
+  assert.equal(alertsAbove[0].breachType, 'above_max');
+  assert.equal(alertsAbove[0].competitorPrice, 84.9);
+
+  // Disabled or in-band should produce 0 alerts
+  const none = evaluatePriceAlerts(INITIAL_LISTINGS, {
+    'ml-racao-meu': {
+      listingId: 'ml-racao-meu',
+      minPrice: 150,
+      maxPrice: 175,
+      enabled: true,
+    },
+    'ml-tapete-meu': {
+      listingId: 'ml-tapete-meu',
+      minPrice: 90,
+      maxPrice: 100,
+      enabled: false,
+    },
+  });
+  assert.equal(none.length, 0);
+});
+
+import { sanitizePriceBandRule } from './ecommerceLogic';
+
+test('evaluatePriceAlerts refines notifications using per-listing criticalStock thresholds', () => {
+  const sanitized = sanitizePriceBandRule('item-1', {
+    criticalStock: -4,
+    minPrice: 50,
+  });
+  assert.equal(sanitized.criticalStock, 0);
+
+  // ml-tapete-meu has estoqueAtual=48; ml-tapete-conc has estoqueAtual=0, preco=84.90
+  const compCritical = evaluatePriceAlerts(INITIAL_LISTINGS, {
+    'ml-tapete-meu': {
+      listingId: 'ml-tapete-meu',
+      minPrice: 90,
+      maxPrice: 120,
+      criticalStock: 10,
+      enabled: true,
+    },
+  });
+  assert.equal(compCritical.length, 2);
+  const stockAlert = compCritical.find(
+    (a) => a.breachType === 'critical_stock_competitor'
+  );
+  const priceAlert = compCritical.find((a) => a.breachType === 'below_min');
+  assert.ok(stockAlert, 'Expected competitor critical stock alert');
+  assert.ok(priceAlert && priceAlert.message.includes('estoque crítico'));
+
+  // shp-areia-meu has estoqueAtual=4 <= criticalStock=5
+  const selfCritical = evaluatePriceAlerts(INITIAL_LISTINGS, {
+    'shp-areia-meu': {
+      listingId: 'shp-areia-meu',
+      minPrice: null,
+      maxPrice: null,
+      criticalStock: 5,
+      enabled: true,
+    },
+  });
+  assert.equal(selfCritical.length, 1);
+  assert.equal(selfCritical[0].breachType, 'critical_stock_mine');
+});
+
+import {
+  calculateRadarKpis,
+  calculateRankingTemperature,
+  matchesRadarPlatformUrl,
+  matchesSearchQueryStrictly,
+  RADAR_PLATFORM_TABS,
+  type RadarListing,
+} from './ecommerceLogic';
+
+test('matchesSearchQueryStrictly keeps exact product and quantity matches and rejects unrelated items', () => {
+  assert.equal(
+    matchesSearchQueryStrictly(
+      'Ração Golden 15kg',
+      'Ração Golden Formula Cães Adultos Frango e Arroz 15 kg'
+    ),
+    true
+  );
+  assert.equal(
+    matchesSearchQueryStrictly(
+      'Ração Golden 15kg',
+      'Racao Golden Special Caes Adultos 15kg Original'
+    ),
+    true
+  );
+  assert.equal(
+    matchesSearchQueryStrictly(
+      'Ração Golden 15kg',
+      'Tapete Higiênico Super Seco 80x60cm 30 Unidades'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSearchQueryStrictly(
+      'Ração Golden 15kg',
+      'Ração Golden Fórmula Cães Adultos Frango 3kg'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSearchQueryStrictly(
+      'Ração Golden 15kg',
+      'Ração Premier Formula Cães Adultos 15kg'
+    ),
+    false
+  );
+  assert.equal(
+    matchesSearchQueryStrictly(
+      'Tapete Higiênico 30un',
+      'Tapete Higiênico Slim Cães Gel 30 Unidades'
+    ),
+    true
+  );
+});
+
+test('matchesRadarPlatformUrl restricts results strictly to selected Brazilian .com.br marketplace tabs', () => {
+  assert.equal(RADAR_PLATFORM_TABS.length, 4);
+
+  assert.equal(
+    matchesRadarPlatformUrl(
+      'https://produto.mercadolivre.com.br/MLB-12345-racao',
+      'mercadolivre'
+    ),
+    true
+  );
+  assert.equal(
+    matchesRadarPlatformUrl(
+      'https://shopee.com.br/product/123/456',
+      'mercadolivre'
+    ),
+    false
+  );
+  assert.equal(
+    matchesRadarPlatformUrl(
+      'https://shopee.com.br/product/123/456',
+      'shopee'
+    ),
+    true
+  );
+  assert.equal(
+    matchesRadarPlatformUrl(
+      'https://www.magazineluiza.com.br/racao-golden/p/12345/',
+      'magalu'
+    ),
+    true
+  );
+  assert.equal(
+    matchesRadarPlatformUrl(
+      'https://www.mercadolibre.com.mx/MLM-123',
+      'todos'
+    ),
+    false
+  );
+  assert.equal(
+    matchesRadarPlatformUrl('https://shopee.com.br/item/1', 'todos'),
+    true
+  );
+  assert.equal(
+    matchesRadarPlatformUrl('https://www.magazineluiza.com.br/item/1', 'todos'),
+    true
+  );
+});
+
+test('calculateRankingTemperature scores Muito Quente (80-100), Morno (50-79), and Frio (0-49) tiers', () => {
+  const hot = calculateRankingTemperature({
+    preco: 155,
+    medianPreco: 165,
+    nota: 4.9,
+    vendasOuAvaliacoes: 600,
+    full: true,
+    catalogo: true,
+  });
+  assert.ok(hot.graus >= 80 && hot.graus <= 100, `Expected hot >= 80, got ${hot.graus}`);
+  assert.equal(hot.nivel, 'muito_quente');
+  assert.equal(hot.label, '🔥 Muito Quente');
+
+  const warm = calculateRankingTemperature({
+    preco: 165,
+    medianPreco: 165,
+    nota: 4.5,
+    vendasOuAvaliacoes: 35,
+    full: true,
+    catalogo: false,
+  });
+  assert.ok(warm.graus >= 50 && warm.graus <= 79, `Expected warm 50..79, got ${warm.graus}`);
+  assert.equal(warm.nivel, 'morno');
+  assert.equal(warm.label, '🌡️ Morno');
+
+  const cold = calculateRankingTemperature({
+    preco: 220,
+    medianPreco: 165,
+    nota: 3.4,
+    vendasOuAvaliacoes: 2,
+    full: false,
+    catalogo: false,
+  });
+  assert.ok(cold.graus < 50, `Expected cold < 50, got ${cold.graus}`);
+  assert.equal(cold.nivel, 'frio');
+  assert.equal(cold.label, '❄️ Frio');
+});
+
+test('calculateRadarKpis returns clean zeros when empty and recalculates dynamically on items', () => {
+  assert.deepEqual(calculateRadarKpis([]), {
+    ticketMedio: 0,
+    pctFull: 0,
+    pctCatalogo: 0,
+    total: 0,
+    minPreco: 0,
+    maxPreco: 0,
+  });
+
+  const sample: RadarListing[] = [
+    {
+      id: '1',
+      posicao: 1,
+      titulo: 'Ração Golden Fórmula Cães Adultos 15kg',
+      vendedor: 'PetShop A',
+      marketplace: 'Mercado Livre',
+      url: 'https://www.mercadolivre.com.br/p/MLB123',
+      preco: 160,
+      nota: 4.9,
+      avaliacoes: 200,
+      vendasEstimadas: 500,
+      full: true,
+      catalogo: true,
+      temperatura: 92,
+      temperaturaNivel: 'muito_quente',
+      temperaturaLabel: '🔥 Muito Quente',
+      fonte: 'MLB Public',
+    },
+    {
+      id: '2',
+      posicao: 2,
+      titulo: 'Ração Golden Special 15kg',
+      vendedor: 'PetShop B',
+      marketplace: 'Mercado Livre',
+      url: 'https://produto.mercadolivre.com.br/MLB-456',
+      preco: 180,
+      nota: 4.6,
+      avaliacoes: 25,
+      vendasEstimadas: 40,
+      full: false,
+      catalogo: false,
+      temperatura: 58,
+      temperaturaNivel: 'morno',
+      temperaturaLabel: '🌡️ Morno',
+      fonte: 'Google Search Grounding',
+    },
+  ];
+
+  const kpis = calculateRadarKpis(sample);
+  assert.equal(kpis.ticketMedio, 170);
+  assert.equal(kpis.pctFull, 50);
+  assert.equal(kpis.pctCatalogo, 50);
+  assert.equal(kpis.total, 2);
+  assert.equal(kpis.minPreco, 160);
+  assert.equal(kpis.maxPreco, 180);
+});
+
+test('computeMyStoreGlobalStats calculates active listings, sales, revenue, profit, ticket, % Full and % Catalogo', () => {
+  assert.deepEqual(computeMyStoreGlobalStats([]), {
+    anunciosAtivos: 0,
+    vendasHoje: 0,
+    faturamentoBruto: 0,
+    lucroLiquidoReal: 0,
+    ticketMedio: 0,
+    pctFull: 0,
+    pctCatalogo: 0,
+  });
+
+  const stats = computeMyStoreGlobalStats(INITIAL_LISTINGS);
+  assert.equal(stats.anunciosAtivos, 3);
+  assert.equal(stats.vendasHoje, 54);
+  assert.ok(stats.faturamentoBruto > 0);
+  assert.ok(stats.lucroLiquidoReal > 0);
+  assert.equal(
+    Number((stats.faturamentoBruto / stats.vendasHoje).toFixed(2)),
+    stats.ticketMedio
+  );
+  // 2 of 3 are Full (66.7%), 1 of 3 is Catalogo (33.3%)
+  assert.equal(stats.pctFull, 66.7);
+  assert.equal(stats.pctCatalogo, 33.3);
+});
+
+test('auditMyListings partitions 100% Conformes vs Para Melhorar with exact failure reasons and selects Winning Listing', () => {
+  const { conformes100, paraMelhorar } = auditMyListings(
+    INITIAL_LISTINGS,
+    RANKING_STORE_SEED
+  );
+  assert.equal(conformes100.length, 1);
+  assert.equal(conformes100[0].id, 'ml-tapete-meu');
+  assert.equal(conformes100[0].conforme100, true);
+
+  assert.equal(paraMelhorar.length, 2);
+  const racaoItem = paraMelhorar.find((item) => item.id === 'ml-racao-meu');
+  assert.ok(racaoItem);
+  assert.ok(
+    racaoItem.motivosFalha.some((m) => m.includes('Perdeu Catálogo')),
+    `Expected Perdeu Catálogo reason, got: ${racaoItem.motivosFalha.join(', ')}`
+  );
+  assert.ok(
+    racaoItem.motivosFalha.some((m) => m.includes('acima da média')),
+    `Expected price above avg reason, got: ${racaoItem.motivosFalha.join(', ')}`
+  );
+
+  const areiaItem = paraMelhorar.find((item) => item.id === 'shp-areia-meu');
+  assert.ok(areiaItem);
+  assert.ok(areiaItem.motivosFalha.includes('Sem envio Full ativo'));
+
+  const winner = selectWinningListing(INITIAL_LISTINGS);
+  assert.ok(winner);
+  assert.equal(winner.id, 'ml-tapete-meu');
+
+  const topBars = buildTopCompetitorBars(INITIAL_LISTINGS, RANKING_STORE_SEED);
+  assert.ok(topBars.length >= 3);
+  assert.ok(topBars[0].faturamentoBruto >= topBars[1].faturamentoBruto);
+
+  const summary = buildExecutiveSummaryData(
+    INITIAL_LISTINGS,
+    RANKING_STORE_SEED
+  );
+  const histRow = buildExecutiveSummaryHistoryRecord(
+    'PlacePet',
+    '27/11/2026 10:00',
+    summary
+  );
+  assert.equal(histRow.usuario, 'PlacePet');
+  assert.equal(histRow.qtdConformes100, 1);
+  assert.equal(histRow.qtdParaMelhorar, 2);
+  assert.equal(histRow.totalVendasHoje, 54);
+  assert.ok(histRow.anuncioVencedor.includes('Tapete Higiênico'));
+  assert.ok(histRow.detalhesJson.includes('"anunciosAtivos":3'));
+});
+
+import {
+  buildCompetitiveSweepAudit,
+  buildIntelligentCampaignRankings,
+  generateListingSuggestions,
+} from './ecommerceLogic';
+
+test('buildCompetitiveSweepAudit computes price bands, store names per band, catalog %, and best competitor score', () => {
+  const sampleRadar = [
+    {
+      id: 'r1',
+      posicao: 1,
+      titulo: 'Ração Golden Special 15kg',
+      vendedor: 'Loja Alfa Pet',
+      marketplace: 'Mercado Livre' as const,
+      url: 'https://www.mercadolivre.com.br/p/MLB1',
+      preco: 140,
+      nota: 4.9,
+      avaliacoes: 200,
+      vendasEstimadas: 350,
+      full: true,
+      catalogo: true,
+      temperatura: 92,
+      temperaturaNivel: 'muito_quente' as const,
+      temperaturaLabel: '🔥 Muito Quente',
+      fonte: 'Google Search Grounding' as const,
+    },
+    {
+      id: 'r2',
+      posicao: 2,
+      titulo: 'Ração Golden Special 15kg Adultos',
+      vendedor: 'Loja Beta Agro',
+      marketplace: 'Shopee' as const,
+      url: 'https://shopee.com.br/item/2',
+      preco: 158,
+      nota: 4.7,
+      avaliacoes: 90,
+      vendasEstimadas: 120,
+      full: false,
+      catalogo: false,
+      temperatura: 66,
+      temperaturaNivel: 'morno' as const,
+      temperaturaLabel: '🌡️ Morno',
+      fonte: 'Google Search Grounding' as const,
+    },
+    {
+      id: 'r3',
+      posicao: 3,
+      titulo: 'Ração Golden Special 15kg Sabor Frango',
+      vendedor: 'Loja Gama Shop',
+      marketplace: 'Magalu' as const,
+      url: 'https://www.magazineluiza.com.br/item/p/3',
+      preco: 185,
+      nota: 4.5,
+      avaliacoes: 30,
+      vendasEstimadas: 40,
+      full: false,
+      catalogo: true,
+      temperatura: 45,
+      temperaturaNivel: 'frio' as const,
+      temperaturaLabel: '❄️ Frio',
+      fonte: 'Google Search Grounding' as const,
+    },
+  ];
+
+  const audit = buildCompetitiveSweepAudit(sampleRadar);
+  assert.equal(audit.precoMinimo, 140);
+  assert.equal(audit.precoMaximo, 185);
+  assert.equal(audit.qtdLojasCatalogo, 2);
+  assert.equal(audit.totalLojasUnicas, 3);
+  assert.equal(audit.pctLojasCatalogo, 66.7);
+  assert.equal(audit.melhorConcorrente?.vendedor, 'Loja Alfa Pet');
+  assert.ok((audit.melhorConcorrente?.scoreCruzado ?? 0) >= 85);
+
+  const minBand = audit.faixasPreco.find((f) => f.faixaId === 'minimo');
+  const midBand = audit.faixasPreco.find((f) => f.faixaId === 'medio');
+  const maxBand = audit.faixasPreco.find((f) => f.faixaId === 'maximo');
+  assert.deepEqual(minBand?.lojas, ['Loja Alfa Pet']);
+  assert.deepEqual(midBand?.lojas, ['Loja Beta Agro']);
+  assert.deepEqual(maxBand?.lojas, ['Loja Gama Shop']);
+});
+
+test('generateListingSuggestions recommends Buy Box price, Full activation, and margin improvements', () => {
+  const suggestions = generateListingSuggestions(
+    INITIAL_LISTINGS,
+    RANKING_STORE_SEED
+  );
+  assert.ok(suggestions.length >= 2);
+  assert.ok(suggestions.some((s) => s.categoria === 'Buy Box' && typeof s.precoSugerido === 'number'));
+  assert.ok(suggestions.some((s) => s.categoria === 'Logística Full'));
+});
+
+test('buildIntelligentCampaignRankings ranks winning offer structures by platform without relying on competitor names', () => {
+  const sampleRadar = [
+    {
+      id: 'c1',
+      posicao: 1,
+      titulo: 'Tapete Higiênico 80x60 30un Super Seco',
+      vendedor: 'Vendedor Secreto A',
+      marketplace: 'Mercado Livre' as const,
+      url: 'https://www.mercadolivre.com.br/p/MLB100',
+      preco: 79.9,
+      nota: 4.9,
+      avaliacoes: 180,
+      vendasEstimadas: 300,
+      full: true,
+      catalogo: true,
+      temperatura: 90,
+      temperaturaNivel: 'muito_quente' as const,
+      temperaturaLabel: '🔥 Muito Quente',
+      fonte: 'MLB Public' as const,
+    },
+    {
+      id: 'c2',
+      posicao: 2,
+      titulo: 'Tapete Higiênico 80x60 30un Econômico',
+      vendedor: 'Vendedor Secreto B',
+      marketplace: 'Shopee' as const,
+      url: 'https://shopee.com.br/tapete/200',
+      preco: 64.9,
+      nota: 4.4,
+      avaliacoes: 45,
+      vendasEstimadas: 60,
+      full: false,
+      catalogo: false,
+      temperatura: 58,
+      temperaturaNivel: 'morno' as const,
+      temperaturaLabel: '🌡️ Morno',
+      fonte: 'Google Search Grounding' as const,
+    },
+  ];
+
+  const mlOnly = buildIntelligentCampaignRankings(sampleRadar, 'mercadolivre');
+  assert.equal(mlOnly.length, 1);
+  assert.equal(mlOnly[0].marketplace, 'Mercado Livre');
+  assert.ok(!mlOnly[0].estruturaCampanha.includes('Vendedor Secreto'));
+  assert.equal(mlOnly[0].tendencia, 'up');
+
+  const allRank = buildIntelligentCampaignRankings(sampleRadar, 'todos');
+  assert.equal(allRank.length, 2);
+  assert.equal(allRank[0].posicao, 1);
+  assert.ok(allRank[0].conversaoEstPct > allRank[1].conversaoEstPct);
+});
+
+import {
+  buildFallbackAdRescueDiagnosis,
+  calculateAdFactoryQualityScore,
+  truncateSeoTitle60,
+} from './ecommerceLogic';
+
+test('calculateAdFactoryQualityScore computes 0-100 total across four 0-25 pillars', () => {
+  const fullTitles = Array.from({ length: 10 }, (_, idx) => ({
+    opcao: idx + 1,
+    titulo: truncateSeoTitle60(
+      `Tapete Higiênico 80x60cm 30 Unidades Gel Antivazamento V${idx + 1}`
+    ),
+    caracteres: 55,
+  }));
+
+  const strong = calculateAdFactoryQualityScore({
+    produto: 'Tapete Higiênico 80x60cm 30 Unidades',
+    realKeywords: ['tapete', 'higienico', 'unidades', 'cachorro', 'gel'],
+    garantiasBrindes: 'Garantia 30 dias + Nota Fiscal + Envio Imediato',
+    faixaPreco: 'R$ 74,90 a R$ 89,90',
+    hasCompetitorLink: true,
+    strategy: {
+      titulos_seo: fullTitles,
+      top_3_titulos_explicados: [
+        { titulo: fullTitles[0].titulo, por_que_funciona: 'Palavra-chave na frente' },
+        { titulo: fullTitles[1].titulo, por_que_funciona: 'Medida exata no título' },
+        { titulo: fullTitles[2].titulo, por_que_funciona: 'Quebra objeção de vazamento' },
+      ],
+      objecoes_15: Array.from({ length: 15 }, (_, i) => ({
+        pergunta: `Dúvida ${i + 1} sobre absorção e medidas`,
+        resposta_conversao: 'Camadas com gel de alta absorção e fita adesiva reforçada.',
+      })),
+      top_5_objecoes: ['Vaza no piso?', 'Serve porte médio?', 'Tem fita?', 'Cheiro?', 'Prazo?'],
+      beneficios_tabela: Array.from({ length: 6 }, (_, i) => ({
+        caracteristica: `Camada ${i + 1}`,
+        beneficio_real: 'Piso seco e zero odor no apartamento',
+      })),
+      beneficios_3_frases: [
+        'Piso seco o dia todo sem patinhas molhadas.',
+        'Fixação firme nas 4 pontas.',
+        'Gel ultrarrápido que retém o odor.',
+      ],
+      beneficio_destaque: 'Máxima absorção sem vazamentos em apartamento.',
+      descricao_pronta:
+        'Abertura forte para tutores exigentes.\n' +
+        'Benefícios práticos com entrega no Brasil e garantia direta.\n' +
+        'FAQ: 1. Serve para cães adultos? Sim, 80x60cm. ' +
+        'A'.repeat(320),
+      comparativo_honesto: Array.from({ length: 5 }, (_, i) => ({
+        criterio: `Critério ${i + 1}`,
+        meu_produto: '6 camadas + gel extra',
+        outras_opcoes: '3 camadas simples',
+      })),
+      plano_teste_ab: Array.from({ length: 4 }, (_, i) => ({
+        ordem: i + 1,
+        variacao_isolada: 'Título',
+        o_que_testar: 'Termo líder na abertura',
+        metrica_observar: 'CTR',
+        dias_teste: 7,
+      })),
+      placar_batalha: {
+        nota_novo_anuncio: 9.5,
+        nota_concorrente: 6.4,
+        veredito: 'Superior em SEO e proposta de valor.',
+        vantagens_novo: ['SEO preciso', 'FAQ completo', 'Benefícios claros'],
+      },
+    },
+  });
+
+  assert.equal(strong.seoTitulo, 25);
+  assert.equal(strong.quebraObjecoes, 25);
+  assert.equal(strong.forcaBeneficios, 25);
+  assert.equal(strong.competitividadeOferta, 25);
+  assert.equal(strong.total, 100);
+  assert.equal(strong.nivel, 'Campeão');
+
+  const weak = calculateAdFactoryQualityScore({
+    produto: 'Ração',
+    strategy: {
+      titulos_seo: [{ opcao: 1, titulo: 'Ração barata', caracteres: 12 }],
+      descricao_pronta: 'Boa.',
+    },
+  });
+  assert.ok(weak.total < 40);
+  assert.equal(weak.nivel, 'Precisa Ajustes');
+  assert.ok(weak.observacoes.length >= 2);
+});
+
+test('buildFallbackAdRescueDiagnosis flags price, SEO, Full/Catalog, and objection bottlenecks with ready changes', () => {
+  const rescue = buildFallbackAdRescueDiagnosis({
+    url: 'https://produto.mercadolivre.com.br/MLB-123456-racao',
+    marketplace: 'Mercado Livre',
+    titulo: 'Ração gato barato',
+    preco: 199.9,
+    fotos: 3,
+    posicaoEstimada: 28,
+    full: false,
+    catalogo: false,
+    visitas30d: 140,
+    vendas30d: 1,
+    precoMedioConcorrencia: 149.9,
+    precoMinConcorrencia: 135,
+  });
+
+  assert.ok(rescue.gargalosDetectados.includes('Tráfego/SEO'));
+  assert.ok(rescue.gargalosDetectados.includes('Preço fora da faixa'));
+  assert.ok(rescue.gargalosDetectados.includes('Falta de Full/Catálogo'));
+  assert.ok(rescue.gargalosDetectados.includes('Quebra de Objeções'));
+  assert.ok(rescue.alteracoesProntas.precoSugerido > 0);
+  assert.ok(rescue.alteracoesProntas.precoSugerido < 199.9);
+  assert.ok(rescue.alteracoesProntas.novosTitulosSeo.length >= 3);
+  for (const t of rescue.alteracoesProntas.novosTitulosSeo) {
+    assert.ok(t.length <= 60);
+  }
+  assert.ok(rescue.alteracoesProntas.checklistMelhoria.length >= 4);
+});
+
+test('isAllowedBrazilMarketplaceUrl and extractMlbItemIdFromUrl permit MLB reviews and block foreign endpoints', () => {
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://api.mercadolibre.com/reviews/item/MLB4120983110?limit=8'),
+    true
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://api.mercadolibre.com/reviews/item/MLA4120983110?limit=8'),
+    false
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://produto.mercadolivre.com.br/MLB-4120983110-tapete-higienico'),
+    true
+  );
+  assert.equal(
+    isAllowedBrazilMarketplaceUrl('https://www.amazon.com/dp/B00000'),
+    false
+  );
+
+  assert.equal(
+    extractMlbItemIdFromUrl('https://produto.mercadolivre.com.br/MLB-4120983110-tapete-higienico'),
+    'MLB4120983110'
+  );
+  assert.equal(
+    extractMlbItemIdFromUrl('https://www.mercadolivre.com.br/racao-golden/p/MLB23456789'),
+    'MLB23456789'
+  );
+  assert.equal(
+    extractMlbItemIdFromUrl('https://shopee.com.br/product/123456/racao'),
+    null
+  );
+});
+
+test('extractJsonBlockFromText safely extracts JSON from markdown/prose and rejects HTML <!doctype', () => {
+  const fromMarkdown = extractJsonBlockFromText(
+    'Aqui está o resultado:\n```json\n{"ok": true, "items": [1, 2]}\n```\nFim.'
+  ) as { ok?: boolean; items?: number[] } | null;
+  assert.deepEqual(fromMarkdown, { ok: true, items: [1, 2] });
+
+  const fromArrayProse = extractJsonBlockFromText(
+    'Lista encontrada no Brasil: [{"titulo": "Ração Golden", "preco": 159.9}] Espero que ajude!'
+  ) as Array<{ titulo: string; preco: number }> | null;
+  assert.equal(fromArrayProse?.length, 1);
+  assert.equal(fromArrayProse?.[0]?.titulo, 'Ração Golden');
+
+  assert.equal(
+    extractJsonBlockFromText('<!doctype html><html><body>404</body></html>'),
+    null
+  );
+  assert.equal(extractJsonBlockFromText('texto solto sem json'), null);
+});
+
+test('normalizeRadarSentimentPayload balances percentages to 100 and builds Nuvem de Elogios e Queixas', () => {
+  const normalized = normalizeRadarSentimentPayload(
+    {
+      totalComentariosAnalisados: 48,
+      positivasPct: 68,
+      neutrasPct: 12,
+      negativasPct: 20,
+      resumoExecutivo: 'Maioria elogia absorção, mas critica embalagem fina.',
+      elogios: [
+        { termo: 'Boa absorção', frequencia: 19, exemploComentario: 'Segura muito bem o xixi.' },
+        { termo: 'Fita adesiva firme', frequencia: 11 },
+      ],
+      queixas: [
+        { termo: 'Embalagem rasgada', frequencia: 9, exemploComentario: 'Veio com pacote aberto.' },
+        { termo: 'Tamanho pequeno', frequencia: 4 },
+      ],
+      palavrasChaveRecomendadas: ['alta absorção', 'fita adesiva', 'tapete 80x60'],
+      objecoesParaQuebrar: ['embalagem reforçada', 'medida exata'],
+    },
+    {
+      query: 'Tapete Higiênico 30un',
+      sources: ['MLB Reviews API', 'Google Search Grounding (.com.br)'],
+      totalComments: 48,
+    }
+  );
+
+  assert.equal(
+    normalized.positivasPct + normalized.neutrasPct + normalized.negativasPct,
+    100
+  );
+  assert.equal(normalized.elogios.length, 2);
+  assert.equal(normalized.queixas.length, 2);
+  assert.equal(normalized.termosNuvem.length, 4);
+  assert.equal(normalized.elogios[0]?.termo, 'Boa absorção');
+  assert.equal(normalized.queixas[0]?.termo, 'Embalagem rasgada');
+  assert.deepEqual(normalized.palavrasChaveRecomendadas, [
+    'alta absorção',
+    'fita adesiva',
+    'tapete 80x60',
+  ]);
+});
+
+import {
+  buildCatalogAuditBreakdown,
+  buildHourlyPlatformSalesSeries,
+  normalizeFavoriteListingUrl,
+} from './ecommerceLogic';
+
+test('buildHourlyPlatformSalesSeries filters by platform and free-niche term across 24 hours', () => {
+  const sample: MonitoredListing[] = [
+    {
+      ...INITIAL_LISTINGS[0],
+      id: 'ml-airfryer',
+      marketplace: 'Mercado Livre',
+      grupoProduto: 'Eletro',
+      titulo: 'Fritadeira Air Fryer 5L Inox 127V',
+      vendasPorHora: Array.from({ length: 24 }, (_, h) => (h === 20 ? 12 : 1)),
+    },
+    {
+      ...INITIAL_LISTINGS[0],
+      id: 'shopee-tenis',
+      marketplace: 'Shopee',
+      grupoProduto: 'Calçados',
+      titulo: 'Tênis Corrida Masculino Leve',
+      vendasPorHora: Array.from({ length: 24 }, (_, h) => (h === 19 ? 8 : 0)),
+    },
+  ];
+
+  const mlOnly = buildHourlyPlatformSalesSeries(sample, 'mercadolivre', 'Air Fryer');
+  assert.equal(mlOnly.matchedListingsCount, 1);
+  assert.equal(mlOnly.hourlySales[20], 12);
+  assert.equal(mlOnly.totalVendas, 35);
+
+  const all = buildHourlyPlatformSalesSeries(sample, 'todos', '');
+  assert.equal(all.matchedListingsCount, 2);
+  assert.equal(all.hourlySales[19], 9);
+});
+
+test('buildCatalogAuditBreakdown ranks maisVendidos, menosVendidos, and estimates profit in BRL', () => {
+  const audit = buildCatalogAuditBreakdown({
+    storeName: 'Loja Concorrente Brasil',
+    tipoLoja: 'Concorrente',
+    marketplace: 'Mercado Livre',
+    storeUrl: 'https://loja.mercadolivre.com.br/loja-teste',
+    rawItems: [
+      {
+        idAnuncio: 'MLB101',
+        titulo: 'Produto A Lider Vendas',
+        preco: 150,
+        vendasPeriodo: 80,
+        full: true,
+        qtdFotos: 8,
+        url: 'https://produto.mercadolivre.com.br/MLB-101-a',
+      },
+      {
+        idAnuncio: 'MLB102',
+        titulo: 'Produto B Baixa Saida',
+        preco: 90,
+        vendasPeriodo: 2,
+        full: false,
+        qtdFotos: 3,
+        url: 'https://produto.mercadolivre.com.br/MLB-102-b',
+      },
+      {
+        idAnuncio: 'MLB103',
+        titulo: 'Produto C Intermediario',
+        preco: 120,
+        vendasPeriodo: 25,
+        full: true,
+        qtdFotos: 6,
+        url: 'https://produto.mercadolivre.com.br/MLB-103-c',
+      },
+    ],
+  });
+
+  assert.equal(audit.totalItens, 3);
+  assert.equal(audit.totalVendasPeriodo, 107);
+  assert.equal(audit.maisVendidos[0]?.idAnuncio, 'MLB101');
+  assert.equal(audit.menosVendidos[0]?.idAnuncio, 'MLB102');
+  assert.ok(audit.faturamentoEstimadoTotal > 0);
+  assert.ok(audit.lucroEstimadoTotal > 0);
+  assert.equal(audit.maisVendidos[0]?.qtdFotos, 8);
+});
+
+test('normalizeFavoriteListingUrl strips query params and trailing slash consistently', () => {
+  assert.equal(
+    normalizeFavoriteListingUrl('https://produto.mercadolivre.com.br/MLB-12345-item/?utm_source=x#top'),
+    'https://produto.mercadolivre.com.br/MLB-12345-item'
+  );
+});
+
+import {
+  calculateMyListingAdsMetrics,
+  estimateCompetitorApproxRoas,
+  extractSearchQueryFromBrazilUrl,
+  parseMarketSweepRowDetails,
+} from './ecommerceLogic';
+
+test('calculateMyListingAdsMetrics classifies Prioridade Máxima, Escala Moderada, and Não Impulsionar with exact ACOS/ROAS', () => {
+  const high = calculateMyListingAdsMetrics({
+    titulo: 'Ração Super Premium 15kg',
+    marketplace: 'Mercado Livre',
+    precoVenda: 200,
+    custoProduto: 90,
+    impostoPct: 6,
+    comissaoPct: 12,
+    taxaFixa: 0,
+    freteEstimado: 18,
+    full: true,
+    catalogo: true,
+  });
+  // custos = 90 + 12 + 24 + 0 + 18 = 144 -> lucro = 56 (28%)
+  assert.equal(high.lucroRealAntesAds, 56);
+  assert.equal(high.margemRealAntesAdsPct, 28);
+  assert.equal(high.classificacao, 'Prioridade Máxima');
+  assert.ok(high.acosIdealPct > 0 && high.acosIdealPct <= 14);
+  assert.ok(high.roasObjetivoRecomendado > high.roasBreakEven);
+  assert.ok(high.lucroLiquidoAposAdsIdeal > 0);
+
+  const moderate = calculateMyListingAdsMetrics({
+    titulo: 'Tapete Higiênico 30un',
+    marketplace: 'Shopee',
+    precoVenda: 100,
+    custoProduto: 50,
+    impostoPct: 6,
+    comissaoPct: 14,
+    taxaFixa: 16,
+    freteEstimado: 0,
+  });
+  // custos = 50 + 6 + 14 + 16 = 86 -> lucro = 14 (14%)
+  assert.equal(moderate.lucroRealAntesAds, 14);
+  assert.equal(moderate.margemRealAntesAdsPct, 14);
+  assert.equal(moderate.classificacao, 'Escala Moderada');
+  assert.ok(moderate.acosIdealPct < moderate.acosBreakEvenPct);
+
+  const low = calculateMyListingAdsMetrics({
+    titulo: 'Brinquedo Econômico',
+    marketplace: 'Mercado Livre',
+    precoVenda: 40,
+    custoProduto: 24,
+    impostoPct: 6,
+    comissaoPct: 17,
+    taxaFixa: 6,
+    freteEstimado: 0,
+  });
+  // custos = 24 + 2.4 + 6.8 + 6 = 39.2 -> lucro = 0.8 (2%)
+  assert.equal(low.classificacao, 'Não Impulsionar');
+});
+
+test('estimateCompetitorApproxRoas computes valid approx ROAS/ACOS across platforms and logistics', () => {
+  const leader = estimateCompetitorApproxRoas({
+    preco: 159.9,
+    marketplace: 'Mercado Livre',
+    full: true,
+    catalogo: true,
+    nota: 4.9,
+    vendasEstimadas: 180,
+    precoReferenciaMercado: 149.9,
+  });
+  assert.ok(leader.roasAproximado >= 6 && leader.roasAproximado <= 20);
+  assert.ok(Math.abs(leader.roasAproximado * leader.acosAproximadoPct - 100) <= 5);
+  assert.equal(leader.nivelEscalaAds, 'Agressivo');
+
+  const regular = estimateCompetitorApproxRoas({
+    preco: 69.9,
+    marketplace: 'Shopee',
+    full: false,
+    catalogo: false,
+    nota: 4.1,
+    vendasEstimadas: 5,
+    precoReferenciaMercado: 85,
+  });
+  assert.ok(regular.roasAproximado >= 3.5);
+  assert.equal(regular.nivelEscalaAds, 'Conservador');
+});
+
+test('parseMarketSweepRowDetails reads JSON bands, store names, and falls back gracefully on legacy rows', () => {
+  const rich = parseMarketSweepRowDetails({
+    usuario: 'PlacePet',
+    dataHora: '30/11/2026 07:00',
+    termoOuGrupo: 'Ração Golden 15kg',
+    marketplace: 'Mercado Livre',
+    precoMin: 129.9,
+    precoMed: 149.9,
+    precoMax: 179.9,
+    totalAnunciosAnalisados: 24,
+    qtdLojasCatalogo: 8,
+    pctCatalogo: 44.4,
+    lojasPrecoMin: '2 lojas: Cobasi, PetLove',
+    lojasPrecoMed: '4 lojas: Petz, AgroBicho',
+    lojasPrecoMax: '1 loja: VetPrime',
+    campeaoGeralJson: JSON.stringify({
+      vendasEstimadasTotal: 1450,
+      lojasNoCatalogo: ['Cobasi', 'Petz'],
+      melhorConcorrente: {
+        vendedor: 'Cobasi Oficial',
+        titulo: 'Ração Golden Special 15kg',
+        preco: 139.9,
+        scoreCruzado: 91.2,
+      },
+      faixasPreco: [
+        { faixaId: 'minimo', qtdLojas: 2, lojas: ['Cobasi Oficial', 'PetLove'] },
+        { faixaId: 'medio', qtdLojas: 4, lojas: ['Petz', 'AgroBicho'] },
+        { faixaId: 'maximo', qtdLojas: 1, lojas: ['VetPrime'] },
+      ],
+    }),
+  });
+  assert.equal(rich.vendasEstimadasTotal, 1450);
+  assert.equal(rich.melhorConcorrenteNome, 'Cobasi Oficial');
+  assert.equal(rich.melhorConcorrenteScore, 91.2);
+  assert.match(rich.lojasMinTexto, /2 loja\(s\): Cobasi Oficial, PetLove/);
+  assert.equal(rich.lojasNoCatalogo.length, 2);
+});
+
+test('extractSearchQueryFromBrazilUrl parses search terms from ML, Shopee, and Magalu BR URLs', () => {
+  assert.equal(
+    extractSearchQueryFromBrazilUrl('https://lista.mercadolivre.com.br/racao-golden-15kg#D[A:racao]'),
+    'racao golden 15kg'
+  );
+  assert.equal(
+    extractSearchQueryFromBrazilUrl('https://shopee.com.br/search?keyword=tapete+higienico+pet'),
+    'tapete higienico pet'
+  );
+  assert.equal(
+    extractSearchQueryFromBrazilUrl('https://www.magazineluiza.com.br/busca/air+fryer+5l/'),
+    'air fryer 5l'
+  );
+});
+
+import {
+  cleanAdRescueCopyText,
+  detectGenericSeoAdjectives,
+  extractMercadoLivreCustId,
+  extractProductSlugTitleFromUrl,
+  isGenericMarketplaceTitle,
+  type AdFactoryStrategyOutput,
+} from './ecommerceLogic';
+
+test('detectGenericSeoAdjectives catches filler spam and lowers calculateAdFactoryQualityScore', () => {
+  const found = detectGenericSeoAdjectives(
+    'Tapete Higiênico Incrível Melhor do Mercado Mais Barato Super Oferta'
+  );
+  assert.ok(found.includes('incrivel'));
+  assert.ok(found.includes('melhor do mercado'));
+  assert.ok(found.includes('mais barato'));
+  assert.ok(found.includes('super oferta'));
+
+  const baseStrategy: AdFactoryStrategyOutput = {
+    objecoes_15: Array.from({ length: 15 }, (_, i) => ({
+      pergunta: `Dúvida ${i + 1}`,
+      resposta_conversao: 'Resposta técnica comprovada com medidas e material.',
+    })),
+    top_5_objecoes: ['Medida', 'Absorção', 'Fixação', 'Odor', 'Nota Fiscal'],
+    beneficios_tabela: Array.from({ length: 6 }, (_, i) => ({
+      caracteristica: `Atributo ${i + 1}`,
+      beneficio_real: 'Benefício prático comprovado',
+    })),
+    beneficios_3_frases: ['Frase 1', 'Frase 2', 'Frase 3'],
+    beneficio_destaque: 'Absorção rápida com gel antivazamento.',
+    titulos_seo: [
+      { opcao: 1, titulo: 'Tapete Higiênico Cães 80x60cm 30un Carvão Ativado', caracteres: 51 },
+    ],
+    top_3_titulos_explicados: [],
+    descricao_pronta:
+      '1. GANCHO\nSolução para piso seco.\n2. FICHA TÉCNICA REAL\n80x60cm.\n3. QUEBRA DE OBJEÇÕES\nFAQ completo.\n4. GARANTIA E CTA\nEnvio com NF.',
+    comparativo_honesto: [{ criterio: 'Gel', meu_produto: 'Duplo', outras_opcoes: 'Simples' }],
+    comparativo_frase_fechamento: 'Qualidade técnica superior.',
+    plano_teste_ab: [],
+    placar_batalha: {
+      nota_novo_anuncio: 9.2,
+      nota_concorrente: 6.5,
+      veredito: 'Superior',
+      vantagens_novo: ['SEO limpo'],
+    },
+  };
+
+  const cleanScore = calculateAdFactoryQualityScore({
+    produto: 'Tapete Higiênico Cães',
+    strategy: baseStrategy,
+    realKeywords: ['tapete higiênico', '80x60cm', '30un', 'carvão ativado'],
+    garantiasBrindes: 'Nota Fiscal e Garantia 30 dias',
+    faixaPreco: 'R$ 74,90',
+    hasCompetitorLink: true,
+  });
+
+  const spamStrategy: AdFactoryStrategyOutput = {
+    ...baseStrategy,
+    titulos_seo: [
+      { opcao: 1, titulo: 'Tapete Higiênico Incrível Melhor do Mercado Imperdível', caracteres: 54 },
+    ],
+  };
+
+  const spamScore = calculateAdFactoryQualityScore({
+    produto: 'Tapete Higiênico Cães',
+    strategy: spamStrategy,
+    realKeywords: ['tapete higiênico', '80x60cm', '30un', 'carvão ativado'],
+    garantiasBrindes: 'Nota Fiscal e Garantia 30 dias',
+    faixaPreco: 'R$ 74,90',
+    hasCompetitorLink: true,
+  });
+
+  assert.ok(cleanScore.seoTitulo > spamScore.seoTitulo);
+  assert.ok(
+    spamScore.observacoes.some((obs) => obs.toLowerCase().includes('genéricos'))
+  );
+});
+
+test('buildFallbackAdRescueDiagnosis delivers clean bulleted copy without internal numbering/labels', () => {
+  const diag = buildFallbackAdRescueDiagnosis({
+    url: 'https://produto.mercadolivre.com.br/MLB-123456',
+    marketplace: 'Mercado Livre',
+    titulo: 'Comedouro Elevado Inox Duplo Gatos 300ml',
+    preco: 129.9,
+    fotos: 3,
+    posicaoEstimada: 28,
+    full: false,
+    catalogo: false,
+    visitas30d: 180,
+    vendas30d: 1,
+    precoMedioConcorrencia: 99.9,
+    precoMinConcorrencia: 84.9,
+    palavrasChaveReais: ['comedouro elevado', 'inox duplo', 'gatos 300ml'],
+  });
+
+  assert.deepEqual(diag.palavrasChaveReais, [
+    'comedouro elevado',
+    'inox duplo',
+    'gatos 300ml',
+  ]);
+  const abertura = diag.alteracoesProntas.novaAbertura || '';
+  const fullDesc = diag.alteracoesProntas.novaDescricaoCompleta || '';
+  assert.ok(abertura.includes('• '));
+  assert.ok(fullDesc.includes('• '));
+  assert.equal(/GANCHO|FICHA TÉCNICA|QUEBRA DE OBJEÇÕES|GARANTIA E CTA/i.test(abertura), false);
+  assert.equal(/1\.\s*GANCHO|2\.\s*FICHA TÉCNICA|3\.\s*QUEBRA DE OBJEÇÕES|4\.\s*GARANTIA/i.test(fullDesc), false);
+
+  const sanitized = cleanAdRescueCopyText(
+    '1. GANCHO\nGANCHO: Texto direto\n2. FICHA TÉCNICA REAL\n- Medida 80cm\n3. QUEBRA DE OBJEÇÕES\n- Garantia 90 dias'
+  );
+  assert.equal(sanitized, 'Texto direto\n\n• Medida 80cm\n\n• Garantia 90 dias');
+});
+
+test('extractMercadoLivreCustId, isGenericMarketplaceTitle, and extractProductSlugTitleFromUrl avoid generic marketplace names', () => {
+  assert.equal(
+    extractMercadoLivreCustId('https://lista.mercadolivre.com.br/_CustId_3661150964'),
+    '3661150964'
+  );
+  assert.equal(isGenericMarketplaceTitle('Mercado Livre'), true);
+  assert.equal(isGenericMarketplaceTitle('Shopee Brasil'), true);
+  assert.equal(isGenericMarketplaceTitle('Comedouro Inox Cães 500ml'), false);
+  assert.equal(
+    extractProductSlugTitleFromUrl(
+      'https://produto.mercadolivre.com.br/MLB-123456-comedouro-elevado-inox-caes-_JM'
+    ),
+    'Comedouro Elevado Inox Caes'
+  );
+  assert.equal(
+    extractProductSlugTitleFromUrl('https://lista.mercadolivre.com.br/_CustId_3661150964'),
+    'Loja Vendedora ID 3661150964'
+  );
+});
+
+import {
+  buildCompetitorSummaries,
+  estimateCompetitorCategoryAndEconomics,
+  identifyBrazilProductCategoryAndWeight,
+  scaleCompetitorSalesForPeriod,
+} from './ecommerceLogic';
+
+test('identifyBrazilProductCategoryAndWeight detects categories and weight/volume for shipping calculation', () => {
+  const racao = identifyBrazilProductCategoryAndWeight(
+    'Ração Premier Golden Formula Cães Adultos 15kg'
+  );
+  assert.equal(racao.categoria, 'Ração');
+  assert.equal(racao.pesoVolumetricoKg, 15);
+
+  const tapete = identifyBrazilProductCategoryAndWeight(
+    'Tapete Higiênico Super Seco Cães 80x60cm 50 Unidades'
+  );
+  assert.equal(tapete.categoria, 'Tapete Higiênico');
+  assert.equal(tapete.pesoVolumetricoKg, 4.2);
+
+  const med = identifyBrazilProductCategoryAndWeight(
+    'Antipulgas Simparic Cães 10 a 20kg 3 Comprimidos'
+  );
+  assert.equal(med.categoria, 'Medicamento');
+
+  const vit = identifyBrazilProductCategoryAndWeight(
+    'Suplemento Vitamina Glicopan Pet Gotas 125ml'
+  );
+  assert.equal(vit.categoria, 'Vitamina');
+
+  const brinq = identifyBrazilProductCategoryAndWeight(
+    'Brinquedo Mordedor Corda Interativo Cães Grande'
+  );
+  assert.equal(brinq.categoria, 'Brinquedo');
+});
+
+test('estimateCompetitorCategoryAndEconomics differentiates Classico vs Premium fees and FULL vs Normal weight shipping', () => {
+  const classicFull = estimateCompetitorCategoryAndEconomics({
+    titulo: 'Ração Golden Special Cães Adultos 15kg',
+    preco: 159.9,
+    marketplace: 'Mercado Livre',
+    full: true,
+    catalogo: false,
+    tipoAnuncio: 'Clássico',
+  });
+  const premiumNormal = estimateCompetitorCategoryAndEconomics({
+    titulo: 'Ração Golden Special Cães Adultos 15kg',
+    preco: 159.9,
+    marketplace: 'Mercado Livre',
+    full: false,
+    catalogo: true,
+    tipoAnuncio: 'Premium',
+  });
+
+  assert.equal(classicFull.categoria, 'Ração');
+  assert.equal(classicFull.tipoAnuncio, 'Clássico');
+  assert.equal(classicFull.comissaoPct, 11.5);
+  assert.equal(premiumNormal.tipoAnuncio, 'Premium');
+  assert.equal(premiumNormal.comissaoPct, 16.5);
+  assert.ok(classicFull.custoEnvioEstimado < premiumNormal.custoEnvioEstimado);
+  assert.ok(classicFull.lucroUnitarioEstimado > premiumNormal.lucroUnitarioEstimado);
+});
+
+test('scaleCompetitorSalesForPeriod scales quantities across Hoje, 7d, 15d, and 30d', () => {
+  const d1 = scaleCompetitorSalesForPeriod({ vendas30d: 300, period: 'hoje' });
+  const d7 = scaleCompetitorSalesForPeriod({ vendas30d: 300, period: '7d' });
+  const d15 = scaleCompetitorSalesForPeriod({ vendas30d: 300, period: '15d' });
+  const d30 = scaleCompetitorSalesForPeriod({ vendas30d: 300, period: '30d' });
+
+  assert.equal(d1, 10);
+  assert.equal(d7, 70);
+  assert.equal(d15, 150);
+  assert.equal(d30, 300);
+});
+
+test('buildCompetitorSummaries aggregates single competitor listings and catalog stores with winningItem and competitiveness metrics', () => {
+  const sampleListings: MonitoredListing[] = [
+    ...INITIAL_LISTINGS,
+    {
+      id: 'ml-med-conc',
+      tipo: 'Concorrente',
+      grupoProduto: 'Simparic 20kg',
+      marketplace: 'Mercado Livre',
+      url: 'https://produto.mercadolivre.com.br/MLB-778899-simparic-20kg',
+      titulo: 'Antipulgas Simparic Cães 10 a 20kg Caixa 3 Comprimidos',
+      preco: 219.9,
+      estoqueAtual: 45,
+      vendasHoje: 10,
+      vendas30d: 300,
+      qtdFotos: 7,
+      horarioPico: '20h',
+      full: true,
+      catalogo: true,
+      tipoAnuncio: 'Premium',
+      freteGratis: true,
+      parcelamento: '12x sem juros',
+      vendedor: 'VetBrasil Oficial',
+      nota: 4.9,
+      meuCusto: 0,
+      impostoPct: 0,
+      comissaoPct: 0,
+      taxaFixa: 0,
+      freteEstimado: 0,
+      vendasPorHora: Array(24).fill(0),
+    },
+  ];
+
+  const cards30 = buildCompetitorSummaries({
+    listings: sampleListings,
+    storeCompetitors: RANKING_STORE_SEED,
+    catalogAudits: [],
+    period: '30d',
+  });
+  const cards7 = buildCompetitorSummaries({
+    listings: sampleListings,
+    storeCompetitors: RANKING_STORE_SEED,
+    catalogAudits: [],
+    period: '7d',
+  });
+
+  const vet30 = cards30.find((c) => c.nomeConcorrente === 'VetBrasil Oficial');
+  const vet7 = cards7.find((c) => c.nomeConcorrente === 'VetBrasil Oficial');
+  assert.ok(vet30 && vet7);
+  assert.equal(vet30.categoriaPrincipal, 'Medicamento');
+  assert.equal(vet30.qtdFotos, 7);
+  assert.equal(vet30.estoqueEstimado, 45);
+  assert.equal(vet30.full, true);
+  assert.equal(vet30.catalogo, true);
+  assert.equal(vet30.quantidadeEstimadaVendida, 300);
+  assert.equal(vet7.quantidadeEstimadaVendida, 70);
+  assert.ok(vet30.vendasBrutas > 60000);
+  assert.ok(vet30.lucroEstimado > 0);
+  assert.ok(vet30.visitasEstimadas > vet30.quantidadeEstimadaVendida);
+  assert.ok(vet30.taxaConversaoPct > 0);
+  assert.ok(vet30.competitividadeScore >= 75);
+  assert.equal(vet30.winningItem.isWinner, true);
+});
+
+import {
+  buildInventoryCsvExport,
+  buildInventoryProfitInsights,
+  calculateMultiPlatformPricingAdvice,
+  normalizeMarketTrendsReport,
+  parseInventoryCsvText,
+  type InventoryCostItem,
+} from './ecommerceLogic';
+
+test('parseInventoryCsvText and buildInventoryCsvExport support Brazilian CSV/Excel round-trip', () => {
+  const csvSample = [
+    'SKU;Titulo;Categoria;Marketplace;Estoque_Atual;Custo_Compra_BRL;Peso_Kg;Imposto_Pct;Preco_Atual_BRL;URL',
+    'PET-001;Ração Golden Special 15kg;Ração;Mercado Livre;24;R$ 92,50;15;6;159,90;https://produto.mercadolivre.com.br/MLB-123-racao',
+    'PET-002;Tapete Higiênico 30un;;Shopee;50;34,90;2,2;6;74,90;https://shopee.com.br/tapete-30un',
+  ].join('\n');
+
+  const parsed = parseInventoryCsvText(csvSample, 'PlacePet');
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].sku, 'PET-001');
+  assert.equal(parsed[0].custoCompra, 92.5);
+  assert.equal(parsed[0].pesoKg, 15);
+  assert.equal(parsed[0].precoVendaAtual, 159.9);
+  assert.equal(parsed[1].marketplace, 'Shopee');
+  assert.equal(parsed[1].categoria, 'Tapete Higiênico');
+
+  const items: InventoryCostItem[] = parsed.map((p, idx) => ({
+    ...p,
+    id: `inv-${idx + 1}`,
+  }));
+  const exported = buildInventoryCsvExport(items);
+  assert.ok(exported.startsWith('\uFEFF'));
+  assert.ok(exported.includes('92,50'));
+  assert.ok(exported.includes('PET-002'));
+});
+
+test('buildInventoryProfitInsights cross-references active catalog and computes profit, ranking potential, and Ads thermometer', () => {
+  const inventoryItems: InventoryCostItem[] = [
+    {
+      id: 'inv-racao',
+      usuario: 'PlacePet',
+      sku: 'RAC-15',
+      titulo: 'Ração Golden Gatos 10,1kg',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 15,
+      custoCompra: 95,
+      pesoKg: 10.1,
+      impostoPct: 6,
+      precoVendaAtual: 164.9,
+      url: 'https://www.mercadolivre.com.br/racao-golden-gatos-salmao-101kg/p/MLB19823111',
+      atualizadoEmBr: '01/12/2026 07:00',
+    },
+    {
+      id: 'inv-new',
+      usuario: 'PlacePet',
+      sku: 'NOV-01',
+      titulo: 'Brinquedo Mordedor Interativo Cães Mini',
+      categoria: 'Brinquedo',
+      marketplace: 'Shopee',
+      estoqueAtual: 40,
+      custoCompra: 14,
+      pesoKg: 0.4,
+      impostoPct: 6,
+      precoVendaAtual: 49.9,
+      url: '',
+      atualizadoEmBr: '01/12/2026 07:00',
+    },
+  ];
+
+  const insights = buildInventoryProfitInsights({
+    inventoryItems,
+    listings: INITIAL_LISTINGS,
+    catalogAudits: [],
+    thermometerOverrides: [
+      {
+        skuOrTitle: 'RAC-15',
+        intensidadeBusca: 91,
+        canalSugerido: 'Mercado Livre Ads',
+      },
+    ],
+  });
+
+  assert.equal(insights.length, 2);
+  const racao = insights.find((i) => i.item.sku === 'RAC-15');
+  assert.ok(racao);
+  assert.equal(racao.matchedInCatalog, true);
+  assert.equal(racao.termometroImpulsionamento, 91);
+  assert.equal(racao.termometroNivel, 'Explosivo');
+  assert.equal(racao.canalRecomendadoAds, 'Mercado Livre Ads');
+  assert.ok(racao.potencialRanqueamento >= 60);
+  assert.ok(racao.ideiasInovacao.length >= 1);
+  assert.equal(
+    Number((racao.item.estoqueAtual * racao.lucroUnitarioReal).toFixed(2)),
+    racao.lucroRealEstoque
+  );
+});
+
+test('calculateMultiPlatformPricingAdvice computes fees, shipping by kg, adequate price, and net profit across 4 BR channels', () => {
+  const advice = calculateMultiPlatformPricingAdvice({
+    produto: 'Ração Golden Special Cães Adultos 15kg',
+    custoCompra: 88,
+    pesoKg: 15,
+    impostoPct: 6,
+    margemAlvoPct: 16,
+    precoMinMercado: 145,
+    precoMedioMercado: 164.9,
+    precoMaxMercado: 194.9,
+  });
+
+  assert.equal(advice.categoria, 'Ração');
+  assert.equal(advice.channels.length, 4);
+  for (const ch of advice.channels) {
+    assert.ok(ch.precoAdequadoVenda > ch.precoBreakEven);
+    assert.ok(ch.lucroLiquidoEstimado > 0);
+    assert.ok(ch.custoEnvioEstimado + ch.taxaFixa > 0);
+  }
+  const mlHeavy = advice.channels.find((c) => c.canal === 'Mercado Livre Clássico');
+  const lightAdvice = calculateMultiPlatformPricingAdvice({
+    produto: 'Ração Golden Special Cães Adultos',
+    custoCompra: 88,
+    pesoKg: 1,
+    impostoPct: 6,
+    margemAlvoPct: 16,
+    precoMedioMercado: 164.9,
+  });
+  const mlLight = lightAdvice.channels.find((c) => c.canal === 'Mercado Livre Clássico');
+  assert.ok(mlHeavy && mlLight && mlHeavy.custoEnvioEstimado > mlLight.custoEnvioEstimado);
+
+  const recommendedCount = advice.channels.filter((c) => c.recomendado).length;
+  assert.equal(recommendedCount, 1);
+  assert.ok(
+    advice.channels.some((c) => c.canal === advice.melhorCanal && c.recomendado)
+  );
+});
+
+test('normalizeMarketTrendsReport builds Brazil .com.br URLs and preserves rising/top/opportunity buckets', () => {
+  const report = normalizeMarketTrendsReport(
+    {
+      resumoTendenciaBr: 'Forte aceleração em itens pet e limpeza no Brasil.',
+      termosEmAlta: [
+        {
+          termo: 'Tapete Higiênico Carvão Ativado 30un',
+          crescimentoPct: 142,
+          marketplaceDominante: 'Mercado Livre',
+          ticketMedioBrl: 84.9,
+        },
+      ],
+      maisBuscadosSemana: [
+        {
+          termo: 'Ração Golden 15kg',
+          intensidadeBusca: 97,
+          marketplace: 'Shopee',
+          ticketMedioBrl: 158.9,
+          pctFullCatalogo: 68,
+        },
+      ],
+      oportunidadesBaixaConcorrencia: [
+        {
+          termo: 'Fonte Bebedouro Inox Gatos 2L Silenciosa',
+          scoreOportunidade: 89,
+          marketplaceSugerido: 'Magalu',
+          ticketMedioBrl: 139.9,
+          margemEstimadaPct: 24.5,
+        },
+      ],
+    },
+    {
+      platform: 'todos',
+      category: 'Pet Shop & Veterinária',
+      refreshedAtBr: '01/12/2026 07:20',
+      sourcesUsed: ['tendencias.mercadolivre.com.br'],
+    }
+  );
+
+  assert.equal(report.termosEmAlta.length, 1);
+  assert.ok(report.termosEmAlta[0].urlPesquisaBr.includes('mercadolivre.com.br'));
+  assert.equal(report.maisBuscadosSemana.length, 1);
+  assert.ok(report.maisBuscadosSemana[0].urlPesquisaBr.includes('shopee.com.br'));
+  assert.equal(report.oportunidadesBaixaConcorrencia.length, 1);
+  assert.ok(
+    report.oportunidadesBaixaConcorrencia[0].urlPesquisaBr.includes(
+      'magazineluiza.com.br'
+    )
+  );
+});
+
 

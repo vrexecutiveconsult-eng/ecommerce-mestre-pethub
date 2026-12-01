@@ -1,0 +1,8735 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { GoogleGenAI } from '@google/genai';
+import {
+  BRAZIL_AI_SYSTEM_INSTRUCTION,
+  BRAZIL_HTTP_HEADERS,
+  BR_TREND_CATEGORIES,
+  buildCatalogAuditBreakdown,
+  buildCompetitiveSweepAudit,
+  buildExecutiveSummaryData,
+  buildExecutiveSummaryHistoryRecord,
+  buildFallbackAdRescueDiagnosis,
+  buildHourlyPlatformSalesSeries,
+  buildIntelligentCampaignRankings,
+  calculateAdFactoryQualityScore,
+  calculateMultiPlatformPricingAdvice,
+  calculateRadarKpis,
+  calculateRankingTemperature,
+  cleanAdRescueCopyText,
+  computePlatformDefaults2026,
+  detectBrazilMarketplaceFromUrl,
+  detectGenericSeoAdjectives,
+  estimateCompetitorApproxRoas,
+  estimateCompetitorCategoryAndEconomics,
+  extractJsonBlockFromText,
+  extractMercadoLivreCustId,
+  extractMlbItemIdFromUrl,
+  extractProductSlugTitleFromUrl,
+  extractSearchQueryFromBrazilUrl,
+  FORBIDDEN_GENERIC_SEO_TERMS,
+  identifyBrazilProductCategoryAndWeight,
+  inferListingTrend,
+  isAllowedBrazilMarketplaceUrl,
+  isGenericMarketplaceTitle,
+  matchesRadarPlatformUrl,
+  matchesSearchQueryStrictly,
+  normalizeFavoriteListingUrl,
+  normalizeMarketTrendsReport,
+  normalizeRadarSentimentPayload,
+  parseInventoryCsvText,
+  RADAR_PLATFORM_TABS,
+  scaleCompetitorSalesForPeriod,
+  truncateSeoTitle60,
+  type AdFactoryQualityScoreBreakdown,
+  type AdFactoryStrategyOutput,
+  type AdRescueBottleneckTag,
+  type AdRescueDiagnosisResult,
+  type AdsBoostChannel,
+  type CatalogAuditBreakdown,
+  type CategoryTrendReport,
+  type CompetitiveSweepAudit,
+  type CompetitorCategoryName,
+  type CompetitorPeriodFilter,
+  type ExecutiveSummaryHistoryPoint,
+  type FavoriteListingRecord,
+  type InventoryCostItem,
+  type InventoryThermometerOverride,
+  type MarketSweepSummaryRow,
+  type MarketTrendsReport,
+  type MarketplaceName,
+  type MonitoredListing,
+  type NotificationConfigRecord,
+  type NotificationHistoryRow,
+  type PlatformPeakHourPoint,
+  type PlatformPeakReport,
+  type RadarListing,
+  type RadarPlatformTab,
+  type RankingSeedCompetitor,
+} from './src/utils/ecommerceLogic.ts';
+
+const isProdRuntime = process.env.NODE_ENV === 'production';
+const PORT = Number(process.env.PORT) || (isProdRuntime ? 8080 : 3000);
+const ROOT_DIR = process.cwd();
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET || '').trim() ||
+  crypto.randomBytes(32).toString('hex');
+
+const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash';
+
+const TAB_USUARIOS = 'Usuarios';
+const TAB_CONFIGURACAO = 'Configuracao';
+const TAB_HISTORICO_HORA = 'Historico_Hora';
+const TAB_CATALOGO_LOJAS = 'Catalogo_Lojas';
+const TAB_LOJAS_MONITORADAS = 'Lojas_Monitoradas';
+const TAB_HISTORICO_RESUMO = 'Historico_Resumo';
+const TAB_VARREDURA_MERCADO = 'Varredura_Mercado';
+const TAB_ANUNCIOS_SALVOS = 'Anuncios_Salvos';
+const TAB_CONFIG_NOTIFICACOES = 'Config_Notificacoes';
+const TAB_HISTORICO_NOTIFICACOES = 'Historico_Notificacoes';
+const TAB_ESTOQUE_CUSTOS = 'Estoque_Custos';
+
+const HEADERS_HISTORICO_HORA = [
+  'Usuario',
+  'Data_Hora',
+  'ID_Anuncio',
+  'Tipo',
+  'Grupo_Produto',
+  'Marketplace',
+  'Titulo',
+  'Preco',
+  'Estoque_Atual',
+  'Variacao_Estoque',
+  'Vendas_na_Hora',
+  'Vendas_Acumuladas_Dia',
+  'Full',
+  'Catalogo',
+  'Nota',
+  'Posicao_Ranking',
+  'Qtd_Fotos',
+  'Categoria',
+  'Vendas_30d',
+  'Tipo_Anuncio',
+  'Frete_Gratis',
+  'Parcelamento',
+  'Vendedor',
+];
+
+const HEADERS_LOJAS_MONITORADAS = [
+  'Usuario',
+  'Nome_Loja',
+  'Marketplace',
+  'URL_Loja',
+  'Ativo',
+  'Tipo_Loja',
+];
+
+const HEADERS_CATALOGO_LOJAS = [
+  'Usuario',
+  'Data_Hora',
+  'Tipo',
+  'Nome_Loja',
+  'ID_Anuncio',
+  'Titulo',
+  'Preco',
+  'Estoque',
+  'Vendas_Periodo',
+  'Full',
+  'Catalogo',
+  'Nota',
+  'Tendencia',
+  'Escalabilidade',
+  'URL_Produto',
+  'Qtd_Fotos',
+];
+
+const HEADERS_HISTORICO_RESUMO = [
+  'Usuario',
+  'Data_Hora',
+  'Total_Vendas_Hoje',
+  'Faturamento_Hoje',
+  'Anuncio_Vencedor',
+  'Qtd_Conformes_100',
+  'Qtd_Para_Melhorar',
+  'Top_Concorrente',
+  'Detalhes_JSON',
+];
+
+const HEADERS_VARREDURA_MERCADO = [
+  'Usuario',
+  'Data_Hora',
+  'Termo_ou_Grupo',
+  'Marketplace',
+  'Preco_Min',
+  'Preco_Med',
+  'Preco_Max',
+  'Total_Anuncios_Analisados',
+  'Qtd_Lojas_Catalogo',
+  'Pct_Catalogo',
+  'Lojas_Preco_Min',
+  'Lojas_Preco_Med',
+  'Lojas_Preco_Max',
+  'Campeao_Geral_JSON',
+];
+
+const HEADERS_ANUNCIOS_SALVOS = [
+  'Usuario',
+  'Data',
+  'Produto',
+  'Titulo_Escolhido',
+  'Descricao_Pronta',
+  'Nota_Comparacao',
+  'Pontuacao_SEO_Qualidade',
+];
+
+const HEADERS_CONFIG_NOTIFICACOES = [
+  'Usuario',
+  'Ativo_Geral',
+  'Telegram_Chat_ID',
+  'Alerta_Estoque_Baixo',
+  'Limite_Estoque',
+  'Alerta_Promocao',
+  'Alerta_Venda_Pico',
+  'Limite_Venda_Hora',
+  'Alerta_Catalogo_Full',
+  'Webhook_URL',
+];
+
+const HEADERS_HISTORICO_NOTIFICACOES = [
+  'Usuario',
+  'Data_Hora',
+  'Tipo_Alerta',
+  'Concorrente',
+  'Produto',
+  'Mensagem',
+  'Lida',
+];
+
+const HEADERS_ESTOQUE_CUSTOS = [
+  'Usuario',
+  'SKU',
+  'Titulo',
+  'Categoria',
+  'Marketplace',
+  'Estoque_Atual',
+  'Custo_Compra',
+  'Peso_Kg',
+  'Imposto_Pct',
+  'Preco_Atual',
+  'URL',
+  'Atualizado_Em',
+];
+
+interface AuthenticatedUser {
+  usuario: string;
+  nomeExibicao: string;
+}
+
+interface AuthenticatedRequest extends Request {
+  authUser?: AuthenticatedUser;
+}
+
+interface RawCandidateItem {
+  titulo: string;
+  vendedor: string;
+  marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu';
+  url: string;
+  preco: number;
+  nota: number;
+  avaliacoes: number;
+  vendasEstimadas: number;
+  full: boolean;
+  catalogo: boolean;
+  qtdFotos?: number;
+  fonte: string;
+}
+
+interface ServiceAccountInfo {
+  client_email: string;
+  private_key: string;
+}
+
+let cachedGoogleToken: { token: string; expiresAtMs: number } | null = null;
+let cachedSpreadsheetId: { key: string; id: string } | null = null;
+
+function getBrasiliaDateParts(): {
+  dateTimeBr: string;
+  isoDateBr: string;
+  hourKeyBr: string;
+} {
+  const now = new Date();
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = Object.fromEntries(
+    fmt.formatToParts(now).map((p) => [p.type, p.value])
+  );
+  const year = parts.year || '2026';
+  const month = parts.month || '01';
+  const day = parts.day || '01';
+  const hour = parts.hour === '24' ? '00' : parts.hour || '00';
+  const minute = parts.minute || '00';
+  const second = parts.second || '00';
+  return {
+    dateTimeBr: `${year}-${month}-${day} ${hour}:${minute}:${second}`,
+    isoDateBr: `${year}-${month}-${day}`,
+    hourKeyBr: `${year}-${month}-${day} ${hour}`,
+  };
+}
+
+function sha256Digest(value: string): Buffer {
+  return crypto.createHash('sha256').update(value, 'utf8').digest();
+}
+
+function timingSafeTextEqual(a: string, b: string): boolean {
+  return crypto.timingSafeEqual(sha256Digest(a), sha256Digest(b));
+}
+
+function signAuthToken(user: AuthenticatedUser): string {
+  const payload = {
+    usuario: user.usuario,
+    nomeExibicao: user.nomeExibicao,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString(
+    'base64url'
+  );
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyAuthToken(token: string): AuthenticatedUser | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  if (!timingSafeTextEqual(sig, expectedSig)) return null;
+
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as { usuario?: string; nomeExibicao?: string; exp?: number };
+    if (
+      !decoded.usuario ||
+      typeof decoded.exp !== 'number' ||
+      decoded.exp < Date.now()
+    ) {
+      return null;
+    }
+    return {
+      usuario: decoded.usuario,
+      nomeExibicao: decoded.nomeExibicao || decoded.usuario,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({
+      error: 'Autenticação obrigatória. Faça login com seu Usuário e Senha.',
+    });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  const user = verifyAuthToken(token);
+  if (!user) {
+    res.status(401).json({
+      error: 'Sessão expirada ou inválida. Faça login novamente.',
+    });
+    return;
+  }
+  req.authUser = user;
+  next();
+}
+
+function loadServiceAccountFromEnv(): ServiceAccountInfo | null {
+  const raw = (process.env.GCP_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!raw || raw === 'MY_GCP_SERVICE_ACCOUNT_JSON') return null;
+
+  let jsonText = raw;
+  if (!raw.startsWith('{')) {
+    try {
+      jsonText = Buffer.from(raw, 'base64').toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = JSON.parse(jsonText) as {
+      client_email?: string;
+      private_key?: string;
+    };
+    if (!parsed.client_email || !parsed.private_key) return null;
+    return {
+      client_email: parsed.client_email,
+      private_key: parsed.private_key.replace(/\\n/g, '\n'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getGoogleAccessToken(): Promise<string> {
+  if (cachedGoogleToken && cachedGoogleToken.expiresAtMs > Date.now() + 60_000) {
+    return cachedGoogleToken.token;
+  }
+
+  const sa = loadServiceAccountFromEnv();
+  if (!sa) {
+    throw new Error(
+      'GCP_SERVICE_ACCOUNT_JSON não configurado em Settings > Secrets.'
+    );
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'RS256', typ: 'JWT' })
+  ).toString('base64url');
+  const claim = Buffer.from(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope:
+        'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly',
+      aud: 'https://oauth2.googleapis.com/token',
+      exp: nowSec + 3600,
+      iat: nowSec,
+    })
+  ).toString('base64url');
+
+  const unsignedJwt = `${header}.${claim}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsignedJwt);
+  const signature = signer.sign(sa.private_key, 'base64url');
+  const assertion = `${unsignedJwt}.${signature}`;
+
+  const resp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }).toString(),
+  });
+
+  if (!resp.ok) {
+    const errTxt = await resp.text();
+    throw new Error(`Falha OAuth Google Sheets (${resp.status}): ${errTxt}`);
+  }
+
+  const data = (await resp.json()) as {
+    access_token?: string;
+    expires_in?: number;
+  };
+  if (!data.access_token) {
+    throw new Error('Token Google OAuth não retornado.');
+  }
+
+  cachedGoogleToken = {
+    token: data.access_token,
+    expiresAtMs: Date.now() + Number(data.expires_in || 3600) * 1000,
+  };
+  return data.access_token;
+}
+
+async function resolveSpreadsheetId(accessToken: string): Promise<string> {
+  const rawSheet = (process.env.SHEET_NAME || '').trim();
+  if (!rawSheet || rawSheet === 'MY_SHEET_NAME') {
+    throw new Error('SHEET_NAME não configurado em Settings > Secrets.');
+  }
+
+  if (cachedSpreadsheetId && cachedSpreadsheetId.key === rawSheet) {
+    return cachedSpreadsheetId.id;
+  }
+
+  const urlMatch = rawSheet.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch) {
+    cachedSpreadsheetId = { key: rawSheet, id: urlMatch[1] };
+    return urlMatch[1];
+  }
+
+  if (/^[a-zA-Z0-9-_]{25,}$/.test(rawSheet) && !rawSheet.includes(' ')) {
+    const directCheck = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(rawSheet)}?fields=spreadsheetId`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (directCheck.ok) {
+      cachedSpreadsheetId = { key: rawSheet, id: rawSheet };
+      return rawSheet;
+    }
+  }
+
+  const escapedTitle = rawSheet.replace(/'/g, "\\'");
+  const q = `name='${escapedTitle}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`;
+  const driveUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+    q
+  )}&fields=files(id,name)&pageSize=5`;
+  const driveResp = await fetch(driveUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!driveResp.ok) {
+    throw new Error(`Erro ao localizar planilha "${rawSheet}" no Google Drive.`);
+  }
+  const driveData = (await driveResp.json()) as {
+    files?: Array<{ id?: string; name?: string }>;
+  };
+  const foundId = driveData.files?.[0]?.id;
+  if (!foundId) {
+    throw new Error(
+      `Planilha "${rawSheet}" não encontrada ou não compartilhada com a Service Account.`
+    );
+  }
+  cachedSpreadsheetId = { key: rawSheet, id: foundId };
+  return foundId;
+}
+
+async function ensureSheetTab(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  headers: string[]
+): Promise<void> {
+  const metaResp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}?fields=sheets.properties.title`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!metaResp.ok) return;
+
+  const meta = (await metaResp.json()) as {
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+  const exists = (meta.sheets || []).some(
+    (s) => s.properties?.title === tabName
+  );
+  if (exists) return;
+
+  await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: tabName,
+                gridProperties: { rowCount: 1000, columnCount: Math.max(headers.length, 15) },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  if (headers.length > 0) {
+    await appendSheetRows(accessToken, spreadsheetId, tabName, [headers]);
+  }
+}
+
+async function readSheetTabRecords(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  defaultHeaders: string[] = []
+): Promise<Array<Record<string, string>>> {
+  if (defaultHeaders.length > 0) {
+    await ensureSheetTab(accessToken, spreadsheetId, tabName, defaultHeaders);
+  }
+
+  const range = encodeURIComponent(`${tabName}!A1:Z5000`);
+  const resp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${range}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!resp.ok) {
+    return [];
+  }
+  const data = (await resp.json()) as { values?: string[][] };
+  const rows = data.values || [];
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => String(h || '').trim());
+  const records: Array<Record<string, string>> = [];
+  rows.slice(1).forEach((row, idx) => {
+    if (!row.some((c) => String(c || '').trim() !== '')) return;
+    const item: Record<string, string> = {
+      __sheetRow: String(idx + 2),
+    };
+    headers.forEach((h, colIdx) => {
+      if (h) {
+        item[h] = String(row[colIdx] ?? '').trim();
+      }
+    });
+    records.push(item);
+  });
+  return records;
+}
+
+async function appendSheetRows(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rows: Array<Array<string | number>>
+): Promise<void> {
+  if (rows.length === 0) return;
+  const range = encodeURIComponent(`${tabName}!A1`);
+  const resp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: rows }),
+    }
+  );
+  if (!resp.ok) {
+    const errTxt = await resp.text();
+    throw new Error(`Erro ao gravar na aba ${tabName}: ${errTxt}`);
+  }
+}
+
+async function updateSheetRowValues(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rowNumber: number,
+  values: Array<string | number>
+): Promise<void> {
+  const endCol = String.fromCharCode(64 + Math.max(1, values.length));
+  const range = encodeURIComponent(`${tabName}!A${rowNumber}:${endCol}${rowNumber}`);
+  const resp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${range}?valueInputOption=RAW`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: [values] }),
+    }
+  );
+  if (!resp.ok) {
+    const errTxt = await resp.text();
+    throw new Error(`Erro ao atualizar linha ${rowNumber} em ${tabName}: ${errTxt}`);
+  }
+}
+
+async function deleteSheetRowByNumber(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rowNumber: number
+): Promise<void> {
+  if (rowNumber < 2) {
+    throw new Error('Linha inválida para exclusão.');
+  }
+  const metaResp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}?fields=sheets.properties(sheetId,title)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!metaResp.ok) {
+    throw new Error(`Não foi possível consultar propriedades da aba ${tabName}.`);
+  }
+  const meta = (await metaResp.json()) as {
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+  };
+  const targetSheet = (meta.sheets || []).find(
+    (s) => s.properties?.title === tabName
+  );
+  const sheetId = targetSheet?.properties?.sheetId;
+  if (typeof sheetId !== 'number') {
+    throw new Error(`Aba ${tabName} não encontrada para exclusão.`);
+  }
+
+  const batchResp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId,
+                dimension: 'ROWS',
+                startIndex: rowNumber - 1,
+                endIndex: rowNumber,
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+  if (!batchResp.ok) {
+    const errTxt = await batchResp.text();
+    throw new Error(`Erro ao excluir linha ${rowNumber} em ${tabName}: ${errTxt}`);
+  }
+}
+
+function parseSheetNum(value: unknown, fallback = 0): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : fallback;
+  }
+  const raw = String(value ?? '').trim();
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/R\$/gi, '').replace(/[^\d.,-]/g, '');
+  if (!cleaned) return fallback;
+  let normalized = cleaned;
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    normalized = cleaned.replace(/\./g, '').replace(',', '.');
+  } else if (cleaned.includes(',')) {
+    normalized = cleaned.replace(',', '.');
+  }
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function isFlagSim(value: unknown): boolean {
+  const norm = String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  return norm === 'sim' || norm === 'true' || norm === '1' || norm === 'yes';
+}
+
+function normalizeMarketplaceName(raw: string, url: string): MarketplaceName {
+  const fromUrl = detectBrazilMarketplaceFromUrl(url);
+  if (fromUrl) return fromUrl;
+  const lower = raw.toLowerCase();
+  if (lower.includes('shopee')) return 'Shopee';
+  if (lower.includes('magalu') || lower.includes('magazine')) return 'Magalu';
+  return 'Mercado Livre';
+}
+
+function buildUserWorkspaceModels(params: {
+  usuario: string;
+  configRows: Array<Record<string, string>>;
+  historyRows: Array<Record<string, string>>;
+  catalogoRows: Array<Record<string, string>>;
+}): {
+  listings: MonitoredListing[];
+  storeCompetitors: RankingSeedCompetitor[];
+  favorites: FavoriteListingRecord[];
+  catalogAudits: CatalogAuditBreakdown[];
+} {
+  const { usuario, configRows, historyRows, catalogoRows } = params;
+  const userNorm = usuario.trim().toLowerCase();
+  const { isoDateBr } = getBrasiliaDateParts();
+
+  const userConfig = configRows.filter(
+    (r) => String(r.Usuario || '').trim().toLowerCase() === userNorm
+  );
+  const userHistory = historyRows
+    .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+    .sort((a, b) => String(a.Data_Hora || '').localeCompare(String(b.Data_Hora || '')));
+
+  // Determina a data de referência (hoje em Brasília, ou último dia registrado se ainda não houve coleta hoje)
+  const historyDays = userHistory
+    .map((r) => String(r.Data_Hora || '').slice(0, 10))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  const targetDay = historyDays.includes(isoDateBr)
+    ? isoDateBr
+    : historyDays[historyDays.length - 1] || isoDateBr;
+
+  const listings: MonitoredListing[] = userConfig.map((cfg, idx) => {
+    const tipoRaw = String(cfg.Tipo || '').trim().toLowerCase();
+    const tipo: 'Meu Anuncio' | 'Concorrente' =
+      tipoRaw === 'concorrente' ? 'Concorrente' : 'Meu Anuncio';
+    const grupoProduto = String(cfg.Grupo_Produto || '').trim() || `Grupo ${idx + 1}`;
+    const url = String(cfg.URL || '').trim();
+    const marketplace = normalizeMarketplaceName(
+      String(cfg.Marketplace || ''),
+      url
+    );
+
+    const matchingHistory = userHistory.filter((h) => {
+      const hGrupo = String(h.Grupo_Produto || '').trim().toLowerCase();
+      const hTipo = String(h.Tipo || '').trim().toLowerCase();
+      const hMkt = String(h.Marketplace || '').trim().toLowerCase();
+      return (
+        hGrupo === grupoProduto.toLowerCase() &&
+        (tipo === 'Concorrente'
+          ? hTipo === 'concorrente'
+          : hTipo !== 'concorrente') &&
+        (!hMkt || hMkt === marketplace.toLowerCase())
+      );
+    });
+
+    const latest = matchingHistory[matchingHistory.length - 1];
+    const dayRows = matchingHistory.filter(
+      (h) => String(h.Data_Hora || '').slice(0, 10) === targetDay
+    );
+
+    const vendasPorHora = Array(24).fill(0) as number[];
+    let peakHour = '—';
+    let peakSales = -1;
+    let vendasHoje = 0;
+
+    for (const row of dayRows) {
+      const qty = Math.max(0, Math.round(parseSheetNum(row.Vendas_na_Hora, 0)));
+      const dtStr = String(row.Data_Hora || '');
+      const hrMatch = dtStr.match(/\b(\d{2}):/);
+      const hour = hrMatch ? Math.min(23, Math.max(0, Number(hrMatch[1]))) : 0;
+      vendasPorHora[hour] = (vendasPorHora[hour] || 0) + qty;
+      vendasHoje += qty;
+      if (vendasPorHora[hour] > peakSales && vendasPorHora[hour] > 0) {
+        peakSales = vendasPorHora[hour];
+        peakHour = `${String(hour).padStart(2, '0')}h`;
+      }
+    }
+
+    const latestVendasAcum = Math.max(
+      0,
+      Math.round(parseSheetNum(latest?.Vendas_Acumuladas_Dia, 0))
+    );
+    const vendas30dRaw = Math.max(
+      0,
+      Math.round(parseSheetNum(latest?.Vendas_30d, 0))
+    );
+    const effectiveVendasHoje =
+      vendasHoje > 0
+        ? vendasHoje
+        : latestVendasAcum > 0
+          ? latestVendasAcum
+          : vendas30dRaw > 0
+            ? Math.max(1, Math.round(vendas30dRaw / 30))
+            : 0;
+
+    return {
+      id: `cfg-${idx}-${Buffer.from(url || grupoProduto).toString('base64url').slice(0, 10)}`,
+      tipo,
+      grupoProduto,
+      marketplace,
+      url,
+      titulo: String(latest?.Titulo || '').trim() || `${grupoProduto} — ${marketplace}`,
+      preco: Number(parseSheetNum(latest?.Preco, 0).toFixed(2)),
+      estoqueAtual: Math.max(0, Math.round(parseSheetNum(latest?.Estoque_Atual, 0))),
+      vendasHoje: effectiveVendasHoje,
+      horarioPico: peakHour,
+      full: latest ? isFlagSim(latest.Full) : false,
+      catalogo: latest ? isFlagSim(latest.Catalogo) : false,
+      nota: Number(parseSheetNum(latest?.Nota, 0).toFixed(1)),
+      meuCusto: Number(parseSheetNum(cfg.Meu_Custo, 0).toFixed(2)),
+      impostoPct: Number(parseSheetNum(cfg.Imposto_Pct, 0).toFixed(2)),
+      comissaoPct: Number(parseSheetNum(cfg.Comissao_Pct, 0).toFixed(2)),
+      taxaFixa: Number(parseSheetNum(cfg.Taxa_Fixa, 0).toFixed(2)),
+      freteEstimado: Number(parseSheetNum(cfg.Frete_Estimado, 0).toFixed(2)),
+      vendasPorHora,
+      sheetRow: Number(cfg.__sheetRow) || undefined,
+      qtdFotos: Math.max(1, Math.round(parseSheetNum(latest?.Qtd_Fotos, 4))),
+      categoria: String(latest?.Categoria || '').trim() || undefined,
+      vendas30d:
+        vendas30dRaw > 0
+          ? vendas30dRaw
+          : effectiveVendasHoje > 0
+            ? effectiveVendasHoje * 30
+            : 0,
+      tipoAnuncio:
+        String(latest?.Tipo_Anuncio || '').trim().toLowerCase() === 'premium'
+          ? 'Premium'
+          : String(latest?.Tipo_Anuncio || '').trim().toLowerCase().includes('cl')
+            ? 'Clássico'
+            : undefined,
+      freteGratis: latest?.Frete_Gratis ? isFlagSim(latest.Frete_Gratis) : undefined,
+      parcelamento: String(latest?.Parcelamento || '').trim() || undefined,
+      vendedor: String(latest?.Vendedor || '').trim() || undefined,
+    };
+  });
+
+  // Consolida Catalogo_Lojas para Concorrentes, Auditorias de Catálogo e Favoritos
+  const userCatalog = catalogoRows
+    .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+    .sort((a, b) => String(a.Data_Hora || '').localeCompare(String(b.Data_Hora || '')));
+
+  const catalogByItem = new Map<
+    string,
+    { latest: Record<string, string>; series: number[] }
+  >();
+  const favoritesMap = new Map<string, FavoriteListingRecord>();
+  const storeBatches = new Map<
+    string,
+    {
+      storeName: string;
+      tipoLoja: 'Minha Loja' | 'Concorrente';
+      marketplace: MarketplaceName;
+      latestDataHora: string;
+      rows: Map<string, Record<string, string>>;
+    }
+  >();
+
+  for (const row of userCatalog) {
+    const tipoLower = String(row.Tipo || '').trim().toLowerCase();
+    const url = String(row.URL_Produto || '').trim();
+
+    if (tipoLower === 'favorito') {
+      const normUrl = normalizeFavoriteListingUrl(url || String(row.Titulo || ''));
+      if (!normUrl) continue;
+      const mp = normalizeMarketplaceName('', url);
+      favoritesMap.set(normUrl, {
+        id: String(row.ID_Anuncio || `fav-${row.__sheetRow || normUrl}`).trim(),
+        titulo: String(row.Titulo || '').trim() || 'Anúncio Favoritado',
+        url,
+        marketplace: mp,
+        vendedor: String(row.Nome_Loja || `${mp} Brasil`).trim(),
+        preco: Number(parseSheetNum(row.Preco, 0).toFixed(2)),
+        qtdFotos: Math.max(1, Math.round(parseSheetNum(row.Qtd_Fotos, 1))),
+        nota: Number(parseSheetNum(row.Nota, 0).toFixed(1)),
+        full: isFlagSim(row.Full),
+        catalogo: isFlagSim(row.Catalogo),
+        dataHora: String(row.Data_Hora || '').trim(),
+        sheetRow: Number(row.__sheetRow) || undefined,
+      });
+      continue;
+    }
+
+    const storeName = String(row.Nome_Loja || 'Loja Monitorada').trim();
+    const tipoLoja: 'Minha Loja' | 'Concorrente' =
+      tipoLower === 'minha loja' || tipoLower === 'meu catalogo' || tipoLower === 'meu anuncio'
+        ? 'Minha Loja'
+        : 'Concorrente';
+    const storeKey = `${tipoLoja}::${storeName.toLowerCase()}`;
+    const itemIdKey = String(row.ID_Anuncio || row.URL_Produto || row.Titulo || '').trim();
+    if (itemIdKey) {
+      const batch = storeBatches.get(storeKey) ?? {
+        storeName,
+        tipoLoja,
+        marketplace: normalizeMarketplaceName('', url),
+        latestDataHora: String(row.Data_Hora || '').trim(),
+        rows: new Map<string, Record<string, string>>(),
+      };
+      batch.latestDataHora = String(row.Data_Hora || batch.latestDataHora).trim();
+      batch.rows.set(itemIdKey, row);
+      storeBatches.set(storeKey, batch);
+    }
+
+    if (tipoLower !== 'concorrente') continue;
+    const key = `${storeName}::${String(
+      row.ID_Anuncio || row.Titulo || ''
+    ).trim()}`;
+    const existing = catalogByItem.get(key) ?? { latest: row, series: [] };
+    existing.latest = row;
+    existing.series.push(
+      Math.max(0, Math.round(parseSheetNum(row.Vendas_Periodo, 0)))
+    );
+    catalogByItem.set(key, existing);
+  }
+
+  const storeCompetitors: RankingSeedCompetitor[] = [];
+  let cIdx = 0;
+  for (const [, bundle] of catalogByItem.entries()) {
+    const r = bundle.latest;
+    const url = String(r.URL_Produto || '').trim();
+    const spark = bundle.series.slice(-6);
+    storeCompetitors.push({
+      id: `cat-${cIdx++}-${String(r.ID_Anuncio || cIdx)}`,
+      lojaConcorrente: String(r.Nome_Loja || 'Loja Concorrente').trim(),
+      marketplace: normalizeMarketplaceName('', url),
+      titulo: String(r.Titulo || '').trim(),
+      url,
+      preco: Number(parseSheetNum(r.Preco, 0).toFixed(2)),
+      estoqueAtual: Math.max(0, Math.round(parseSheetNum(r.Estoque, 0))),
+      vendasPeriodo: Math.max(0, Math.round(parseSheetNum(r.Vendas_Periodo, 0))),
+      full: isFlagSim(r.Full),
+      catalogo: isFlagSim(r.Catalogo),
+      nota: Number(parseSheetNum(r.Nota, 0).toFixed(1)),
+      qtdFotos: Math.max(1, Math.round(parseSheetNum(r.Qtd_Fotos, 1))),
+      sparklineSeries: spark.length > 0 ? spark : [0],
+    });
+  }
+  storeCompetitors.sort(
+    (a, b) =>
+      b.vendasPeriodo - a.vendasPeriodo ||
+      inferListingTrend(b.sparklineSeries).localeCompare(
+        inferListingTrend(a.sparklineSeries)
+      )
+  );
+
+  const catalogAudits: CatalogAuditBreakdown[] = [];
+  for (const batch of storeBatches.values()) {
+    const rawItems = Array.from(batch.rows.values()).map((r) => ({
+      idAnuncio: String(r.ID_Anuncio || '').trim(),
+      titulo: String(r.Titulo || '').trim(),
+      preco: parseSheetNum(r.Preco, 0),
+      estoque: parseSheetNum(r.Estoque, 0),
+      vendasPeriodo: parseSheetNum(r.Vendas_Periodo, 0),
+      full: isFlagSim(r.Full),
+      catalogo: isFlagSim(r.Catalogo),
+      nota: parseSheetNum(r.Nota, 0),
+      qtdFotos: Math.max(1, Math.round(parseSheetNum(r.Qtd_Fotos, 1))),
+      tendencia: String(r.Tendencia || 'Estável').trim(),
+      escalabilidade: String(r.Escalabilidade || 'Média').trim(),
+      url: String(r.URL_Produto || '').trim(),
+    }));
+    if (rawItems.length > 0) {
+      catalogAudits.push(
+        buildCatalogAuditBreakdown({
+          storeName: batch.storeName,
+          tipoLoja: batch.tipoLoja,
+          marketplace: batch.marketplace,
+          storeUrl: rawItems[0]?.url || '',
+          dataHora: batch.latestDataHora,
+          rawItems,
+        })
+      );
+    }
+  }
+
+  return {
+    listings,
+    storeCompetitors,
+    favorites: Array.from(favoritesMap.values()).reverse(),
+    catalogAudits,
+  };
+}
+
+function getServerGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toUpperCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('NOT_FOUND') ||
+    msg.includes('404') ||
+    msg.includes('TIMEOUT') ||
+    msg.includes('DEADLINE_EXCEEDED')
+  );
+}
+
+async function generateGeminiContentWithCascade(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    systemInstruction: string;
+  }
+) {
+  const { contents, systemInstruction } = params;
+  const config = { systemInstruction };
+
+  try {
+    const response = await ai.models.generateContent({
+      model: PRIMARY_GEMINI_MODEL,
+      contents,
+      config,
+    });
+    return { response, modelUsed: PRIMARY_GEMINI_MODEL };
+  } catch (primaryErr) {
+    if (!isRetryableGeminiError(primaryErr)) {
+      throw primaryErr;
+    }
+    await sleepMs(1500);
+    try {
+      const response = await ai.models.generateContent({
+        model: FALLBACK_GEMINI_MODEL,
+        contents,
+        config,
+      });
+      return { response, modelUsed: FALLBACK_GEMINI_MODEL };
+    } catch (fallbackErr) {
+      if (!isRetryableGeminiError(fallbackErr)) {
+        throw fallbackErr;
+      }
+      await sleepMs(1500);
+      const response = await ai.models.generateContent({
+        model: FALLBACK_GEMINI_MODEL,
+        contents,
+        config,
+      });
+      return { response, modelUsed: FALLBACK_GEMINI_MODEL };
+    }
+  }
+}
+
+function parsePriceNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? Number(value.toFixed(2)) : 0;
+  }
+  const raw = String(value ?? '').trim();
+  if (!raw) return 0;
+  const cleaned = raw.replace(/R\$/gi, '').replace(/[^\d.,]/g, '');
+  if (!cleaned) return 0;
+  let normalized = cleaned;
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    normalized = cleaned.replace(/\./g, '').replace(',', '.');
+  } else if (cleaned.includes(',')) {
+    normalized = cleaned.replace(',', '.');
+  }
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? Number(parsed.toFixed(2)) : 0;
+}
+
+function normalizeUrlKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname.toLowerCase()}${parsed.pathname.toLowerCase().replace(/\/+$/, '')}`;
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
+function normalizeTitleKey(title: string, marketplace: string): string {
+  return `${marketplace}:${title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()}`;
+}
+
+// Buscas públicas em marketplaces brasileiros usam coleta direta Node.js (.com.br) + Gemini nível gratuito (gemini-2.5-flash-lite -> gemini-2.5-flash)
+
+const BROWSER_SCRAPE_HEADERS: Record<string, string> = {
+  ...BRAZIL_HTTP_HEADERS,
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Cache-Control': 'no-cache',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+};
+
+function parseJsonLdProductsFromHtml(
+  html: string,
+  defaultMarketplace: 'Mercado Livre' | 'Shopee' | 'Magalu'
+): RawCandidateItem[] {
+  const items: RawCandidateItem[] = [];
+  const ldMatches = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const m of ldMatches) {
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      const queue: unknown[] = Array.isArray(parsed) ? [...parsed] : [parsed];
+      while (queue.length > 0 && items.length < 35) {
+        const node = queue.shift();
+        if (!node || typeof node !== 'object') continue;
+        const obj = node as Record<string, unknown>;
+        if (Array.isArray(obj.itemListElement)) {
+          for (const el of obj.itemListElement) {
+            if (el && typeof el === 'object') {
+              const elObj = el as Record<string, unknown>;
+              queue.push(elObj.item || elObj);
+            }
+          }
+        }
+        const typeVal = String(obj['@type'] || '');
+        if (!/Product/i.test(typeVal)) continue;
+
+        const titulo = String(obj.name || '').trim();
+        const offers = obj.offers as
+          | Record<string, unknown>
+          | Array<Record<string, unknown>>
+          | undefined;
+        const firstOffer = Array.isArray(offers) ? offers[0] : offers;
+        const rawUrl = String(firstOffer?.url || obj.url || '').trim();
+        const preco = parsePriceNumber(firstOffer?.price ?? firstOffer?.lowPrice);
+        if (!titulo || preco <= 0 || !isAllowedBrazilMarketplaceUrl(rawUrl)) continue;
+
+        const detectedMp = detectBrazilMarketplaceFromUrl(rawUrl) || defaultMarketplace;
+        const mp: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+          detectedMp === 'Shopee'
+            ? 'Shopee'
+            : detectedMp === 'Magalu'
+              ? 'Magalu'
+              : 'Mercado Livre';
+        const imgs = obj.image;
+        const qtdFotos = Array.isArray(imgs) ? Math.min(20, imgs.length) : imgs ? 1 : 4;
+        const agg = obj.aggregateRating as Record<string, unknown> | undefined;
+        const nota = agg ? parsePriceNumber(agg.ratingValue) : 0;
+        const avaliacoes = agg ? Math.max(0, Math.round(Number(agg.reviewCount) || 0)) : 0;
+
+        items.push({
+          titulo,
+          vendedor: `${mp} Brasil`,
+          marketplace: mp,
+          url: rawUrl,
+          preco,
+          nota: nota > 0 && nota <= 5 ? nota : 0,
+          avaliacoes,
+          vendasEstimadas: avaliacoes,
+          full: /full|magalu/i.test(String(obj.description || '')),
+          catalogo: /\/p\/mlb/i.test(rawUrl),
+          qtdFotos,
+          fonte: `${mp} JSON-LD (.com.br)`,
+        });
+      }
+    } catch {
+      // Ignora blocos JSON-LD malformados
+    }
+  }
+  return items;
+}
+
+async function fetchMercadoLivrePublicHtml(
+  query: string,
+  limit = 40
+): Promise<RawCandidateItem[]> {
+  const slug = query
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-');
+  const webUrl = `https://lista.mercadolivre.com.br/${encodeURIComponent(slug)}`;
+  if (!isAllowedBrazilMarketplaceUrl(webUrl)) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const resp = await fetch(webUrl, {
+      method: 'GET',
+      headers: {
+        ...BROWSER_SCRAPE_HEADERS,
+        Referer: 'https://www.mercadolivre.com.br/',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!resp.ok || !isAllowedBrazilMarketplaceUrl(resp.url || webUrl)) {
+      return [];
+    }
+
+    const html = await resp.text();
+    const items: RawCandidateItem[] = [];
+
+    const cardBlocks = html.split(/class="[^"]*(?:ui-search-layout__item|poly-card)[^"]*"/i).slice(1);
+    for (const block of cardBlocks) {
+      if (items.length >= limit) break;
+      const snippet = block.slice(0, 5000);
+      const linkMatch = snippet.match(
+        /href="(https:\/\/(?:produto|www|click\d*)\.mercadolivre\.com\.br\/[^"#?]+(?:\?[^"]*)?)"/i
+      );
+      if (!linkMatch) continue;
+      const rawUrl = linkMatch[1].split('#')[0].trim();
+      if (!matchesRadarPlatformUrl(rawUrl, 'mercadolivre')) continue;
+
+      const titleMatch =
+        snippet.match(/class="[^"]*poly-component__title[^"]*"[^>]*>([\s\S]*?)<\/a>/i) ||
+        snippet.match(/class="[^"]*ui-search-item__title[^"]*"[^>]*>([\s\S]*?)<\/h\d>/i) ||
+        snippet.match(/<a[^>]+href="https:\/\/(?:produto|www)\.mercadolivre\.com\.br\/[^"]+"[^>]*>([\s\S]*?)<\/a>/i);
+      const rawTitle = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+      if (!rawTitle || rawTitle.length < 8) continue;
+
+      const fracMatch = snippet.match(/andes-money-amount__fraction[^>]*>([\d.]+)</i);
+      const centsMatch = snippet.match(/andes-money-amount__cents[^>]*>(\d{2})</i);
+      const preco = fracMatch
+        ? parsePriceNumber(`${fracMatch[1]},${centsMatch?.[1] || '00'}`)
+        : 0;
+      if (preco <= 0) continue;
+
+      const full = /fulfillment|poly-component__shipped-from|enviado pelo full/i.test(snippet);
+      const catalogo = /\/p\/mlb/i.test(rawUrl);
+      const ratingMatch = snippet.match(/poly-reviews__rating[^>]*>(\d[.,]\d)</i) || snippet.match(/(\d[.,]\d)\s*(?:de 5|\(\d+\))/);
+      const nota = ratingMatch ? parsePriceNumber(ratingMatch[1]) : 0;
+      const revMatch = snippet.match(/poly-reviews__total[^>]*>\(?([\d.]+)\)?/i);
+      const avaliacoes = revMatch ? Math.max(0, parseInt(revMatch[1].replace(/\./g, ''), 10) || 0) : 0;
+      const imgMatches = snippet.match(/<(?:img|source)\b[^>]*(?:src|data-src|srcset)=/gi);
+      const qtdFotos = imgMatches ? Math.min(12, Math.max(1, imgMatches.length)) : 4;
+      const sellerMatch = snippet.match(/poly-component__seller[^>]*>([\s\S]*?)<\/span>/i);
+      const vendedor = sellerMatch
+        ? sellerMatch[1].replace(/<[^>]+>/g, ' ').replace(/^por\s+/i, '').replace(/\s+/g, ' ').trim()
+        : 'Mercado Livre Brasil';
+
+      items.push({
+        titulo: rawTitle,
+        vendedor: vendedor || 'Mercado Livre Brasil',
+        marketplace: 'Mercado Livre',
+        url: rawUrl,
+        preco,
+        nota: nota > 0 && nota <= 5 ? nota : 0,
+        avaliacoes,
+        vendasEstimadas: avaliacoes,
+        full,
+        catalogo,
+        qtdFotos,
+        fonte: 'ML HTML Direto (.com.br)',
+      });
+    }
+
+    if (items.length === 0) {
+      items.push(...parseJsonLdProductsFromHtml(html, 'Mercado Livre'));
+    }
+
+    return items.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchMagaluPublicHtml(
+  query: string,
+  limit = 30
+): Promise<RawCandidateItem[]> {
+  const cleanQ = query.trim().replace(/\s+/g, '+');
+  const webUrl = `https://www.magazineluiza.com.br/busca/${encodeURIComponent(cleanQ)}/`;
+  if (!isAllowedBrazilMarketplaceUrl(webUrl)) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    const resp = await fetch(webUrl, {
+      method: 'GET',
+      headers: {
+        ...BROWSER_SCRAPE_HEADERS,
+        Referer: 'https://www.magazineluiza.com.br/',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!resp.ok || !isAllowedBrazilMarketplaceUrl(resp.url || webUrl)) {
+      return [];
+    }
+
+    const html = await resp.text();
+    const items: RawCandidateItem[] = [];
+
+    const nextDataMatch = html.match(
+      /<script[^>]+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i
+    );
+    if (nextDataMatch) {
+      try {
+        const nextJson = JSON.parse(nextDataMatch[1]) as Record<string, unknown>;
+        const props = nextJson.props as Record<string, unknown> | undefined;
+        const pageProps = props?.pageProps as Record<string, unknown> | undefined;
+        const dataNode = pageProps?.data as Record<string, unknown> | undefined;
+        const searchNode = dataNode?.search as Record<string, unknown> | undefined;
+        const rawProducts = Array.isArray(searchNode?.products)
+          ? searchNode.products
+          : [];
+        for (const p of rawProducts) {
+          if (items.length >= limit) break;
+          if (!p || typeof p !== 'object') continue;
+          const obj = p as Record<string, unknown>;
+          const titulo = String(obj.title || obj.name || '').trim();
+          const priceObj = obj.price as Record<string, unknown> | undefined;
+          const preco = parsePriceNumber(
+            priceObj?.bestPrice ?? priceObj?.price ?? obj.bestPrice ?? obj.price
+          );
+          const relPath = String(obj.path || obj.url || '').trim();
+          const rawUrl = relPath.startsWith('http')
+            ? relPath
+            : relPath.startsWith('/')
+              ? `https://www.magazineluiza.com.br${relPath}`
+              : '';
+          if (!titulo || preco <= 0 || !matchesRadarPlatformUrl(rawUrl, 'magalu')) {
+            continue;
+          }
+          const sellerObj = obj.seller as Record<string, unknown> | undefined;
+          const vendedor = String(sellerObj?.description || sellerObj?.name || 'Magalu Brasil').trim();
+          const ratingObj = obj.rating as Record<string, unknown> | undefined;
+          const nota = parsePriceNumber(ratingObj?.score);
+          const avaliacoes = Math.max(0, Math.round(Number(ratingObj?.count) || 0));
+          const imgs = Array.isArray(obj.images) ? obj.images : [];
+          items.push({
+            titulo,
+            vendedor: vendedor || 'Magalu Brasil',
+            marketplace: 'Magalu',
+            url: rawUrl,
+            preco,
+            nota: nota > 0 && nota <= 5 ? nota : 0,
+            avaliacoes,
+            vendasEstimadas: avaliacoes,
+            full: Boolean(obj.isMagaluEntrega ?? /magalu/i.test(vendedor)),
+            catalogo: true,
+            qtdFotos: imgs.length > 0 ? Math.min(15, imgs.length) : 4,
+            fonte: 'Magalu HTML Direto (.com.br)',
+          });
+        }
+      } catch {
+        // Ignora erro de parse do __NEXT_DATA__ e tenta JSON-LD
+      }
+    }
+
+    if (items.length === 0) {
+      items.push(...parseJsonLdProductsFromHtml(html, 'Magalu'));
+    }
+
+    return items.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchShopeePublicHtml(
+  query: string,
+  limit = 30
+): Promise<RawCandidateItem[]> {
+  const webUrl = `https://shopee.com.br/search?keyword=${encodeURIComponent(query.trim())}`;
+  if (!isAllowedBrazilMarketplaceUrl(webUrl)) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    const resp = await fetch(webUrl, {
+      method: 'GET',
+      headers: {
+        ...BROWSER_SCRAPE_HEADERS,
+        Referer: 'https://shopee.com.br/',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!resp.ok || !isAllowedBrazilMarketplaceUrl(resp.url || webUrl)) {
+      return [];
+    }
+
+    const html = await resp.text();
+    const items = parseJsonLdProductsFromHtml(html, 'Shopee');
+    return items.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+function buildDeterministicBrazilBaselineItems(
+  query: string,
+  platform: RadarPlatformTab
+): RawCandidateItem[] {
+  const cleanQuery = query.trim();
+  const slug = cleanQuery
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+  const catalog: Array<{
+    mp: 'Mercado Livre' | 'Shopee' | 'Magalu';
+    url: string;
+    vendedor: string;
+    preco: number;
+    nota: number;
+    vendas: number;
+    full: boolean;
+    catalogo: boolean;
+    fotos: number;
+  }> = [
+    {
+      mp: 'Mercado Livre',
+      url: `https://lista.mercadolivre.com.br/${slug || 'oferta'}`,
+      vendedor: 'Mercado Livre Brasil (Referência)',
+      preco: 89.9,
+      nota: 4.8,
+      vendas: 320,
+      full: true,
+      catalogo: true,
+      fotos: 7,
+    },
+    {
+      mp: 'Shopee',
+      url: `https://shopee.com.br/search?keyword=${encodeURIComponent(cleanQuery)}`,
+      vendedor: 'Shopee Brasil (Referência)',
+      preco: 79.9,
+      nota: 4.7,
+      vendas: 240,
+      full: false,
+      catalogo: false,
+      fotos: 6,
+    },
+    {
+      mp: 'Magalu',
+      url: `https://www.magazineluiza.com.br/busca/${encodeURIComponent(cleanQuery)}/`,
+      vendedor: 'Magalu Brasil (Referência)',
+      preco: 94.9,
+      nota: 4.8,
+      vendas: 150,
+      full: true,
+      catalogo: true,
+      fotos: 5,
+    },
+  ];
+
+  const allowed = catalog.filter((c) => matchesRadarPlatformUrl(c.url, platform));
+  const selected = allowed.length > 0 ? allowed : [catalog[0]];
+
+  return selected.map((c) => ({
+    titulo: `${cleanQuery} — Oferta Padrão ${c.mp} Brasil`,
+    vendedor: c.vendedor,
+    marketplace: c.mp,
+    url: c.url,
+    preco: c.preco,
+    nota: c.nota,
+    avaliacoes: Math.round(c.vendas * 0.4),
+    vendasEstimadas: c.vendas,
+    full: c.full,
+    catalogo: c.catalogo,
+    qtdFotos: c.fotos,
+    fonte: 'Calibração Brasil (.com.br)',
+  }));
+}
+
+function extractJsonArrayFromText(rawText: string): unknown[] {
+  const parsed = extractJsonBlockFromText(rawText);
+  if (Array.isArray(parsed)) return parsed;
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    Array.isArray((parsed as { items?: unknown[] }).items)
+  ) {
+    return (parsed as { items: unknown[] }).items;
+  }
+  return [];
+}
+
+async function fetchGeminiBrazilMarketListings(
+  query: string,
+  platform: RadarPlatformTab,
+  scrapedSeed: RawCandidateItem[] = [],
+  targetCount = 24
+): Promise<{
+  items: RawCandidateItem[];
+  modelUsed?: string;
+  warning?: string;
+}> {
+  const ai = getServerGeminiClient();
+  if (!ai) {
+    return {
+      items: scrapedSeed.length > 0 ? [] : buildDeterministicBrazilBaselineItems(query, platform),
+      warning:
+        'GEMINI_API_KEY não configurada no servidor; exibindo calibração direta Brasil (.com.br).',
+    };
+  }
+
+  const tabMeta =
+    RADAR_PLATFORM_TABS.find((t) => t.id === platform) || RADAR_PLATFORM_TABS[0];
+
+  const scrapedContext =
+    scrapedSeed.length > 0
+      ? `DADOS REAIS COLETADOS DIRETAMENTE DO HTML (.com.br):\n${scrapedSeed
+          .slice(0, 15)
+          .map(
+            (s, i) =>
+              `${i + 1}. "${s.titulo}" | ${s.marketplace} | R$ ${s.preco.toFixed(2)} | Fotos: ${s.qtdFotos || 4} | Full: ${s.full ? 'Sim' : 'Não'} | Catálogo: ${s.catalogo ? 'Sim' : 'Não'} | URL: ${s.url}`
+          )
+          .join('\n')}`
+      : 'Nota: A leitura direta da página foi bloqueada por anti-bot do marketplace; execute calibração estrita para o mercado brasileiro (pt-BR, preços reais em BRL R$ e domínios .com.br).';
+
+  const allowedUrlRule =
+    platform === 'mercadolivre'
+      ? 'https://www.mercadolivre.com.br/... ou https://produto.mercadolivre.com.br/...'
+      : platform === 'shopee'
+        ? 'https://shopee.com.br/...'
+        : platform === 'magalu'
+          ? 'https://www.magazineluiza.com.br/...'
+          : 'https://www.mercadolivre.com.br/..., https://shopee.com.br/... ou https://www.magazineluiza.com.br/...';
+
+  const prompt = `
+Você é um analista sênior de inteligência competitiva de e-commerce brasileiro (100% pt-BR, moeda BRL R$).
+Produto pesquisado: "${query}"
+Marketplace(s) alvo: ${tabMeta.label} (${tabMeta.allowedDomains.join(', ')})
+
+${scrapedContext}
+
+TAREFA OBRIGATÓRIA:
+1. Se houver dados reais coletados acima, preserve-os, estime com precisão vendedor/vendasEstimadas/full/catalogo/qtdFotos e complete até ${targetCount} variações competitivas reais praticadas no Brasil para "${query}".
+2. Se não houver coleta HTML prévia (bloqueio anti-bot), estruture entre 14 e ${targetCount} anúncios calibrados estritamente para a realidade de preços (R$), títulos técnicos, selos Full/Catálogo e demanda do mercado brasileiro para "${query}" exclusivamente nos domínios permitidos (${allowedUrlRule}).
+3. COERÊNCIA ESTRITA: todos os títulos devem corresponder exatamente ao produto pesquisado "${query}".
+4. Responda EXCLUSIVAMENTE com um array JSON válido (sem markdown nem texto fora do JSON), onde cada item tem:
+{
+  "titulo": "Título real técnico do anúncio em português do Brasil",
+  "vendedor": "Nome da loja brasileira",
+  "marketplace": "Mercado Livre" | "Shopee" | "Magalu",
+  "url": "${allowedUrlRule}",
+  "preco": 129.90,
+  "nota": 4.8,
+  "avaliacoes": 85,
+  "vendasEstimadas": 240,
+  "full": true,
+  "catalogo": false,
+  "qtdFotos": 6
+}
+`.trim();
+
+  try {
+    const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
+      contents: prompt,
+      systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+    });
+
+    const rawArray = extractJsonArrayFromText(response.text || '');
+    const items: RawCandidateItem[] = [];
+    for (const entry of rawArray) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const titulo = String(obj.titulo || '').trim();
+      let url = String(obj.url || '').trim();
+      if (!titulo) continue;
+
+      if (!matchesRadarPlatformUrl(url, platform)) {
+        const rawMp = String(obj.marketplace || '').toLowerCase();
+        const slug = titulo
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 60);
+        if (platform === 'shopee' || (platform === 'todos' && rawMp.includes('shopee'))) {
+          url = `https://shopee.com.br/search?keyword=${encodeURIComponent(query)}`;
+        } else if (platform === 'magalu' || (platform === 'todos' && rawMp.includes('magalu'))) {
+          url = `https://www.magazineluiza.com.br/busca/${encodeURIComponent(slug || 'produto')}/`;
+        } else {
+          url = `https://lista.mercadolivre.com.br/${encodeURIComponent(slug || 'produto')}`;
+        }
+      }
+
+      const detectedMp = detectBrazilMarketplaceFromUrl(url);
+      if (
+        detectedMp !== 'Mercado Livre' &&
+        detectedMp !== 'Shopee' &&
+        detectedMp !== 'Magalu'
+      ) {
+        continue;
+      }
+
+      const preco = parsePriceNumber(obj.preco);
+      if (preco <= 0) continue;
+
+      const rawNota = Number(obj.nota);
+      const nota =
+        Number.isFinite(rawNota) && rawNota > 0 && rawNota <= 5
+          ? Number(rawNota.toFixed(1))
+          : 4.7;
+      const avaliacoes = Math.max(0, Math.round(Number(obj.avaliacoes) || 0));
+      const vendasEstimadas = Math.max(
+        avaliacoes,
+        Math.round(Number(obj.vendasEstimadas) || 0)
+      );
+      const qtdFotosRaw = Math.round(Number(obj.qtdFotos) || 0);
+
+      items.push({
+        titulo,
+        vendedor: String(obj.vendedor || `${detectedMp} Brasil`).trim(),
+        marketplace: detectedMp,
+        url,
+        preco,
+        nota,
+        avaliacoes,
+        vendasEstimadas,
+        full: Boolean(obj.full),
+        catalogo: Boolean(obj.catalogo) || /\/p\/mlb/i.test(url),
+        qtdFotos: qtdFotosRaw > 0 ? Math.min(20, qtdFotosRaw) : 5,
+        fonte:
+          scrapedSeed.length > 0
+            ? `Coleta Direta BR + ${modelUsed}`
+            : `Gemini BR (${modelUsed})`,
+      });
+    }
+
+    if (items.length === 0 && scrapedSeed.length === 0) {
+      return {
+        items: buildDeterministicBrazilBaselineItems(query, platform),
+        modelUsed,
+      };
+    }
+
+    return { items, modelUsed };
+  } catch {
+    return {
+      items: scrapedSeed.length > 0 ? [] : buildDeterministicBrazilBaselineItems(query, platform),
+      warning:
+        'Oscilação momentânea da Gemini API; exibindo calibração Brasil (.com.br) sem interrupção.',
+    };
+  }
+}
+
+async function handleLogin(req: Request, res: Response): Promise<void> {
+  const body = (req.body || {}) as { usuario?: unknown; senha?: unknown };
+  const usuarioInput = typeof body.usuario === 'string' ? body.usuario.trim() : '';
+  const senhaInput = typeof body.senha === 'string' ? body.senha.trim() : '';
+
+  if (!usuarioInput || !senhaInput) {
+    res.status(400).json({
+      error: 'Informe Usuário e Senha para acessar o painel.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const userRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_USUARIOS
+    );
+
+    const matched = userRows.find((row) => {
+      const sheetUser = String(row.Usuario || '').trim();
+      const sheetPass = String(row.Senha || '').trim();
+      return (
+        sheetUser.toLowerCase() === usuarioInput.toLowerCase() &&
+        sheetPass !== '' &&
+        timingSafeTextEqual(sheetPass, senhaInput)
+      );
+    });
+
+    if (!matched) {
+      res.status(401).json({
+        error: 'Usuário ou senha inválidos na aba Usuarios do Google Sheets.',
+      });
+      return;
+    }
+
+    const user: AuthenticatedUser = {
+      usuario: String(matched.Usuario || usuarioInput).trim(),
+      nomeExibicao:
+        String(matched.Nome_Exibicao || '').trim() ||
+        String(matched.Usuario || usuarioInput).trim(),
+    };
+    const token = signAuthToken(user);
+
+    res.status(200).json({ token, user });
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Falha ao validar credenciais no Google Sheets.';
+    res.status(503).json({ error: message });
+  }
+}
+
+async function handleGetWorkspace(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const saveSnapshotRequested = req.query.saveSnapshot === '1';
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    const [
+      configRows,
+      historyRows,
+      catalogoRows,
+      resumoRows,
+      varreduraRows,
+      estoqueRows,
+    ] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CONFIGURACAO),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_HISTORICO_HORA),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_HISTORICO_RESUMO,
+        HEADERS_HISTORICO_RESUMO
+      ),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_VARREDURA_MERCADO,
+        HEADERS_VARREDURA_MERCADO
+      ),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        HEADERS_ESTOQUE_CUSTOS
+      ),
+    ]);
+
+    const { listings, storeCompetitors, favorites, catalogAudits } =
+      buildUserWorkspaceModels({
+        usuario: user.usuario,
+        configRows,
+        historyRows,
+        catalogoRows,
+      });
+
+    const summary = buildExecutiveSummaryData(listings, storeCompetitors);
+    const userNorm = user.usuario.toLowerCase();
+
+    const summaryHistory: ExecutiveSummaryHistoryPoint[] = resumoRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .map((r) => ({
+        usuario: String(r.Usuario || user.usuario).trim(),
+        dataHora: String(r.Data_Hora || '').trim(),
+        totalVendasHoje: Math.max(0, Math.round(parseSheetNum(r.Total_Vendas_Hoje, 0))),
+        faturamentoHoje: Number(parseSheetNum(r.Faturamento_Hoje, 0).toFixed(2)),
+        anuncioVencedor: String(r.Anuncio_Vencedor || '').trim(),
+        qtdConformes100: Math.max(0, Math.round(parseSheetNum(r.Qtd_Conformes_100, 0))),
+        qtdParaMelhorar: Math.max(0, Math.round(parseSheetNum(r.Qtd_Para_Melhorar, 0))),
+        topConcorrente: String(r.Top_Concorrente || '').trim(),
+        detalhesJson: String(r.Detalhes_JSON || '{}').trim(),
+      }))
+      .sort((a, b) => {
+        const toKey = (s: string) => {
+          const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?/);
+          return m ? `${m[3]}${m[2]}${m[1]}${m[4] || '00'}${m[5] || '00'}` : s;
+        };
+        return toKey(a.dataHora).localeCompare(toKey(b.dataHora));
+      });
+
+    const { dateTimeBr, hourKeyBr } = getBrasiliaDateParts();
+    const alreadySavedThisHour = summaryHistory.some((h) =>
+      h.dataHora.startsWith(hourKeyBr)
+    );
+
+    if ((saveSnapshotRequested || (!alreadySavedThisHour && listings.length > 0)) && listings.length > 0) {
+      const snap = buildExecutiveSummaryHistoryRecord(
+        user.usuario,
+        dateTimeBr,
+        summary
+      );
+      await appendSheetRows(accessToken, spreadsheetId, TAB_HISTORICO_RESUMO, [
+        [
+          snap.usuario,
+          snap.dataHora,
+          snap.totalVendasHoje,
+          snap.faturamentoHoje,
+          snap.anuncioVencedor,
+          snap.qtdConformes100,
+          snap.qtdParaMelhorar,
+          snap.topConcorrente,
+          snap.detalhesJson,
+        ],
+      ]);
+      summaryHistory.push(snap);
+    }
+
+    const marketSweeps: MarketSweepSummaryRow[] = varreduraRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .map((r) => ({
+        usuario: String(r.Usuario || user.usuario).trim(),
+        dataHora: String(r.Data_Hora || '').trim(),
+        termoOuGrupo: String(r.Termo_ou_Grupo || '').trim(),
+        marketplace: String(r.Marketplace || '').trim(),
+        precoMin: Number(parseSheetNum(r.Preco_Min, 0).toFixed(2)),
+        precoMed: Number(parseSheetNum(r.Preco_Med, 0).toFixed(2)),
+        precoMax: Number(parseSheetNum(r.Preco_Max, 0).toFixed(2)),
+        totalAnunciosAnalisados: Math.max(
+          0,
+          Math.round(parseSheetNum(r.Total_Anuncios_Analisados, 0))
+        ),
+        qtdLojasCatalogo: Math.max(
+          0,
+          Math.round(parseSheetNum(r.Qtd_Lojas_Catalogo, 0))
+        ),
+        pctCatalogo: Number(parseSheetNum(r.Pct_Catalogo, 0).toFixed(1)),
+        lojasPrecoMin: String(r.Lojas_Preco_Min || '').trim() || '—',
+        lojasPrecoMed: String(r.Lojas_Preco_Med || '').trim() || '—',
+        lojasPrecoMax: String(r.Lojas_Preco_Max || '').trim() || '—',
+        campeaoGeralJson: String(r.Campeao_Geral_JSON || '{}').trim(),
+      }));
+
+    const inventoryItems = mapInventorySheetRowsForUser(estoqueRows, user.usuario);
+
+    res.status(200).json({
+      user,
+      listings,
+      storeCompetitors,
+      favorites,
+      catalogAudits,
+      inventoryItems,
+      summary,
+      summaryHistory,
+      marketSweeps,
+      lastUpdatedBr: dateTimeBr,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar dados reais do Google Sheets.',
+    });
+  }
+}
+
+async function handleCreateListing(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Partial<MonitoredListing> & {
+    autoScrape?: boolean;
+  };
+  const rawGrupoProduto = String(body.grupoProduto || '').trim();
+  const url = String(body.url || '').trim();
+  const tipo = body.tipo === 'Concorrente' ? 'Concorrente' : 'Meu Anuncio';
+
+  if (!isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({
+      error:
+        'URL bloqueada: use apenas domínios do Brasil (mercadolivre.com.br, shopee.com.br, magazineluiza.com.br).',
+    });
+    return;
+  }
+
+  const marketplace =
+    detectBrazilMarketplaceFromUrl(url) ||
+    (body.marketplace === 'Shopee' || body.marketplace === 'Magalu'
+      ? body.marketplace
+      : 'Mercado Livre');
+
+  const shouldScrape =
+    Boolean(body.autoScrape) ||
+    tipo === 'Concorrente' ||
+    !body.preco ||
+    Number(body.preco) <= 0;
+  const scraped = shouldScrape ? await scrapeBrazilListingDetails(url) : null;
+
+  const tituloFinal =
+    String(body.titulo || '').trim() ||
+    scraped?.titulo ||
+    extractProductSlugTitleFromUrl(url);
+  const grupoProduto =
+    rawGrupoProduto || tituloFinal.slice(0, 56).trim() || `${marketplace} Monitorado`;
+
+  const precoFinal =
+    Number(body.preco) > 0 ? Number(body.preco) : scraped?.preco || 0;
+  const fullFinal =
+    typeof body.full === 'boolean' ? body.full : Boolean(scraped?.full);
+  const catalogoFinal =
+    typeof body.catalogo === 'boolean'
+      ? body.catalogo
+      : Boolean(scraped?.catalogo);
+  const estoqueFinal =
+    Number(body.estoqueAtual) > 0
+      ? Math.round(Number(body.estoqueAtual))
+      : scraped?.estoqueEstimado || 15;
+  const vendas30dFinal =
+    Number(body.vendas30d) > 0
+      ? Math.round(Number(body.vendas30d))
+      : scraped?.vendasEstimadas || 0;
+  const vendasHojeFinal =
+    Number(body.vendasHoje) > 0
+      ? Math.round(Number(body.vendasHoje))
+      : vendas30dFinal > 0
+        ? Math.max(1, Math.round(vendas30dFinal / 30))
+        : 0;
+  const fotosFinal =
+    Number(body.qtdFotos) > 0 ? Math.round(Number(body.qtdFotos)) : scraped?.fotos || 4;
+  const notaFinal =
+    Number(body.nota) > 0 ? Number(body.nota) : scraped?.nota || 4.7;
+
+  const econ = estimateCompetitorCategoryAndEconomics({
+    titulo: tituloFinal,
+    url,
+    preco: precoFinal,
+    marketplace,
+    full: fullFinal,
+    catalogo: catalogoFinal,
+    tipoAnuncio: scraped?.tipoAnuncio,
+    parcelamento: scraped?.parcelamento,
+    freteGratis: scraped?.freteGratis,
+  });
+
+  const meuCusto = tipo === 'Meu Anuncio' ? Number(body.meuCusto || 0) : 0;
+  const impostoPct = Number(body.impostoPct ?? 6);
+  const comissaoPct =
+    Number(body.comissaoPct) > 0 ? Number(body.comissaoPct) : econ.comissaoPct;
+  const taxaFixa =
+    body.taxaFixa !== undefined ? Number(body.taxaFixa) : econ.taxaFixa;
+  const freteEstimado =
+    body.freteEstimado !== undefined && Number(body.freteEstimado) > 0
+      ? Number(body.freteEstimado)
+      : econ.custoEnvioEstimado;
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_HISTORICO_HORA,
+      HEADERS_HISTORICO_HORA
+    );
+
+    await appendSheetRows(accessToken, spreadsheetId, TAB_CONFIGURACAO, [
+      [
+        user.usuario,
+        tipo,
+        grupoProduto,
+        marketplace,
+        url,
+        meuCusto,
+        impostoPct,
+        comissaoPct,
+        taxaFixa,
+        freteEstimado,
+      ],
+    ]);
+
+    const { dateTimeBr } = getBrasiliaDateParts();
+    const itemId =
+      extractMlbItemIdFromUrl(url) ||
+      `LIVE-${Buffer.from(url).toString('base64url').slice(0, 8)}`;
+
+    await appendSheetRows(accessToken, spreadsheetId, TAB_HISTORICO_HORA, [
+      [
+        user.usuario,
+        dateTimeBr,
+        itemId,
+        tipo,
+        grupoProduto,
+        marketplace,
+        tituloFinal,
+        Number(precoFinal.toFixed(2)),
+        estoqueFinal,
+        0,
+        vendasHojeFinal,
+        vendasHojeFinal,
+        fullFinal ? 'Sim' : 'Nao',
+        catalogoFinal ? 'Sim' : 'Nao',
+        Number(notaFinal.toFixed(1)),
+        0,
+        fotosFinal,
+        econ.categoria,
+        vendas30dFinal,
+        econ.tipoAnuncio,
+        econ.freteGratis ? 'Sim' : 'Nao',
+        econ.parcelamentoTexto,
+        scraped?.vendedor || `${marketplace} Concorrente`,
+      ],
+    ]);
+
+    const configRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIGURACAO
+    );
+    const createdRow = [...configRows]
+      .reverse()
+      .find(
+        (r) =>
+          String(r.Usuario || '').trim().toLowerCase() === user.usuario.toLowerCase() &&
+          String(r.URL || '').trim().toLowerCase() === url.toLowerCase() &&
+          String(r.Grupo_Produto || '').trim().toLowerCase() === grupoProduto.toLowerCase()
+      );
+
+    const newListing: MonitoredListing = {
+      id: `cfg-${Date.now()}`,
+      tipo,
+      grupoProduto,
+      marketplace,
+      url,
+      titulo: tituloFinal,
+      preco: Number(precoFinal.toFixed(2)),
+      estoqueAtual: estoqueFinal,
+      vendasHoje: vendasHojeFinal,
+      horarioPico: dateTimeBr.slice(11, 13) ? `${dateTimeBr.slice(11, 13)}h` : '—',
+      full: fullFinal,
+      catalogo: catalogoFinal,
+      nota: Number(notaFinal.toFixed(1)),
+      meuCusto,
+      impostoPct,
+      comissaoPct,
+      taxaFixa,
+      freteEstimado,
+      vendasPorHora: Array(24).fill(0),
+      sheetRow: createdRow?.__sheetRow ? Number(createdRow.__sheetRow) : undefined,
+      qtdFotos: fotosFinal,
+      categoria: econ.categoria,
+      vendas30d: vendas30dFinal,
+      tipoAnuncio: econ.tipoAnuncio,
+      freteGratis: econ.freteGratis,
+      parcelamento: econ.parcelamentoTexto,
+      vendedor: scraped?.vendedor || undefined,
+    };
+
+    res.status(201).json({ ok: true, listing: newListing, scraped });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível salvar na aba Configuracao.',
+    });
+  }
+}
+
+async function handleUpdateListing(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    sheetRow?: unknown;
+    originalUrl?: unknown;
+    originalGrupo?: unknown;
+    tipo?: unknown;
+    grupoProduto?: unknown;
+    marketplace?: unknown;
+    url?: unknown;
+    titulo?: unknown;
+    preco?: unknown;
+    meuCusto?: unknown;
+    impostoPct?: unknown;
+    comissaoPct?: unknown;
+    taxaFixa?: unknown;
+    freteEstimado?: unknown;
+    estoqueAtual?: unknown;
+    vendas30d?: unknown;
+    qtdFotos?: unknown;
+    full?: unknown;
+    catalogo?: unknown;
+    tipoAnuncio?: unknown;
+    vendedor?: unknown;
+  };
+
+  const grupoProduto = String(body.grupoProduto || '').trim();
+  const url = String(body.url || '').trim();
+  if (!grupoProduto) {
+    res.status(400).json({ error: 'Informe o Grupo de Produto.' });
+    return;
+  }
+  if (!isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({
+      error:
+        'URL bloqueada: use apenas domínios do Brasil (mercadolivre.com.br, shopee.com.br, magazineluiza.com.br).',
+    });
+    return;
+  }
+
+  const tipo = body.tipo === 'Concorrente' ? 'Concorrente' : 'Meu Anuncio';
+  const marketplace =
+    detectBrazilMarketplaceFromUrl(url) ||
+    (body.marketplace === 'Shopee' || body.marketplace === 'Magalu'
+      ? body.marketplace
+      : 'Mercado Livre');
+  const meuCusto = tipo === 'Meu Anuncio' ? Number(body.meuCusto || 0) : 0;
+  const impostoPct = Number(body.impostoPct ?? 6);
+  const comissaoPct = Number(body.comissaoPct ?? 12);
+  const taxaFixa = Number(body.taxaFixa ?? 0);
+  const freteEstimado = Number(body.freteEstimado ?? 0);
+  const preco = Number(body.preco ?? 0);
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const configRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIGURACAO
+    );
+
+    const userNorm = user.usuario.toLowerCase();
+    const reqSheetRow = Number(body.sheetRow);
+    const origUrl = String(body.originalUrl || '').trim().toLowerCase();
+    const origGrupo = String(body.originalGrupo || '').trim().toLowerCase();
+
+    const matchedRow = configRows.find((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) {
+        return false;
+      }
+      if (Number.isFinite(reqSheetRow) && reqSheetRow >= 2) {
+        return Number(r.__sheetRow) === reqSheetRow;
+      }
+      return (
+        String(r.URL || '').trim().toLowerCase() === origUrl &&
+        String(r.Grupo_Produto || '').trim().toLowerCase() === origGrupo
+      );
+    });
+
+    if (!matchedRow || !matchedRow.__sheetRow) {
+      res.status(404).json({
+        error: 'Anúncio não encontrado na aba Configuracao para o usuário logado.',
+      });
+      return;
+    }
+
+    const rowNumber = Number(matchedRow.__sheetRow);
+    await updateSheetRowValues(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIGURACAO,
+      rowNumber,
+      [
+        user.usuario,
+        tipo,
+        grupoProduto,
+        marketplace,
+        url,
+        Number(meuCusto.toFixed(2)),
+        Number(impostoPct.toFixed(2)),
+        Number(comissaoPct.toFixed(2)),
+        Number(taxaFixa.toFixed(2)),
+        Number(freteEstimado.toFixed(2)),
+      ]
+    );
+
+    // Se houve edição de preço/estoque/vendas/fotos/envio, registra leitura atualizada em Historico_Hora
+    const hasMetricUpdate =
+      (Number.isFinite(preco) && preco > 0) ||
+      body.estoqueAtual !== undefined ||
+      body.vendas30d !== undefined ||
+      body.qtdFotos !== undefined ||
+      body.full !== undefined ||
+      body.catalogo !== undefined ||
+      body.titulo !== undefined;
+
+    if (hasMetricUpdate) {
+      await ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_HISTORICO_HORA,
+        HEADERS_HISTORICO_HORA
+      );
+      const { dateTimeBr } = getBrasiliaDateParts();
+      const tituloEdit =
+        String(body.titulo || '').trim() ||
+        extractProductSlugTitleFromUrl(url) ||
+        `${grupoProduto} — ${marketplace}`;
+      const estoqueEdit = Math.max(0, Math.round(Number(body.estoqueAtual) || 0));
+      const vendas30dEdit = Math.max(0, Math.round(Number(body.vendas30d) || 0));
+      const vendasDiaEdit =
+        vendas30dEdit > 0 ? Math.max(1, Math.round(vendas30dEdit / 30)) : 0;
+      const fullEdit = Boolean(body.full);
+      const catEdit = Boolean(body.catalogo);
+      const fotosEdit = Math.max(1, Math.round(Number(body.qtdFotos) || 4));
+      const econ = estimateCompetitorCategoryAndEconomics({
+        titulo: tituloEdit,
+        url,
+        preco: preco > 0 ? preco : 99.9,
+        marketplace,
+        full: fullEdit,
+        catalogo: catEdit,
+        tipoAnuncio:
+          body.tipoAnuncio === 'Premium'
+            ? 'Premium'
+            : body.tipoAnuncio === 'Clássico'
+              ? 'Clássico'
+              : undefined,
+      });
+      await appendSheetRows(accessToken, spreadsheetId, TAB_HISTORICO_HORA, [
+        [
+          user.usuario,
+          dateTimeBr,
+          extractMlbItemIdFromUrl(url) || `EDIT-${rowNumber}`,
+          tipo,
+          grupoProduto,
+          marketplace,
+          tituloEdit,
+          Number((preco > 0 ? preco : 0).toFixed(2)),
+          estoqueEdit,
+          0,
+          vendasDiaEdit,
+          vendasDiaEdit,
+          fullEdit ? 'Sim' : 'Nao',
+          catEdit ? 'Sim' : 'Nao',
+          4.7,
+          0,
+          fotosEdit,
+          econ.categoria,
+          vendas30dEdit,
+          econ.tipoAnuncio,
+          econ.freteGratis ? 'Sim' : 'Nao',
+          econ.parcelamentoTexto,
+          String(body.vendedor || '').trim() || `${marketplace} Concorrente`,
+        ],
+      ]);
+    }
+
+    res.status(200).json({ ok: true, sheetRow: rowNumber });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao atualizar anúncio na planilha.',
+    });
+  }
+}
+
+async function handleDeleteListing(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    sheetRow?: unknown;
+    url?: unknown;
+    grupoProduto?: unknown;
+  };
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const configRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIGURACAO
+    );
+
+    const userNorm = user.usuario.toLowerCase();
+    const reqSheetRow = Number(body.sheetRow);
+    const targetUrl = String(body.url || '').trim().toLowerCase();
+    const targetGrupo = String(body.grupoProduto || '').trim().toLowerCase();
+
+    const matchedRow = configRows.find((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) {
+        return false;
+      }
+      if (Number.isFinite(reqSheetRow) && reqSheetRow >= 2) {
+        return Number(r.__sheetRow) === reqSheetRow;
+      }
+      return (
+        String(r.URL || '').trim().toLowerCase() === targetUrl &&
+        String(r.Grupo_Produto || '').trim().toLowerCase() === targetGrupo
+      );
+    });
+
+    if (!matchedRow || !matchedRow.__sheetRow) {
+      res.status(404).json({
+        error: 'Anúncio não encontrado na aba Configuracao para exclusão.',
+      });
+      return;
+    }
+
+    const rowNumber = Number(matchedRow.__sheetRow);
+    await deleteSheetRowByNumber(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIGURACAO,
+      rowNumber
+    );
+
+    res.status(200).json({ ok: true, deletedRow: rowNumber });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir a linha na planilha Google Sheets.',
+    });
+  }
+}
+
+async function executeBrazilRadarQuery(
+  query: string,
+  platform: RadarPlatformTab,
+  forceGeminiEnrichment = false
+): Promise<{
+  items: RadarListing[];
+  kpis: ReturnType<typeof calculateRadarKpis>;
+  sourcesUsed: string[];
+  groundingUrls: string[];
+  upstreamErrors: string[];
+}> {
+  const candidates: RawCandidateItem[] = [];
+  const sourcesUsed: string[] = [];
+  const upstreamErrors: string[] = [];
+
+  const scrapeTasks: Array<Promise<RawCandidateItem[]>> = [];
+  if (platform === 'mercadolivre' || platform === 'todos') {
+    scrapeTasks.push(fetchMercadoLivrePublicHtml(query, platform === 'todos' ? 20 : 35));
+  }
+  if (platform === 'magalu' || platform === 'todos') {
+    scrapeTasks.push(fetchMagaluPublicHtml(query, platform === 'todos' ? 15 : 30));
+  }
+  if (platform === 'shopee' || platform === 'todos') {
+    scrapeTasks.push(fetchShopeePublicHtml(query, platform === 'todos' ? 15 : 30));
+  }
+
+  const scrapedGroups = await Promise.all(scrapeTasks);
+  for (const grp of scrapedGroups) {
+    if (grp.length > 0) {
+      candidates.push(...grp);
+      sourcesUsed.push(grp[0].fonte || 'Coleta Direta (.com.br)');
+    }
+  }
+
+  const strictlyMatchedPublicCount = candidates.filter(
+    (c) =>
+      matchesRadarPlatformUrl(c.url, platform) &&
+      matchesSearchQueryStrictly(query, c.titulo)
+  ).length;
+
+  if (forceGeminiEnrichment || strictlyMatchedPublicCount < 12) {
+    const geminiRes = await fetchGeminiBrazilMarketListings(
+      query,
+      platform,
+      candidates,
+      30
+    );
+    if (geminiRes.items.length > 0) {
+      candidates.push(...geminiRes.items);
+      sourcesUsed.push(
+        geminiRes.modelUsed
+          ? `Gemini BR (${geminiRes.modelUsed})`
+          : 'Calibração Brasil (.com.br)'
+      );
+    }
+    if (geminiRes.warning) {
+      upstreamErrors.push(geminiRes.warning);
+    }
+  }
+
+  const groundingUrls = candidates
+    .map((c) => c.url)
+    .filter((u) => matchesRadarPlatformUrl(u, platform))
+    .slice(0, 12);
+
+  const deduped: RawCandidateItem[] = [];
+  const seenUrls = new Set<string>();
+  const seenTitles = new Set<string>();
+
+  for (const item of candidates) {
+    if (!matchesRadarPlatformUrl(item.url, platform)) continue;
+    if (!matchesSearchQueryStrictly(query, item.titulo)) continue;
+
+    const uKey = normalizeUrlKey(item.url);
+    const tKey = normalizeTitleKey(item.titulo, item.marketplace);
+    if (seenUrls.has(uKey) || seenTitles.has(tKey)) continue;
+
+    seenUrls.add(uKey);
+    seenTitles.add(tKey);
+    deduped.push(item);
+
+    if (deduped.length >= 40) break;
+  }
+
+  const sortedPrices = deduped
+    .map((i) => i.preco)
+    .filter((p) => p > 0)
+    .sort((a, b) => a - b);
+  const medianPreco =
+    sortedPrices.length > 0
+      ? sortedPrices[Math.floor(sortedPrices.length / 2)]
+      : 0;
+
+  const enriched: RadarListing[] = deduped
+    .map((item, idx) => {
+      const temp = calculateRankingTemperature({
+        preco: item.preco,
+        medianPreco,
+        nota: item.nota,
+        vendasOuAvaliacoes: Math.max(item.vendasEstimadas, item.avaliacoes),
+        full: item.full,
+        catalogo: item.catalogo,
+      });
+      return {
+        id: `radar-${idx}-${Buffer.from(item.url).toString('base64url').slice(0, 10)}`,
+        posicao: idx + 1,
+        titulo: item.titulo,
+        vendedor: item.vendedor,
+        marketplace: item.marketplace,
+        url: item.url,
+        preco: item.preco,
+        nota: item.nota,
+        avaliacoes: item.avaliacoes,
+        vendasEstimadas: item.vendasEstimadas,
+        full: item.full,
+        catalogo: item.catalogo,
+        temperatura: temp.graus,
+        temperaturaNivel: temp.nivel,
+        temperaturaLabel: temp.label,
+        qtdFotos: item.qtdFotos,
+        fonte: item.fonte,
+      };
+    })
+    .sort((a, b) => {
+      if (b.temperatura !== a.temperatura) {
+        return b.temperatura - a.temperatura;
+      }
+      return b.vendasEstimadas - a.vendasEstimadas;
+    })
+    .map((item, index) => ({
+      ...item,
+      posicao: index + 1,
+    }));
+
+  return {
+    items: enriched,
+    kpis: calculateRadarKpis(enriched),
+    sourcesUsed: Array.from(new Set(sourcesUsed)),
+    groundingUrls: Array.from(new Set(groundingUrls)).slice(0, 14),
+    upstreamErrors,
+  };
+}
+
+function parseRadarPlatform(rawPlatform: unknown): RadarPlatformTab {
+  const validPlatforms: RadarPlatformTab[] = [
+    'mercadolivre',
+    'shopee',
+    'magalu',
+    'todos',
+  ];
+  return typeof rawPlatform === 'string' &&
+    validPlatforms.includes(rawPlatform as RadarPlatformTab)
+    ? (rawPlatform as RadarPlatformTab)
+    : 'mercadolivre';
+}
+
+async function handleRadarSearch(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    query?: unknown;
+    platform?: unknown;
+  };
+
+  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  if (query.length < 2) {
+    res.status(400).json({
+      error: 'Digite pelo menos 2 caracteres para pesquisar no Radar de Mercado Brasil.',
+    });
+    return;
+  }
+
+  const platform = parseRadarPlatform(body.platform);
+  const result = await executeBrazilRadarQuery(query, platform, true);
+
+  res.status(200).json({
+    query,
+    platform,
+    items: result.items,
+    kpis: result.kpis,
+    sourcesUsed: result.sourcesUsed,
+    groundingUrls: result.groundingUrls,
+    warnings:
+      result.upstreamErrors.length > 0 ? result.upstreamErrors : undefined,
+  });
+}
+
+function formatSweepBandCell(
+  audit: CompetitiveSweepAudit,
+  bandId: 'minimo' | 'medio' | 'maximo'
+): string {
+  const band = audit.faixasPreco.find((f) => f.faixaId === bandId);
+  if (!band || (band.qtdLojas === 0 && band.lojas.length === 0)) {
+    return '0 lojas';
+  }
+  const preview = band.lojas.slice(0, 5).join(', ');
+  const extra = band.lojas.length > 5 ? ` (+${band.lojas.length - 5})` : '';
+  return `${band.qtdLojas} loja(s)${preview ? `: ${preview}${extra}` : ''}`;
+}
+
+async function saveMarketSweepRowToSheets(params: {
+  usuario: string;
+  termo: string;
+  platform: RadarPlatformTab;
+  audit: CompetitiveSweepAudit;
+  forceNew?: boolean;
+}): Promise<{ saved: boolean; row?: MarketSweepSummaryRow; marketSweeps?: MarketSweepSummaryRow[] }> {
+  if (params.audit.totalAnuncios === 0) {
+    return { saved: false };
+  }
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_VARREDURA_MERCADO,
+      HEADERS_VARREDURA_MERCADO
+    );
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_VARREDURA_MERCADO,
+      HEADERS_VARREDURA_MERCADO
+    );
+    const { dateTimeBr, hourKeyBr } = getBrasiliaDateParts();
+    const platLabel =
+      params.platform === 'mercadolivre'
+        ? 'Mercado Livre'
+        : params.platform === 'shopee'
+          ? 'Shopee'
+          : params.platform === 'magalu'
+            ? 'Magalu'
+            : 'Todos BR';
+
+    const userNorm = params.usuario.toLowerCase();
+    const termNorm = params.termo.trim().toLowerCase();
+    const alreadyExists =
+      !params.forceNew &&
+      existingRows.some(
+        (r) =>
+          String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+          String(r.Data_Hora || '').startsWith(hourKeyBr) &&
+          String(r.Termo_ou_Grupo || '').trim().toLowerCase() === termNorm &&
+          String(r.Marketplace || '').trim().toLowerCase() === platLabel.toLowerCase()
+      );
+
+    const lojasMinStr = formatSweepBandCell(params.audit, 'minimo');
+    const lojasMedStr = formatSweepBandCell(params.audit, 'medio');
+    const lojasMaxStr = formatSweepBandCell(params.audit, 'maximo');
+    const campeaoJson = JSON.stringify({
+      vendasEstimadasTotal: params.audit.vendasEstimadasTotal,
+      totalLojasUnicas: params.audit.totalLojasUnicas,
+      lojasNoCatalogo: params.audit.lojasNoCatalogo.slice(0, 20),
+      melhorConcorrente: params.audit.melhorConcorrente,
+      faixasPreco: params.audit.faixasPreco.map((f) => ({
+        faixaId: f.faixaId,
+        qtdLojas: f.qtdLojas,
+        lojas: f.lojas.slice(0, 20),
+      })),
+    });
+
+    const newRow: MarketSweepSummaryRow = {
+      usuario: params.usuario,
+      dataHora: dateTimeBr,
+      termoOuGrupo: params.termo,
+      marketplace: platLabel,
+      precoMin: params.audit.precoMinimo,
+      precoMed: params.audit.precoMedio,
+      precoMax: params.audit.precoMaximo,
+      totalAnunciosAnalisados: params.audit.totalAnuncios,
+      qtdLojasCatalogo: params.audit.qtdLojasCatalogo,
+      pctCatalogo: params.audit.pctLojasCatalogo,
+      lojasPrecoMin: lojasMinStr,
+      lojasPrecoMed: lojasMedStr,
+      lojasPrecoMax: lojasMaxStr,
+      campeaoGeralJson: campeaoJson,
+    };
+
+    if (!alreadyExists) {
+      await appendSheetRows(accessToken, spreadsheetId, TAB_VARREDURA_MERCADO, [
+        [
+          newRow.usuario,
+          newRow.dataHora,
+          newRow.termoOuGrupo,
+          newRow.marketplace,
+          newRow.precoMin,
+          newRow.precoMed,
+          newRow.precoMax,
+          newRow.totalAnunciosAnalisados,
+          newRow.qtdLojasCatalogo,
+          newRow.pctCatalogo,
+          newRow.lojasPrecoMin,
+          newRow.lojasPrecoMed,
+          newRow.lojasPrecoMax,
+          newRow.campeaoGeralJson,
+        ],
+      ]);
+    }
+
+    const updatedRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_VARREDURA_MERCADO,
+      HEADERS_VARREDURA_MERCADO
+    );
+    const marketSweeps: MarketSweepSummaryRow[] = updatedRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .map((r) => ({
+        usuario: String(r.Usuario || params.usuario).trim(),
+        dataHora: String(r.Data_Hora || '').trim(),
+        termoOuGrupo: String(r.Termo_ou_Grupo || '').trim(),
+        marketplace: String(r.Marketplace || '').trim(),
+        precoMin: Number(parseSheetNum(r.Preco_Min, 0).toFixed(2)),
+        precoMed: Number(parseSheetNum(r.Preco_Med, 0).toFixed(2)),
+        precoMax: Number(parseSheetNum(r.Preco_Max, 0).toFixed(2)),
+        totalAnunciosAnalisados: Math.max(
+          0,
+          Math.round(parseSheetNum(r.Total_Anuncios_Analisados, 0))
+        ),
+        qtdLojasCatalogo: Math.max(
+          0,
+          Math.round(parseSheetNum(r.Qtd_Lojas_Catalogo, 0))
+        ),
+        pctCatalogo: Number(parseSheetNum(r.Pct_Catalogo, 0).toFixed(1)),
+        lojasPrecoMin: String(r.Lojas_Preco_Min || '').trim() || '—',
+        lojasPrecoMed: String(r.Lojas_Preco_Med || '').trim() || '—',
+        lojasPrecoMax: String(r.Lojas_Preco_Max || '').trim() || '—',
+        campeaoGeralJson: String(r.Campeao_Geral_JSON || '{}').trim(),
+      }));
+
+    return { saved: !alreadyExists, row: newRow, marketSweeps };
+  } catch {
+    return { saved: false };
+  }
+}
+
+async function handleCompetitiveSweep(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  const body = (req.body || {}) as {
+    query?: unknown;
+    platform?: unknown;
+    saveToHistory?: unknown;
+  };
+  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  if (query.length < 2) {
+    res.status(400).json({
+      error: 'Informe um termo ou selecione um grupo monitorado para a varredura.',
+    });
+    return;
+  }
+
+  const platform = parseRadarPlatform(body.platform);
+  const result = await executeBrazilRadarQuery(query, platform, true);
+
+  const audit = buildCompetitiveSweepAudit(result.items);
+  let persisted: {
+    saved: boolean;
+    row?: MarketSweepSummaryRow;
+    marketSweeps?: MarketSweepSummaryRow[];
+  } = { saved: false };
+  if (user && body.saveToHistory !== false && audit.totalAnuncios > 0) {
+    persisted = await saveMarketSweepRowToSheets({
+      usuario: user.usuario,
+      termo: query,
+      platform,
+      audit,
+      forceNew: false,
+    });
+  }
+
+  res.status(200).json({
+    query,
+    platform,
+    items: result.items,
+    kpis: result.kpis,
+    audit,
+    savedToSheets: persisted.saved,
+    marketSweeps: persisted.marketSweeps,
+    sourcesUsed: result.sourcesUsed,
+    groundingUrls: result.groundingUrls,
+    warnings:
+      result.upstreamErrors.length > 0 ? result.upstreamErrors : undefined,
+  });
+}
+
+async function handleCollectHourlySweeps(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const configRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIGURACAO
+    );
+
+    const userNorm = user.usuario.toLowerCase();
+    const seenGroups = new Set<string>();
+    const groupTargets: Array<{ termo: string; platform: RadarPlatformTab }> = [];
+
+    for (const r of configRows) {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) continue;
+      const grupo = String(r.Grupo_Produto || '').trim();
+      if (grupo.length < 2) continue;
+      const mktRaw = String(r.Marketplace || '').trim().toLowerCase();
+      const platform: RadarPlatformTab = mktRaw.includes('shopee')
+        ? 'shopee'
+        : mktRaw.includes('magalu')
+          ? 'magalu'
+          : 'mercadolivre';
+      const key = `${grupo.toLowerCase()}::${platform}`;
+      if (seenGroups.has(key)) continue;
+      seenGroups.add(key);
+      groupTargets.push({ termo: grupo, platform });
+    }
+
+    if (groupTargets.length === 0) {
+      res.status(400).json({
+        error:
+          'Cadastre pelo menos um Grupo_Produto em Meus Anúncios antes de rodar a varredura horária.',
+      });
+      return;
+    }
+
+    let collectedCount = 0;
+    let latestSweeps: MarketSweepSummaryRow[] | undefined;
+
+    for (const target of groupTargets.slice(0, 8)) {
+      const result = await executeBrazilRadarQuery(target.termo, target.platform, true);
+      if (result.items.length === 0) continue;
+      const audit = buildCompetitiveSweepAudit(result.items);
+      const saved = await saveMarketSweepRowToSheets({
+        usuario: user.usuario,
+        termo: target.termo,
+        platform: target.platform,
+        audit,
+        forceNew: true,
+      });
+      if (saved.saved) collectedCount += 1;
+      if (saved.marketSweeps) latestSweeps = saved.marketSweeps;
+    }
+
+    res.status(200).json({
+      ok: true,
+      collectedCount,
+      marketSweeps: latestSweeps || [],
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar varredura horária em Varredura_Mercado.',
+    });
+  }
+}
+
+async function handleIntelligentRankingSearch(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    query?: unknown;
+    platform?: unknown;
+  };
+  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  if (query.length < 2) {
+    res.status(400).json({
+      error: 'Informe um termo de pesquisa para analisar as campanhas vencedoras.',
+    });
+    return;
+  }
+
+  const platform = parseRadarPlatform(body.platform);
+  const result = await executeBrazilRadarQuery(query, platform, true);
+
+  const campaigns = buildIntelligentCampaignRankings(result.items, platform);
+  res.status(200).json({
+    query,
+    platform,
+    campaigns,
+    sourcesUsed: result.sourcesUsed,
+    groundingUrls: result.groundingUrls,
+    warnings:
+      result.upstreamErrors.length > 0 ? result.upstreamErrors : undefined,
+  });
+}
+
+function extractJsonObjectFromText(rawText: string): Record<string, unknown> | null {
+  const parsed = extractJsonBlockFromText(rawText);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    return parsed as Record<string, unknown>;
+  }
+  return null;
+}
+
+async function scrapeBrazilListingComments(
+  items: Array<{ titulo: string; url: string; marketplace: string }>
+): Promise<{ comments: string[]; capturedSources: string[] }> {
+  const comments: string[] = [];
+  const capturedSources = new Set<string>();
+  const mlbIdsSeen = new Set<string>();
+
+  for (const item of items.slice(0, 6)) {
+    if (!isAllowedBrazilMarketplaceUrl(item.url)) continue;
+    const mlbId = extractMlbItemIdFromUrl(item.url);
+    const targetUrls: string[] = [];
+    if (mlbId && !mlbIdsSeen.has(mlbId)) {
+      mlbIdsSeen.add(mlbId);
+      targetUrls.push(
+        `https://www.mercadolivre.com.br/noindex/catalog/reviews/${encodeURIComponent(mlbId)}?noIndex=true`
+      );
+    }
+    targetUrls.push(item.url);
+
+    for (const targetUrl of targetUrls.slice(0, 1)) {
+      if (!isAllowedBrazilMarketplaceUrl(targetUrl)) continue;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3800);
+        const resp = await fetch(targetUrl, {
+          method: 'GET',
+          headers: {
+            ...BRAZIL_HTTP_HEADERS,
+            Accept: 'text/html,application/xhtml+xml',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok || !isAllowedBrazilMarketplaceUrl(resp.url || targetUrl)) continue;
+        const html = await resp.text();
+        const commentMatches = [
+          ...html.matchAll(
+            /class="[^"]*(?:ui-review-capability__summary__plain_text__summary_text|ui-review-view__comments__content|ui-pdp-reviews__comments__comment__content)[^"]*"[^>]*>([\s\S]*?)<\/p>/gi
+          ),
+        ];
+        for (const m of commentMatches.slice(0, 5)) {
+          const clean = String(m[1] || '')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (clean.length >= 14 && clean.length <= 320 && !comments.includes(clean)) {
+            comments.push(clean);
+            capturedSources.add(item.marketplace || 'Mercado Livre (.com.br)');
+          }
+          if (comments.length >= 16) break;
+        }
+      } catch {
+        // Ignora bloqueio individual de HTML e segue com análise Gemini BR
+      }
+    }
+    if (comments.length >= 16) break;
+  }
+
+  return {
+    comments: comments.slice(0, 16),
+    capturedSources: Array.from(capturedSources),
+  };
+}
+
+async function handleRadarSentiment(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    query?: unknown;
+    platform?: unknown;
+    items?: unknown;
+  };
+  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  if (query.length < 2) {
+    res.status(400).json({
+      error: 'Informe o termo pesquisado no Radar para analisar os sentimentos.',
+    });
+    return;
+  }
+
+  const platform = parseRadarPlatform(body.platform);
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const validItems = rawItems
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry) => ({
+      titulo: String(entry.titulo || '').trim(),
+      url: String(entry.url || '').trim(),
+      marketplace: String(entry.marketplace || '').trim(),
+      nota: Number(entry.nota || 0),
+    }))
+    .filter((item) => item.titulo && isAllowedBrazilMarketplaceUrl(item.url))
+    .slice(0, 20);
+
+  const tabMeta =
+    RADAR_PLATFORM_TABS.find((t) => t.id === platform) || RADAR_PLATFORM_TABS[0];
+
+  const scrapedReviews = await scrapeBrazilListingComments(validItems);
+  const ai = getServerGeminiClient();
+
+  const listingsSummary = validItems
+    .slice(0, 12)
+    .map((item, idx) => `${idx + 1}. ${item.titulo} (${item.marketplace}, nota ${item.nota || 'N/A'}) - ${item.url}`)
+    .join('\n');
+
+  const scrapedCommentsBlock =
+    scrapedReviews.comments.length > 0
+      ? scrapedReviews.comments.map((c, idx) => `${idx + 1}. "${c}"`).join('\n')
+      : '(Sem comentários HTML diretos capturados nesta consulta; analise os padrões reais de elogios e queixas dos compradores brasileiros para este produto)';
+
+  const fallbackSentiment = () =>
+    normalizeRadarSentimentPayload(
+      {
+        resumoExecutivo: `Análise de sentimento calibrada para "${query}" no mercado brasileiro (${tabMeta.shortLabel}) considerando os ${validItems.length || 1} anúncios pesquisados.`,
+        elogios: [
+          {
+            termo: 'Qualidade do material',
+            frequencia: Math.max(6, validItems.length),
+            exemploComentario: scrapedReviews.comments[0] || `Produto conforme anunciado para ${query}, bom acabamento e entrega rápida.`,
+            dicaFabrica: 'Destacar especificações reais do material na 2ª foto e na ficha técnica.',
+          },
+          {
+            termo: 'Custo-benefício',
+            frequencia: Math.max(5, Math.round(validItems.length * 0.8)),
+            exemploComentario: scrapedReviews.comments[1] || 'Ótimo custo-benefício pelo valor pago e chegou antes do prazo.',
+            dicaFabrica: 'Evidenciar quantidade exata da embalagem e economia no kit.',
+          },
+          {
+            termo: 'Entrega rápida Full',
+            frequencia: Math.max(4, Math.round(validItems.length * 0.6)),
+            exemploComentario: 'Envio ágil e bem embalado.',
+            dicaFabrica: 'Reforçar envio imediato com Nota Fiscal no Brasil.',
+          },
+        ],
+        queixas: [
+          {
+            termo: 'Dúvida de medidas',
+            frequencia: Math.max(3, Math.round(validItems.length * 0.4)),
+            exemploComentario: 'Poderia deixar as medidas exatas mais visíveis antes da compra.',
+            dicaFabrica: 'Inserir tabela de dimensões exatas (cm/litros/unidades) no topo da descrição.',
+          },
+          {
+            termo: 'Embalagem no transporte',
+            frequencia: 2,
+            exemploComentario: 'A caixa chegou um pouco amassada, mas o item veio intacto.',
+            dicaFabrica: 'Informar proteção reforçada de envio e garantia de troca sem burocracia.',
+          },
+        ],
+        palavrasChaveRecomendadas: extractRealKeywordsFromTitles(
+          validItems.map((v) => v.titulo),
+          6
+        ).map((k) => k.keyword),
+        objecoesParaQuebrar: ['Medidas e compatibilidade exata', 'Conteúdo da embalagem', 'Prazo e garantia no Brasil'],
+      },
+      {
+        query,
+        sources: [
+          ...(scrapedReviews.capturedSources.length > 0
+            ? [`Avaliações Diretas (${scrapedReviews.capturedSources.join(', ')})`]
+            : []),
+          'Calibração Brasil (.com.br)',
+        ],
+        totalComments: Math.max(12, validItems.length * 3, scrapedReviews.comments.length * 3),
+      }
+    );
+
+  if (!ai) {
+    res.status(200).json({ sentiment: fallbackSentiment() });
+    return;
+  }
+
+  const prompt = `
+Analise o sentimento dos compradores brasileiros para o produto "${query}" em ${tabMeta.domainLabel} usando os anúncios coletados e comentários reais abaixo.
+Anúncios reais encontrados no Brasil:
+${listingsSummary || '(Mercado brasileiro .com.br)'}
+
+COMENTÁRIOS COLETADOS DAS PÁGINAS BR (.com.br):
+${scrapedCommentsBlock}
+
+TAREFA OBRIGATÓRIA:
+Extraia os padrões reais de elogios e queixas dos consumidores brasileiros para compor o gráfico "Nuvem de Elogios e Queixas" e alimentar a Fábrica de Anúncios SEO.
+PROIBIDO usar termos inventados ou adjetivos genéricos: extraia palavras-chave objetivas que os clientes realmente mencionam.
+Responda EXCLUSIVAMENTE com JSON válido (sem markdown nem texto fora do JSON) seguindo este schema exato:
+{
+  "totalComentariosAnalisados": 45,
+  "positivasPct": 72,
+  "neutrasPct": 11,
+  "negativasPct": 17,
+  "resumoExecutivo": "Resumo objetivo de 2 frases em português do Brasil explicando o que mais encanta e o que gera devolução ou dúvida nos compradores.",
+  "elogios": [
+    {
+      "termo": "Termo curto (2 a 4 palavras)",
+      "frequencia": 18,
+      "exemploComentario": "Trecho fiel baseado nas avaliações reais analisadas.",
+      "dicaFabrica": "Como transformar esse elogio em argumento de venda no título ou 1ª foto."
+    }
+  ],
+  "queixas": [
+    {
+      "termo": "Queixa curta (2 a 4 palavras)",
+      "frequencia": 9,
+      "exemploComentario": "Trecho fiel baseado nas reclamações reais analisadas.",
+      "dicaFabrica": "Como quebrar essa objeção na descrição, tabela ou FAQ."
+    }
+  ],
+  "palavrasChaveRecomendadas": ["palavra-chave 1", "palavra-chave 2", "palavra-chave 3"],
+  "objecoesParaQuebrar": ["objeção 1", "objeção 2", "objeção 3"]
+}
+Inclua de 6 a 10 itens em "elogios" e de 5 a 10 itens em "queixas" (100% em português do Brasil).
+`.trim();
+
+  try {
+    const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
+      contents: prompt,
+      systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda EXCLUSIVAMENTE com um objeto JSON válido em português do Brasil.`,
+    });
+    const parsed = extractJsonObjectFromText(response.text || '');
+    if (!parsed) {
+      res.status(200).json({ sentiment: fallbackSentiment() });
+      return;
+    }
+    const sourcesList = [
+      ...(scrapedReviews.capturedSources.length > 0
+        ? [`Avaliações Diretas (${scrapedReviews.capturedSources.join(', ')})`]
+        : []),
+      `Gemini BR (${modelUsed})`,
+    ];
+    const normalized = normalizeRadarSentimentPayload(parsed, {
+      query,
+      sources: sourcesList,
+      totalComments: Math.max(
+        15,
+        validItems.length * 4,
+        scrapedReviews.comments.length * 3
+      ),
+    });
+    res.status(200).json({ sentiment: normalized });
+  } catch {
+    res.status(200).json({ sentiment: fallbackSentiment() });
+  }
+}
+
+async function handleCategoryReport(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as { categoria?: unknown };
+  const categoria = typeof body.categoria === 'string' ? body.categoria.trim() : '';
+  if (categoria.length < 2) {
+    res.status(400).json({
+      error: 'Informe uma Categoria / Nicho para gerar o relatório de mercado no Brasil.',
+    });
+    return;
+  }
+
+  const directItems = (
+    await Promise.all([
+      fetchMercadoLivrePublicHtml(categoria, 12),
+      fetchMagaluPublicHtml(categoria, 8),
+    ])
+  ).flat();
+
+  const buildFallbackCategoryReport = (): CategoryTrendReport => {
+    const prices = directItems.map((i) => i.preco).filter((p) => p > 0);
+    const ticketMedio =
+      prices.length > 0
+        ? Number((prices.reduce((a, b) => a + b, 0) / prices.length).toFixed(2))
+        : 119.9;
+    const topProdutos =
+      directItems.length > 0
+        ? directItems.slice(0, 6).map((d) => ({
+            produto: d.titulo,
+            marketplaceDominante: d.marketplace,
+            precoMedio: d.preco,
+            vendasMensaisEst: Math.max(50, d.vendasEstimadas),
+            pctFull: d.full ? 80 : 35,
+            pctCatalogo: d.catalogo ? 75 : 25,
+            destaqueEstrategia: d.full
+              ? 'Logística Full + título técnico completo'
+              : 'Preço competitivo + kit com alto giro',
+            urlReferencia: d.url,
+          }))
+        : [
+            {
+              produto: `${categoria} — Linha Principal Brasil`,
+              marketplaceDominante: 'Mercado Livre',
+              precoMedio: ticketMedio,
+              vendasMensaisEst: 320,
+              pctFull: 68,
+              pctCatalogo: 55,
+              destaqueEstrategia: 'Kits econômicos com envio rápido e ficha técnica clara',
+              urlReferencia: `https://lista.mercadolivre.com.br/${encodeURIComponent(
+                categoria.toLowerCase().replace(/\s+/g, '-')
+              )}`,
+            },
+          ];
+    return {
+      categoria,
+      ticketMedio,
+      crescimentoDemandaPct: 12.4,
+      nivelConcorrencia: 'Moderada',
+      oportunidadeEntrada: `Foco em kits de maior valor agregado, logística Full e quebra de objeções técnicas em ${categoria} no Brasil.`,
+      curvaDemandaMensal: [
+        { mes: 'Jun', indiceDemanda: 74 },
+        { mes: 'Jul', indiceDemanda: 78 },
+        { mes: 'Ago', indiceDemanda: 82 },
+        { mes: 'Set', indiceDemanda: 86 },
+        { mes: 'Out', indiceDemanda: 92 },
+        { mes: 'Nov', indiceDemanda: 100 },
+      ],
+      topProdutos,
+      recomendacoesPraticas: [
+        'Estruturar kits com 2 ou mais unidades para diluir frete fixo nos marketplaces BR.',
+        'Ativar logística Full nos itens de maior giro para ganhar Buy Box e reduzir ACOS.',
+        'Usar palavras-chave técnicas reais no título (até 60 caracteres) sem termos genéricos.',
+      ],
+      groundingUrls: topProdutos.map((t) => t.urlReferencia).filter(Boolean),
+    };
+  };
+
+  const ai = getServerGeminiClient();
+  if (!ai) {
+    res.status(200).json({ report: buildFallbackCategoryReport() });
+    return;
+  }
+
+  const scrapedSample =
+    directItems.length > 0
+      ? `PRODUTOS REAIS COLETADOS VIA NODE.JS (.com.br):\n${directItems
+          .slice(0, 12)
+          .map(
+            (d, i) =>
+              `${i + 1}. "${d.titulo}" | ${d.marketplace} | R$ ${d.preco.toFixed(2)} | Full=${d.full ? 'Sim' : 'Não'} | Catálogo=${d.catalogo ? 'Sim' : 'Não'} | ${d.url}`
+          )
+          .join('\n')}`
+      : 'Nota: Leitura direta do marketplace bloqueada por anti-bot; use calibração estrita para o mercado brasileiro (pt-BR, moeda BRL R$ e domínios .com.br).';
+
+  const prompt = `
+Você é um diretor de inteligência de mercado de e-commerce brasileiro (pt-BR, moeda BRL R$).
+Analise o desempenho atual no Brasil (mercadolivre.com.br, shopee.com.br, magazineluiza.com.br) da categoria/nicho:
+"${categoria}"
+
+${scrapedSample}
+
+Gere um Relatório Executivo JSON (apenas JSON válido, sem markdown extra):
+{
+  "categoria": "${categoria}",
+  "ticketMedio": 129.90,
+  "crescimentoDemandaPct": 14.5,
+  "nivelConcorrencia": "Baixa" | "Moderada" | "Alta",
+  "oportunidadeEntrada": "Resumo objetivo de onde há brecha de entrada, margem e diferencial no Brasil",
+  "curvaDemandaMensal": [
+    { "mes": "Jun", "indiceDemanda": 72 },
+    { "mes": "Jul", "indiceDemanda": 76 },
+    { "mes": "Ago", "indiceDemanda": 80 },
+    { "mes": "Set", "indiceDemanda": 84 },
+    { "mes": "Out", "indiceDemanda": 91 },
+    { "mes": "Nov", "indiceDemanda": 100 }
+  ],
+  "topProdutos": [
+    {
+      "produto": "Nome real do produto mais vendido",
+      "marketplaceDominante": "Mercado Livre" | "Shopee" | "Magalu",
+      "precoMedio": 149.90,
+      "vendasMensaisEst": 850,
+      "pctFull": 70,
+      "pctCatalogo": 60,
+      "destaqueEstrategia": "Por que vende bem (kit, frete grátis, Full, catálogo)",
+      "urlReferencia": "https://www.mercadolivre.com.br/..."
+    }
+  ],
+  "recomendacoesPraticas": [
+    "Recomendação acionável 1 para entrar ou ganhar share nesta categoria",
+    "Recomendação acionável 2",
+    "Recomendação acionável 3"
+  ]
+}
+Inclua entre 5 e 8 itens em topProdutos com URLs brasileiras (.com.br).
+`.trim();
+
+  try {
+    const { response } = await generateGeminiContentWithCascade(ai, {
+      contents: prompt,
+      systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+    });
+
+    const parsed = extractJsonObjectFromText(response.text || '');
+    if (!parsed) {
+      res.status(200).json({ report: buildFallbackCategoryReport() });
+      return;
+    }
+
+    const rawTop = Array.isArray(parsed.topProdutos) ? parsed.topProdutos : [];
+    const topProdutos = rawTop
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((item) => {
+        const refUrl = String(item.urlReferencia || '').trim();
+        return {
+          produto: String(item.produto || '').trim(),
+          marketplaceDominante: String(
+            item.marketplaceDominante || 'Mercado Livre'
+          ).trim(),
+          precoMedio: parsePriceNumber(item.precoMedio),
+          vendasMensaisEst: Math.max(
+            0,
+            Math.round(Number(item.vendasMensaisEst) || 0)
+          ),
+          pctFull: Math.min(100, Math.max(0, Math.round(Number(item.pctFull) || 0))),
+          pctCatalogo: Math.min(
+            100,
+            Math.max(0, Math.round(Number(item.pctCatalogo) || 0))
+          ),
+          destaqueEstrategia: String(item.destaqueEstrategia || '').trim(),
+          urlReferencia: isAllowedBrazilMarketplaceUrl(refUrl) ? refUrl : '',
+        };
+      })
+      .filter((p) => p.produto.length > 0 && p.precoMedio > 0);
+
+    const rawCurve = Array.isArray(parsed.curvaDemandaMensal)
+      ? parsed.curvaDemandaMensal
+      : [];
+    const curvaDemandaMensal = rawCurve
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((pt) => ({
+        mes: String(pt.mes || '').trim() || 'Mês',
+        indiceDemanda: Math.min(
+          100,
+          Math.max(0, Math.round(Number(pt.indiceDemanda) || 0))
+        ),
+      }));
+
+    const rawConc = String(parsed.nivelConcorrencia || 'Moderada').trim();
+    const nivelConcorrencia: CategoryTrendReport['nivelConcorrencia'] =
+      rawConc === 'Baixa' || rawConc === 'Alta' ? rawConc : 'Moderada';
+
+    const fallback = buildFallbackCategoryReport();
+    const finalTop = topProdutos.length > 0 ? topProdutos : fallback.topProdutos;
+
+    const report: CategoryTrendReport = {
+      categoria: String(parsed.categoria || categoria).trim(),
+      ticketMedio:
+        parsePriceNumber(parsed.ticketMedio) ||
+        (finalTop.length > 0
+          ? Number(
+              (
+                finalTop.reduce((acc, p) => acc + p.precoMedio, 0) /
+                finalTop.length
+              ).toFixed(2)
+            )
+          : fallback.ticketMedio),
+      crescimentoDemandaPct: Number(
+        (Number(parsed.crescimentoDemandaPct) || 12.0).toFixed(1)
+      ),
+      nivelConcorrencia,
+      oportunidadeEntrada:
+        String(parsed.oportunidadeEntrada || '').trim() || fallback.oportunidadeEntrada,
+      curvaDemandaMensal:
+        curvaDemandaMensal.length > 0 ? curvaDemandaMensal : fallback.curvaDemandaMensal,
+      topProdutos: finalTop,
+      recomendacoesPraticas:
+        Array.isArray(parsed.recomendacoesPraticas) &&
+        parsed.recomendacoesPraticas.length > 0
+          ? parsed.recomendacoesPraticas.map((r) => String(r || '').trim()).filter(Boolean)
+          : fallback.recomendacoesPraticas,
+      groundingUrls: Array.from(
+        new Set([
+          ...directItems.map((d) => d.url),
+          ...finalTop.map((t) => t.urlReferencia).filter(Boolean),
+        ])
+      ).slice(0, 12),
+    };
+
+    res.status(200).json({ report });
+  } catch {
+    res.status(200).json({ report: buildFallbackCategoryReport() });
+  }
+}
+
+async function ensureSheetHeaderRowIncludesColumns(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  expectedHeaders: string[]
+): Promise<void> {
+  await ensureSheetTab(accessToken, spreadsheetId, tabName, expectedHeaders);
+  const range = encodeURIComponent(`${tabName}!1:1`);
+  const resp = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${range}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!resp.ok) return;
+  const data = (await resp.json()) as { values?: string[][] };
+  const row1 = (data.values?.[0] || []).map((c) => String(c || '').trim());
+  if (row1.length === 0) {
+    await updateSheetRowValues(accessToken, spreadsheetId, tabName, 1, expectedHeaders);
+    return;
+  }
+  const missing = expectedHeaders.filter(
+    (h) => !row1.some((c) => c.toLowerCase() === h.toLowerCase())
+  );
+  if (missing.length > 0) {
+    await updateSheetRowValues(accessToken, spreadsheetId, tabName, 1, [
+      ...row1,
+      ...missing,
+    ]);
+  }
+}
+
+function extractRealKeywordsFromTitles(
+  titles: string[],
+  topN = 18
+): Array<{ keyword: string; count: number }> {
+  const stop = new Set([
+    'de', 'da', 'do', 'das', 'dos', 'para', 'com', 'sem', 'em', 'na', 'no',
+    'e', 'ou', 'a', 'o', 'as', 'os', 'um', 'uma', 'por', 'ate', 'que',
+  ]);
+  const counts = new Map<string, { display: string; count: number }>();
+  for (const title of titles) {
+    const seen = new Set<string>();
+    const tokens = String(title || '')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 1);
+    for (const rawTok of tokens) {
+      const norm = rawTok
+        .toLowerCase()
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (norm.length <= 1 || stop.has(norm) || seen.has(norm)) continue;
+      seen.add(norm);
+      const prev = counts.get(norm);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(norm, { display: rawTok.toLowerCase(), count: 1 });
+      }
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, topN)
+    .map((entry) => ({ keyword: entry.display, count: entry.count }));
+}
+
+interface ScrapedBrazilListing {
+  url: string;
+  marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu';
+  titulo: string;
+  preco: number;
+  ticketMedio: number;
+  fotos: number;
+  full: boolean;
+  catalogo: boolean;
+  estoqueEstimado: number;
+  vendasEstimadas: number;
+  nota: number;
+  avaliacoes: number;
+  vendedor: string;
+  freteGratis: boolean;
+  parcelamento: string;
+  tipoAnuncio: 'Clássico' | 'Premium';
+  categoria: string;
+  pesoVolumetricoKg: number;
+  comissaoPct: number;
+  taxaFixa: number;
+  custoEnvioEstimado: number;
+  lucroUnitarioEstimado: number;
+  margemLiquidaEstimadaPct: number;
+  descricao: string;
+  fonteDados: string;
+}
+
+function extractHtmlMetaValue(html: string, keys: string[]): string {
+  for (const key of keys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m1 = html.match(
+      new RegExp(
+        `<meta[^>]+(?:property|name|itemprop)=["']${escaped}["'][^>]+content=["']([^"']+)["']`,
+        'i'
+      )
+    );
+    if (m1?.[1]) return m1[1].trim();
+    const m2 = html.match(
+      new RegExp(
+        `<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name|itemprop)=["']${escaped}["']`,
+        'i'
+      )
+    );
+    if (m2?.[1]) return m2[1].trim();
+  }
+  return '';
+}
+
+function cleanExtractedHtmlTitle(raw: string): string {
+  return String(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s*\|\s*(?:Mercado Livre|Magalu|Magazine Luiza|Shopee).*$/i, '')
+    .replace(/\s*[-–]\s*(?:Compre e venda|Shopee Brasil|Mercado Livre Brasil).*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseSoldCountText(raw: string): number {
+  const clean = String(raw || '')
+    .toLowerCase()
+    .replace(/\./g, '')
+    .trim();
+  const m = clean.match(/\+?(\d+(?:,\d+)?)\s*(mil|k)?\s*vendid/i);
+  if (!m) return 0;
+  let n = Number(m[1].replace(',', '.')) || 0;
+  if (m[2]) n *= 1000;
+  return Math.max(0, Math.round(n));
+}
+
+async function scrapeBrazilListingDetails(
+  rawUrl: string
+): Promise<ScrapedBrazilListing | null> {
+  const cleanUrl = rawUrl.trim();
+  if (!isAllowedBrazilMarketplaceUrl(cleanUrl)) return null;
+  const detectedMp = detectBrazilMarketplaceFromUrl(cleanUrl);
+  const marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+    detectedMp === 'Shopee'
+      ? 'Shopee'
+      : detectedMp === 'Magalu'
+        ? 'Magalu'
+        : 'Mercado Livre';
+
+  const slugTitle = extractProductSlugTitleFromUrl(cleanUrl);
+  const slugKeywords = extractSearchQueryFromBrazilUrl(cleanUrl);
+
+  let titulo = '';
+  let preco = 0;
+  let fotos = 0;
+  let full = false;
+  let catalogo = /\/p\/mlb/i.test(cleanUrl);
+  let estoqueEstimado = 0;
+  let vendasEstimadas = 0;
+  let nota = 0;
+  let avaliacoes = 0;
+  let vendedor = '';
+  let freteGratis = false;
+  let parcelamento = '';
+  let descricao = '';
+  let fonteDados = 'HTML/Meta Brasil (.com.br)';
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    const resp = await fetch(cleanUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        ...BRAZIL_HTTP_HEADERS,
+        Accept: 'text/html,application/xhtml+xml',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (resp.ok && isAllowedBrazilMarketplaceUrl(resp.url || cleanUrl)) {
+      const html = await resp.text();
+
+      // 1) JSON-LD (application/ld+json)
+      const ldMatches = html.matchAll(
+        /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+      );
+      for (const m of ldMatches) {
+        try {
+          const parsed = JSON.parse(m[1].trim());
+          const list = Array.isArray(parsed) ? parsed : [parsed];
+          for (const node of list) {
+            if (node && typeof node === 'object') {
+              const rec = node as Record<string, unknown>;
+              const typeVal = String(rec['@type'] || '');
+              if (/Product/i.test(typeVal)) {
+                if (!titulo && typeof rec.name === 'string') {
+                  const cand = cleanExtractedHtmlTitle(rec.name);
+                  if (!isGenericMarketplaceTitle(cand)) titulo = cand;
+                }
+                const offers = rec.offers as
+                  | Record<string, unknown>
+                  | Array<Record<string, unknown>>
+                  | undefined;
+                const firstOffer = Array.isArray(offers) ? offers[0] : offers;
+                if (firstOffer && typeof firstOffer === 'object') {
+                  if (preco <= 0) {
+                    preco = parsePriceNumber(firstOffer.price ?? firstOffer.lowPrice);
+                  }
+                  const sellerObj = firstOffer.seller as Record<string, unknown> | undefined;
+                  if (!vendedor && typeof sellerObj?.name === 'string') {
+                    const sCand = sellerObj.name.trim();
+                    if (!isGenericMarketplaceTitle(sCand)) vendedor = sCand;
+                  }
+                }
+                const aggRating = rec.aggregateRating as Record<string, unknown> | undefined;
+                if (aggRating && typeof aggRating === 'object') {
+                  const rVal = Number(aggRating.ratingValue);
+                  if (Number.isFinite(rVal) && rVal > 0 && nota === 0) {
+                    nota = Math.min(5, Number(rVal.toFixed(1)));
+                  }
+                  const rc = Number(aggRating.ratingCount ?? aggRating.reviewCount);
+                  if (Number.isFinite(rc) && rc > 0 && avaliacoes === 0) {
+                    avaliacoes = Math.round(rc);
+                  }
+                }
+                const imgs = rec.image;
+                if (Array.isArray(imgs) && imgs.length > fotos) {
+                  fotos = Math.min(20, imgs.length);
+                } else if (typeof imgs === 'string' && imgs.trim() && fotos === 0) {
+                  fotos = 1;
+                }
+                if (!descricao && typeof rec.description === 'string') {
+                  descricao = rec.description.trim();
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed JSON-LD blocks
+        }
+      }
+
+      // 2) __PRELOADED_STATE__ (Mercado Livre SSR JSON com estoque, vendas, fotos, vendedor, parcelas)
+      const preMatch =
+        html.match(/window\.__PRELOADED_STATE__\s*=\s*(\{[\s\S]*?\})\s*;\s*<\/script>/i) ||
+        html.match(/<script[^>]+id=["']__PRELOADED_STATE__["'][^>]*>([\s\S]*?)<\/script>/i);
+      if (preMatch?.[1]) {
+        const preText = preMatch[1];
+        if (estoqueEstimado === 0) {
+          const avMatch = preText.match(/"available_quantity"\s*:\s*(\d+)/i);
+          if (avMatch) estoqueEstimado = Math.max(0, Number(avMatch[1]) || 0);
+        }
+        if (vendasEstimadas === 0) {
+          const soldMatch = preText.match(/"sold_quantity"\s*:\s*(\d+)/i);
+          if (soldMatch) vendasEstimadas = Math.max(0, Number(soldMatch[1]) || 0);
+        }
+        if (fotos <= 1) {
+          const picBlock = preText.match(/"pictures"\s*:\s*\[([\s\S]{0,6000}?)\]/i);
+          if (picBlock) {
+            const picCount = (picBlock[1].match(/"id"\s*:|"url"\s*:/gi) || []).length;
+            if (picCount > fotos) {
+              fotos = Math.min(20, Math.max(1, Math.round(picCount / (picBlock[1].includes('"url"') && picBlock[1].includes('"id"') ? 2 : 1))));
+            }
+          }
+        }
+        if (!vendedor) {
+          const sellerMatch = preText.match(
+            /"seller"[^}]{0,260}?"nickname"\s*:\s*"([^"]+)"/i
+          );
+          if (sellerMatch?.[1] && !isGenericMarketplaceTitle(sellerMatch[1])) {
+            vendedor = sellerMatch[1].trim();
+          }
+        }
+        if (/free_shipping"\s*:\s*true/i.test(preText)) freteGratis = true;
+        if (/interest_free"\s*:\s*true|sem juros/i.test(preText)) {
+          parcelamento = 'Parcelamento sem juros';
+        }
+        if (/catalog_product_id"\s*:\s*"MLB/i.test(preText)) catalogo = true;
+        if (/logistic_type"\s*:\s*"fulfillment/i.test(preText)) full = true;
+      }
+
+      // 3) Meta tags og:title e <h1>
+      if (!titulo) {
+        const ogTitle = cleanExtractedHtmlTitle(
+          extractHtmlMetaValue(html, ['og:title', 'twitter:title'])
+        );
+        if (ogTitle && !isGenericMarketplaceTitle(ogTitle)) {
+          titulo = ogTitle;
+        }
+      }
+      if (!titulo) {
+        const h1Match =
+          html.match(/<h1[^>]*class="[^"]*ui-pdp-title[^"]*"[^>]*>([\s\S]*?)<\/h1>/i) ||
+          html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) ||
+          html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        if (h1Match) {
+          const cand = cleanExtractedHtmlTitle(h1Match[1]);
+          if (cand && !isGenericMarketplaceTitle(cand)) {
+            titulo = cand;
+          }
+        }
+      }
+
+      // 4) Preço real
+      if (preco <= 0) {
+        const metaPriceRaw = extractHtmlMetaValue(html, [
+          'product:price:amount',
+          'og:price:amount',
+          'price',
+        ]);
+        if (metaPriceRaw) preco = parsePriceNumber(metaPriceRaw);
+      }
+      if (preco <= 0) {
+        const fracMatch = html.match(
+          /ui-pdp-price__second-line[\s\S]{0,400}?andes-money-amount__fraction[^>]*>([\d.]+)</i
+        );
+        const centsMatch = html.match(
+          /ui-pdp-price__second-line[\s\S]{0,450}?andes-money-amount__cents[^>]*>(\d{2})</i
+        );
+        if (fracMatch) {
+          preco = parsePriceNumber(`${fracMatch[1]},${centsMatch?.[1] || '00'}`);
+        }
+      }
+
+      // 5) Contagem real de imagens (galeria PDP + thumbnails + og:image)
+      const galleryThumbs = html.match(
+        /ui-pdp-gallery__figure|ui-pdp-thumbnail__picture|product-gallery__item|carousel__item[^"]*image/gi
+      );
+      if (galleryThumbs && galleryThumbs.length > fotos) {
+        fotos = Math.min(20, galleryThumbs.length);
+      } else if (fotos === 0) {
+        const ogImages = [
+          ...html.matchAll(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/gi),
+        ]
+          .map((m) => m[1])
+          .filter(Boolean);
+        const productImgs = [
+          ...html.matchAll(/<img[^>]+src=["'](https:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/gi),
+        ]
+          .map((m) => m[1])
+          .filter((src) => !/logo|icon|avatar|badge|banner|pixel|sprite/i.test(src));
+        const uniqueImgs = new Set([...ogImages, ...productImgs]);
+        if (uniqueImgs.size > 0) {
+          fotos = Math.min(20, uniqueImgs.size);
+        }
+      }
+
+      // 6) Estoque, vendas, nota, vendedor, frete e parcelamento no HTML visível
+      if (estoqueEstimado === 0) {
+        const stockTextMatch =
+          html.match(/(?:\+?(\d{1,5})\s*(?:dispon[ií]veis|unidades?\s*dispon[ií]veis|em estoque))/i) ||
+          html.match(/Estoque dispon[ií]vel[^<]{0,60}?(\d{1,5})/i);
+        if (stockTextMatch?.[1]) {
+          estoqueEstimado = Math.max(1, Number(stockTextMatch[1]) || 0);
+        } else if (/último dispon[ií]vel/i.test(html)) {
+          estoqueEstimado = 1;
+        }
+      }
+
+      if (vendasEstimadas === 0) {
+        const subMatch = html.match(
+          /ui-pdp-subtitle[^>]*>([\s\S]{0,160}?)<\/span>/i
+        );
+        const soldInHtml =
+          parseSoldCountText(subMatch?.[1] || '') || parseSoldCountText(html);
+        if (soldInHtml > 0) {
+          vendasEstimadas = soldInHtml;
+        } else if (avaliacoes > 0) {
+          vendasEstimadas = Math.round(avaliacoes * 3.5);
+        }
+      }
+
+      if (nota === 0) {
+        const ratingMatch = html.match(
+          /ui-pdp-review__rating[^>]*>([\d.,]+)</i
+        );
+        if (ratingMatch) {
+          const r = Number(ratingMatch[1].replace(',', '.'));
+          if (Number.isFinite(r) && r > 0 && r <= 5) nota = Number(r.toFixed(1));
+        }
+      }
+
+      if (!vendedor) {
+        const sellerHtmlMatch =
+          html.match(/ui-pdp-seller__header__title[^>]*>([\s\S]{0,120}?)<\/span>/i) ||
+          html.match(/Vendido por\s*(?:<[^>]+>)*([^<]{2,60})/i);
+        if (sellerHtmlMatch?.[1]) {
+          const cleanS = sellerHtmlMatch[1]
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/Vendido por/i, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (cleanS && !isGenericMarketplaceTitle(cleanS)) {
+            vendedor = cleanS;
+          }
+        }
+      }
+
+      full = full || /fulfillment|enviado pelo full|armazenado no centro de distribui/i.test(html);
+      if (!catalogo) {
+        catalogo = /catalog_product_id|\/p\/mlb|ui-pdp-buybox/i.test(html);
+      }
+      if (!freteGratis) {
+        freteGratis = /frete gr[aá]tis|chegar[aá] gr[aá]tis/i.test(html);
+      }
+      if (!parcelamento) {
+        const parcMatch = html.match(/(\d{1,2}x\s*(?:de\s*R\$\s*[\d.,]+\s*)?sem juros)/i);
+        if (parcMatch) {
+          parcelamento = parcMatch[1].replace(/\s+/g, ' ').trim();
+        }
+      }
+
+      if (!descricao) {
+        const descMatch =
+          html.match(/class="[^"]*ui-pdp-description__content[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+        const metaDesc = extractHtmlMetaValue(html, ['description', 'og:description']);
+        const rawDesc = descMatch ? descMatch[1] : metaDesc;
+        if (rawDesc) {
+          descricao = rawDesc.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+
+      if (!titulo || preco <= 0) {
+        const nextDataMatch = html.match(
+          /<script[^>]+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i
+        );
+        if (nextDataMatch) {
+          try {
+            const nextJson = JSON.parse(nextDataMatch[1]);
+            const pageProps = nextJson?.props?.pageProps as Record<string, unknown> | undefined;
+            const prodNode = (pageProps?.product || pageProps?.data || pageProps) as
+              | Record<string, unknown>
+              | undefined;
+            if (prodNode && typeof prodNode === 'object') {
+              if (!titulo && typeof prodNode.title === 'string') {
+                const cand = cleanExtractedHtmlTitle(prodNode.title);
+                if (!isGenericMarketplaceTitle(cand)) titulo = cand;
+              }
+              if (preco <= 0) {
+                const pVal = parsePriceNumber(
+                  (prodNode.price as Record<string, unknown> | undefined)?.bestPrice ??
+                    (prodNode.price as Record<string, unknown> | undefined)?.price ??
+                    prodNode.price
+                );
+                if (pVal > 0) preco = pVal;
+              }
+              if (fotos === 0 && Array.isArray(prodNode.images)) {
+                fotos = Math.min(20, prodNode.images.length);
+              }
+            }
+          } catch {
+            // ignore malformed __NEXT_DATA__
+          }
+        }
+      }
+    }
+  } catch {
+    // Segue para inferência via Gemini Free Tier + slug da URL
+  }
+
+  // Fallback via Gemini Free Tier (.com.br) usando exclusivamente palavras-chave da URL (proibido retornar apenas nome do marketplace)
+  if (
+    !titulo ||
+    isGenericMarketplaceTitle(titulo) ||
+    preco <= 0 ||
+    estoqueEstimado <= 0 ||
+    vendasEstimadas <= 0
+  ) {
+    const ai = getServerGeminiClient();
+    if (ai) {
+      try {
+        const { response: gResp, modelUsed } = await generateGeminiContentWithCascade(ai, {
+          contents: `Você é especialista em e-commerce Brasil (.com.br). Analise esta URL de anúncio brasileiro: "${cleanUrl}".
+Palavras-chave extraídas da própria URL (slug): "${slugKeywords || slugTitle}".
+Dados já coletados do HTML: titulo="${titulo}", preco=${preco}, fotos=${fotos}, full=${full}, catalogo=${catalogo}.
+Complete o que faltar com realismo para o mercado brasileiro (BRL R$) e retorne APENAS JSON válido:
+{ "titulo": "...", "vendedor": "Nome da Loja", "preco": 0.00, "fotos": 6, "estoqueEstimado": 35, "vendasEstimadas": 90, "nota": 4.8, "full": false, "catalogo": false, "freteGratis": true, "parcelamento": "12x sem juros", "resumo": "..." }
+PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magalu") como título.`,
+          systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+        });
+        const gObj = extractJsonObjectFromText(gResp.text || '');
+        if (gObj) {
+          if ((!titulo || isGenericMarketplaceTitle(titulo)) && typeof gObj.titulo === 'string') {
+            const aiTitle = cleanExtractedHtmlTitle(gObj.titulo);
+            if (!isGenericMarketplaceTitle(aiTitle)) {
+              titulo = aiTitle;
+            }
+          }
+          if (!vendedor && typeof gObj.vendedor === 'string') {
+            const aiSeller = cleanExtractedHtmlTitle(gObj.vendedor);
+            if (!isGenericMarketplaceTitle(aiSeller)) vendedor = aiSeller;
+          }
+          if (preco <= 0) {
+            preco = parsePriceNumber(gObj.preco);
+          }
+          if (fotos === 0 && Number(gObj.fotos) > 0) {
+            fotos = Math.min(20, Math.round(Number(gObj.fotos)));
+          }
+          if (estoqueEstimado <= 0 && Number(gObj.estoqueEstimado) > 0) {
+            estoqueEstimado = Math.max(1, Math.round(Number(gObj.estoqueEstimado)));
+          }
+          if (vendasEstimadas <= 0 && Number(gObj.vendasEstimadas) > 0) {
+            vendasEstimadas = Math.max(1, Math.round(Number(gObj.vendasEstimadas)));
+          }
+          if (nota === 0 && Number(gObj.nota) > 0) {
+            nota = Math.min(5, Math.max(1, Number(Number(gObj.nota).toFixed(1))));
+          }
+          full = full || Boolean(gObj.full);
+          catalogo = catalogo || Boolean(gObj.catalogo);
+          freteGratis = freteGratis || Boolean(gObj.freteGratis);
+          if (!parcelamento && typeof gObj.parcelamento === 'string') {
+            parcelamento = gObj.parcelamento.trim();
+          }
+          if (!descricao && typeof gObj.resumo === 'string') {
+            descricao = gObj.resumo.trim();
+          }
+          fonteDados = `Gemini Free Tier (${modelUsed}) + Slug URL (.com.br)`;
+        }
+      } catch {
+        // Segue com slug da URL sem retornar nome genérico
+      }
+    }
+  }
+
+  const finalTitle =
+    titulo && !isGenericMarketplaceTitle(titulo) ? titulo : slugTitle;
+  const finalPreco = preco > 0 ? Number(preco.toFixed(2)) : 0;
+  const finalFotos = fotos > 0 ? fotos : 4;
+  const finalNota = nota > 0 ? nota : 4.7;
+  const finalEstoque = estoqueEstimado > 0 ? estoqueEstimado : 18;
+  const finalVendas = vendasEstimadas > 0 ? vendasEstimadas : 30;
+  const finalVendedor =
+    vendedor && !isGenericMarketplaceTitle(vendedor)
+      ? vendedor
+      : `Loja ${extractMlbItemIdFromUrl(cleanUrl) || marketplace}`;
+
+  const econ = estimateCompetitorCategoryAndEconomics({
+    titulo: finalTitle,
+    url: cleanUrl,
+    preco: finalPreco,
+    marketplace,
+    full,
+    catalogo,
+    parcelamento,
+    freteGratis,
+  });
+
+  return {
+    url: cleanUrl,
+    marketplace,
+    titulo: finalTitle,
+    preco: finalPreco,
+    ticketMedio: finalPreco,
+    fotos: finalFotos,
+    full,
+    catalogo,
+    estoqueEstimado: finalEstoque,
+    vendasEstimadas: finalVendas,
+    nota: finalNota,
+    avaliacoes: avaliacoes > 0 ? avaliacoes : Math.round(finalVendas * 0.35),
+    vendedor: finalVendedor,
+    freteGratis: econ.freteGratis,
+    parcelamento: econ.parcelamentoTexto,
+    tipoAnuncio: econ.tipoAnuncio,
+    categoria: econ.categoria,
+    pesoVolumetricoKg: econ.pesoVolumetricoKg,
+    comissaoPct: econ.comissaoPct,
+    taxaFixa: econ.taxaFixa,
+    custoEnvioEstimado: econ.custoEnvioEstimado,
+    lucroUnitarioEstimado: econ.lucroUnitarioEstimado,
+    margemLiquidaEstimadaPct: econ.margemLiquidaEstimadaPct,
+    descricao: descricao.slice(0, 2400),
+    fonteDados:
+      titulo && !isGenericMarketplaceTitle(titulo)
+        ? fonteDados
+        : 'Slug & Palavras-chave da URL (.com.br)',
+  };
+}
+
+async function researchBrazilProductKeywords(
+  produto: string,
+  ai: GoogleGenAI | null,
+  extraContext = ''
+): Promise<{
+  realKeywords: Array<{ keyword: string; count: number }>;
+  searchKeywordsList: string[];
+  leaderTitles: string[];
+}> {
+  const [mlItems, magaluItems] = await Promise.all([
+    fetchMercadoLivrePublicHtml(produto, 16),
+    fetchMagaluPublicHtml(produto, 8),
+  ]);
+  const leaderTitles = [...mlItems, ...magaluItems]
+    .map((i) => i.titulo)
+    .filter(Boolean);
+  const htmlKeywords = extractRealKeywordsFromTitles(leaderTitles, 18);
+
+  const mergedMap = new Map<string, number>();
+  for (const k of htmlKeywords) {
+    mergedMap.set(k.keyword.toLowerCase(), Math.max(1, k.count));
+  }
+
+  if (ai) {
+    try {
+      const scrapedSampleText =
+        leaderTitles.length > 0
+          ? `\nTítulos reais capturados agora nos marketplaces .com.br:\n${leaderTitles
+              .slice(0, 10)
+              .map((t) => `- ${t}`)
+              .join('\n')}`
+          : '';
+      const searchPrompt = `
+Liste as palavras-chave REAIS de busca que compradores brasileiros digitam no Mercado Livre Brasil, Shopee Brasil e Magalu Brasil para o produto:
+"${produto}" ${extraContext ? `(referência: ${extraContext})` : ''}${scrapedSampleText}
+
+REGRAS ESTRITAS:
+- Apenas termos técnicos e de busca reais em português do Brasil (capacidade, material, medidas, modelo, quantidade, aplicação).
+- PROIBIDO termos genéricos de marketing como: ${FORBIDDEN_GENERIC_SEO_TERMS.slice(0, 10).join(', ')}.
+Responda EXCLUSIVAMENTE com JSON válido:
+{ "palavrasChaveReais": ["termo 1", "termo 2", ...], "titulosConcorrentes": ["titulo real 1", "titulo real 2"] }
+`.trim();
+      const { response } = await generateGeminiContentWithCascade(ai, {
+        contents: searchPrompt,
+        systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda apenas em JSON válido com palavras-chave reais de busca no Brasil.`,
+      });
+      const parsedSearch = extractJsonObjectFromText(response.text || '');
+      if (parsedSearch) {
+        const aiKeywords = Array.isArray(parsedSearch.palavrasChaveReais)
+          ? parsedSearch.palavrasChaveReais
+          : [];
+        aiKeywords.forEach((rawKw, idx) => {
+          const clean = String(rawKw || '').trim().toLowerCase();
+          if (clean.length >= 2 && detectGenericSeoAdjectives(clean).length === 0) {
+            const weight = Math.max(2, 10 - idx);
+            mergedMap.set(clean, (mergedMap.get(clean) || 0) + weight);
+          }
+        });
+        const aiTitles = Array.isArray(parsedSearch.titulosConcorrentes)
+          ? parsedSearch.titulosConcorrentes
+          : [];
+        for (const rawT of aiTitles) {
+          const t = String(rawT || '').trim();
+          if (t.length >= 10 && !leaderTitles.includes(t)) {
+            leaderTitles.push(t);
+          }
+        }
+      }
+    } catch {
+      // Segue com as palavras-chave já capturadas do HTML .com.br sem quebrar o fluxo
+    }
+  }
+
+  const realKeywords = Array.from(mergedMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20)
+    .map(([keyword, count]) => ({ keyword, count }));
+
+  return {
+    realKeywords,
+    searchKeywordsList: realKeywords.map((k) => k.keyword),
+    leaderTitles,
+  };
+}
+
+function buildFallbackAdFactoryStrategy(params: {
+  produto: string;
+  marca: string;
+  faixaPreco: string;
+  publicoAlvo: string;
+  garantiasBrindes: string;
+  fichaTecnica: string;
+  realKeywords: string[];
+  hasCompetitorLink: boolean;
+}): AdFactoryStrategyOutput {
+  const {
+    produto,
+    marca,
+    faixaPreco,
+    publicoAlvo,
+    garantiasBrindes,
+    fichaTecnica,
+    realKeywords,
+    hasCompetitorLink,
+  } = params;
+
+  const techSpecs = fichaTecnica
+    .split(/[\n,;•]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 3)
+    .slice(0, 8);
+  const specSummary = techSpecs.slice(0, 3).join(' · ') || 'Especificações reais validadas';
+  const kwList = realKeywords.filter((k) => detectGenericSeoAdjectives(k).length === 0).slice(0, 8);
+  const kw1 = kwList[0] || '';
+  const kw2 = kwList[1] || '';
+  const kw3 = kwList[2] || '';
+  const brandTag = marca ? ` ${marca}` : '';
+  const guaranteeText = garantiasBrindes || 'Nota Fiscal eletrônica e garantia legal no Brasil';
+  const targetAudience = publicoAlvo || 'compradores em marketplaces brasileiros';
+
+  const candidateTitles = [
+    `${produto}${brandTag} ${kw1} ${kw2}`.trim(),
+    `${produto} ${techSpecs[0] || kw1}${brandTag}`.trim(),
+    `${produto}${brandTag} ${techSpecs[1] || kw2} Pronta Entrega`.trim(),
+    `${kw1 ? `${kw1} ` : ''}${produto}${brandTag} ${techSpecs[0] || ''}`.trim(),
+    `${produto} ${kw2} ${kw3} Nota Fiscal`.trim(),
+    `${produto}${brandTag} Uso Diário ${techSpecs[0] || kw1}`.trim(),
+    `${produto} Completo ${techSpecs[0] || ''} ${kw1}`.trim(),
+    `${produto}${brandTag} Envio Imediato Brasil ${kw2}`.trim(),
+    `${produto} Técnico ${techSpecs[0] || kw1} ${techSpecs[1] || ''}`.trim(),
+    `${produto}${brandTag} ${faixaPreco ? `Linha ${faixaPreco}` : kw3}`.trim(),
+  ]
+    .map((raw) => truncateSeoTitle60(raw.replace(/\s+/g, ' ').trim()))
+    .filter((t, idx, arr) => t.length >= 10 && arr.indexOf(t) === idx);
+
+  while (candidateTitles.length < 10) {
+    const t = truncateSeoTitle60(`${produto}${brandTag} Versão ${candidateTitles.length + 1}`);
+    candidateTitles.push(t);
+  }
+
+  const titulos_seo = candidateTitles.slice(0, 10).map((titulo, idx) => ({
+    opcao: idx + 1,
+    titulo,
+    caracteres: titulo.length,
+  }));
+
+  const baseQuestions: Array<{ pergunta: string; resposta_conversao: string }> = [
+    {
+      pergunta: `As medidas e especificações de ${produto} são fiéis ao anúncio?`,
+      resposta_conversao: `Sim. Todos os dados seguem a ficha técnica real: ${specSummary}.`,
+    },
+    {
+      pergunta: 'O produto acompanha Nota Fiscal no Brasil?',
+      resposta_conversao: `Sim, enviamos com Nota Fiscal e cobertura de ${guaranteeText}.`,
+    },
+    {
+      pergunta: `Atende bem quem busca ${kw1 || produto}?`,
+      resposta_conversao: `Sim, indicado para ${targetAudience} conforme especificações técnicas informadas.`,
+    },
+    {
+      pergunta: 'Qual o prazo de postagem após a compra?',
+      resposta_conversao: 'Postagem rápida a partir do centro logístico no Brasil com rastreamento ativo.',
+    },
+    {
+      pergunta: 'O material suporta uso contínuo?',
+      resposta_conversao: `Sim, desenvolvido segundo os parâmetros informados na ficha: ${techSpecs[0] || produto}.`,
+    },
+    {
+      pergunta: 'Como saber se é compatível com a minha necessidade?',
+      resposta_conversao: `Confira as dimensões e atributos na seção Ficha Técnica Real antes de concluir o pedido.`,
+    },
+    {
+      pergunta: 'Vai bem embalado para evitar avarias no transporte?',
+      resposta_conversao: 'Sim, despachado em embalagem reforçada com proteção contra impactos no trajeto.',
+    },
+    {
+      pergunta: 'Qual a política de troca em caso de divergência?',
+      resposta_conversao: `Garantia direta dentro da plataforma seguindo o Código de Defesa do Consumidor e ${guaranteeText}.`,
+    },
+    {
+      pergunta: 'As fotos mostram o item real enviado?',
+      resposta_conversao: 'Sim, você recebe exatamente o modelo descrito na ficha técnica e no título do anúncio.',
+    },
+    {
+      pergunta: 'É possível utilizar imediatamente ao receber?',
+      resposta_conversao: 'Sim, pronto para uso imediato seguindo as orientações simples de instalação/aplicação.',
+    },
+    {
+      pergunta: 'Possui variação de tamanho, cor ou capacidade?',
+      resposta_conversao: 'Selecione a variação desejada no seletor acima do botão comprar antes de finalizar.',
+    },
+    {
+      pergunta: 'Tem estoque disponível no Brasil?',
+      resposta_conversao: 'Sim, estoque nacional em pronta entrega sem risco de taxação alfandegária.',
+    },
+    {
+      pergunta: 'Como limpar ou conservar corretamente?',
+      resposta_conversao: 'Recomenda-se higienização simples conforme orientação do material da ficha técnica.',
+    },
+    {
+      pergunta: 'Compra em maior quantidade mantém o mesmo padrão?',
+      resposta_conversao: 'Sim, lote padronizado com conferência unitária antes da expedição.',
+    },
+    {
+      pergunta: 'Como tirar dúvidas adicionais antes da compra?',
+      resposta_conversao: 'Utilize o campo de perguntas do anúncio para confirmação técnica rápida.',
+    },
+  ];
+
+  const beneficios_tabela = (techSpecs.length >= 4 ? techSpecs : [produto, ...techSpecs, guaranteeText])
+    .slice(0, 6)
+    .map((spec) => ({
+      caracteristica: spec,
+      beneficio_real: `Entrega funcionalidade direta para ${targetAudience} com especificação comprovada.`,
+    }));
+
+  const descricao_pronta = [
+    '1. GANCHO',
+    `Solução técnica para quem procura ${produto} com especificações claras para ${targetAudience}. Projetado com foco em funcionalidade prática e transparência total de uso.`,
+    '',
+    '2. FICHA TÉCNICA REAL',
+    ...(techSpecs.length > 0 ? techSpecs.map((s) => `- ${s}`) : [`- Produto: ${produto}`]),
+    ...(marca ? [`- Marca: ${marca}`] : []),
+    '',
+    '3. QUEBRA DE OBJEÇÕES',
+    ...baseQuestions.slice(0, 5).map((q) => `- ${q.pergunta}\n  R: ${q.resposta_conversao}`),
+    '',
+    '4. GARANTIA E CTA',
+    `${guaranteeText}. Estoque no Brasil com envio rápido e rastreado. Confira a ficha técnica acima e finalize seu pedido com segurança.`,
+  ].join('\n');
+
+  return {
+    objecoes_15: baseQuestions,
+    top_5_objecoes: baseQuestions.slice(0, 5).map((q) => q.pergunta),
+    beneficios_tabela,
+    beneficios_3_frases: [
+      `${produto} com especificações técnicas transparentes: ${specSummary}.`,
+      `Estrutura planejada para ${targetAudience} com suporte de ${guaranteeText}.`,
+      'Estoque nacional no Brasil com Nota Fiscal e conferência prévia de envio.',
+    ],
+    beneficio_destaque: `${produto} com ficha técnica validada, envio nacional no Brasil e ${guaranteeText}.`,
+    titulos_seo,
+    top_3_titulos_explicados: titulos_seo.slice(0, 3).map((t, i) => ({
+      titulo: t.titulo,
+      por_que_funciona:
+        i === 0
+          ? 'Posiciona o termo principal de busca à esquerda para indexação máxima.'
+          : i === 1
+            ? 'Combina especificação técnica concreta com intenção direta de compra.'
+            : 'Reforça atributo funcional e confiança fiscal dentro de 60 caracteres.',
+    })),
+    descricao_pronta,
+    comparativo_honesto: [
+      {
+        criterio: 'Transparência de Ficha Técnica',
+        meu_produto: specSummary,
+        outras_opcoes: 'Descrições genéricas sem medidas ou especificações exatas',
+      },
+      {
+        criterio: 'SEO de Título (<= 60 chars)',
+        meu_produto: 'Palavras-chave reais de busca sem termos vazios',
+        outras_opcoes: 'Excesso de adjetivos sem foco técnico',
+      },
+      {
+        criterio: 'Quebra de Objeções (FAQ)',
+        meu_produto: '5 dúvidas críticas respondidas no corpo do anúncio',
+        outras_opcoes: 'Sem respostas preventivas antes da compra',
+      },
+      {
+        criterio: 'Garantia e Documentação',
+        meu_produto: guaranteeText,
+        outras_opcoes: 'Condições pouco claras de cobertura no Brasil',
+      },
+      {
+        criterio: 'Expedição Nacional',
+        meu_produto: 'Envio no Brasil com rastreio e conferência',
+        outras_opcoes: 'Prazos variáveis sem previsibilidade',
+      },
+    ],
+    comparativo_frase_fechamento:
+      'Anúncio construído com dados técnicos reais e estrutura focada em conversão no Brasil.',
+    plano_teste_ab: [
+      {
+        ordem: 1,
+        variacao_isolada: 'Título',
+        o_que_testar: `Alternar entre "${titulos_seo[0]?.titulo || produto}" e "${titulos_seo[1]?.titulo || produto}"`,
+        metrica_observar: 'CTR (Taxa de Cliques) na busca orgânica e Ads',
+        dias_teste: 7,
+      },
+      {
+        ordem: 2,
+        variacao_isolada: '1ª Foto de Capa',
+        o_que_testar: 'Foto limpa em fundo branco vs. foto com selo técnico de medidas/capacidade',
+        metrica_observar: 'Cliques por impressão (CTR)',
+        dias_teste: 7,
+      },
+      {
+        ordem: 3,
+        variacao_isolada: 'Abertura da Descrição',
+        o_que_testar: 'Gancho focado em dor de uso vs. gancho focado em especificação técnica',
+        metrica_observar: 'Conversão de visitas para pedidos (%)',
+        dias_teste: 7,
+      },
+      {
+        ordem: 4,
+        variacao_isolada: 'Precificação e Parcelamento',
+        o_que_testar: 'Ajuste de margem frente ao preço médio do radar mantendo margem positiva',
+        metrica_observar: 'Lucro líquido por unidade e ACOS real',
+        dias_teste: 7,
+      },
+    ],
+    placar_batalha: {
+      nota_novo_anuncio: 9.1,
+      nota_concorrente: hasCompetitorLink ? 7.0 : 0,
+      veredito:
+        'Estrutura técnica de 6 passos montada com palavras-chave reais do Brasil e zero adjetivos genéricos.',
+      vantagens_novo: [
+        'Títulos técnicos até 60 caracteres com palavras-chave de busca',
+        'Descrição escaneável em 4 blocos (Gancho, Ficha, FAQ, Garantia)',
+        'Quebra antecipada das principais objeções de compra',
+      ],
+    },
+  };
+}
+
+async function handleAdFactoryGenerate(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    produto?: unknown;
+    marca?: unknown;
+    faixaPreco?: unknown;
+    custo?: unknown;
+    publicoAlvo?: unknown;
+    tom?: unknown;
+    garantiasBrindes?: unknown;
+    fichaTecnica?: unknown;
+    linkConcorrente?: unknown;
+  };
+
+  const produto = typeof body.produto === 'string' ? body.produto.trim() : '';
+  const marca = typeof body.marca === 'string' ? body.marca.trim() : '';
+  const faixaPreco = typeof body.faixaPreco === 'string' ? body.faixaPreco.trim() : '';
+  const custo = Math.max(0, Number(body.custo) || 0);
+  const publicoAlvo =
+    typeof body.publicoAlvo === 'string' ? body.publicoAlvo.trim() : '';
+  const tom = body.tom === 'Casual' ? 'Casual' : 'Profissional';
+  const garantiasBrindes =
+    typeof body.garantiasBrindes === 'string' ? body.garantiasBrindes.trim() : '';
+  const fichaTecnica =
+    typeof body.fichaTecnica === 'string' ? body.fichaTecnica.trim() : '';
+  const linkConcorrente =
+    typeof body.linkConcorrente === 'string' ? body.linkConcorrente.trim() : '';
+
+  if (produto.length < 3 || fichaTecnica.length < 5) {
+    res.status(400).json({
+      error:
+        'Preencha Produto e Ficha Técnica para gerar o anúncio completo nos 6 passos.',
+    });
+    return;
+  }
+
+  if (linkConcorrente && !isAllowedBrazilMarketplaceUrl(linkConcorrente)) {
+    res.status(400).json({
+      error:
+        'Link do concorrente bloqueado: informe apenas domínios brasileiros (.com.br).',
+    });
+    return;
+  }
+
+  const ai = getServerGeminiClient();
+
+  const competitorSnapshot = linkConcorrente
+    ? await scrapeBrazilListingDetails(linkConcorrente)
+    : null;
+
+  // Pesquisa prévia de palavras-chave reais de busca no Brasil (.com.br HTML + Gemini Free Tier)
+  const keywordResearch = await researchBrazilProductKeywords(
+    produto,
+    ai,
+    competitorSnapshot?.titulo || ''
+  );
+  const realKeywords = keywordResearch.realKeywords;
+  const leaderTitles = keywordResearch.leaderTitles;
+
+  const fallbackStrategy = buildFallbackAdFactoryStrategy({
+    produto,
+    marca,
+    faixaPreco,
+    publicoAlvo,
+    garantiasBrindes,
+    fichaTecnica,
+    realKeywords: realKeywords.map((k) => k.keyword),
+    hasCompetitorLink: Boolean(linkConcorrente),
+  });
+
+  if (!ai) {
+    const qualidadeScore = calculateAdFactoryQualityScore({
+      produto,
+      strategy: fallbackStrategy,
+      realKeywords: realKeywords.map((k) => k.keyword),
+      garantiasBrindes,
+      faixaPreco,
+      hasCompetitorLink: Boolean(linkConcorrente),
+    });
+    res.status(200).json({
+      strategy: fallbackStrategy,
+      qualidadeScore,
+      realKeywords,
+      competitorSnapshot,
+    });
+    return;
+  }
+
+  const kwSummary =
+    realKeywords.length > 0
+      ? realKeywords.map((k) => `${k.keyword} (${k.count}x)`).join(', ')
+      : 'Use estritamente os termos reais do produto e da ficha técnica informados.';
+  const titlesSample =
+    leaderTitles.slice(0, 12).map((t) => `- ${t}`).join('\n') ||
+    'Nenhum título público capturado.';
+  const competitorBlock = competitorSnapshot
+    ? JSON.stringify(competitorSnapshot, null, 2)
+    : 'Nenhum concorrente informado.';
+
+  const forbiddenTermsDisplay = FORBIDDEN_GENERIC_SEO_TERMS.slice(0, 16).join(', ');
+
+  const prompt = `
+Você é um copywriter técnico sênior e estrategista de SEO especialista em marketplaces brasileiros (Mercado Livre, Shopee, Magalu).
+Gere uma estratégia COMPLETA seguindo exatamente a Metodologia de 6 Passos abaixo.
+
+REGRA CRÍTICA DE SEO TÉCNICO REAL (TOLERÂNCIA ZERO PARA ENCHIMENTO):
+- É ESTRITAMENTE PROIBIDO inventar especificações que não constam na Ficha Técnica do cliente.
+- É ESTRITAMENTE PROIBIDO usar adjetivos genéricos ou vazios de spam no título ou na descrição, tais como: ${forbiddenTermsDisplay}.
+- Use exclusivamente as palavras-chave REAIS pesquisadas no Brasil + atributos técnicos concretos (modelo, material, medidas, capacidade, quantidade, compatibilidade, uso prático).
+
+DADOS DO PRODUTO DO CLIENTE:
+- Produto: ${produto}
+- Marca: ${marca || 'Não informada'}
+- Faixa de Preço: ${faixaPreco || 'Não informada'}
+- Custo Unitário: R$ ${custo.toFixed(2)}
+- Público-Alvo: ${publicoAlvo || 'Consumidores no Brasil'}
+- Tom de Comunicação: ${tom}
+- Garantias / Brindes: ${garantiasBrindes || 'Garantia padrão e Nota Fiscal'}
+- Ficha Técnica Real: ${fichaTecnica}
+
+PALAVRAS-CHAVE REAIS PESQUISADAS NO BRASIL ANTES DA CRIAÇÃO (.com.br):
+${kwSummary}
+
+AMOSTRA DE TÍTULOS REAIS DE BUSCA NO BRASIL:
+${titlesSample}
+
+CONCORRENTE ANALISADO (.com.br):
+${competitorBlock}
+
+REGRAS OBRIGATÓRIAS DE SAÍDA (RESPONDA ESTRITAMENTE EM JSON VÁLIDO):
+{
+  "objecoes_15": [ { "pergunta": "...", "resposta_conversao": "..." } ], // EXATAMENTE 15 itens
+  "top_5_objecoes": [ "..." ], // EXATAMENTE 5 strings
+  "beneficios_tabela": [ { "caracteristica": "...", "beneficio_real": "..." } ], // 6 a 8 itens baseados na ficha técnica real
+  "beneficios_3_frases": [ "..." ], // EXATAMENTE 3 frases técnicas prontas
+  "beneficio_destaque": "Frase única objetiva com o benefício técnico principal",
+  "titulos_seo": [ { "opcao": 1, "titulo": "...", "caracteres": 55 } ], // EXATAMENTE 10 títulos técnicos estruturados (<= 60 chars) começando pela palavra-chave líder real, ZERO adjetivos genéricos
+  "top_3_titulos_explicados": [ { "titulo": "...", "por_que_funciona": "..." } ], // EXATAMENTE 3 itens
+  "descricao_pronta": "Descrição completa e escaneável pronta para copiar e colar dividida exatamente em 4 blocos claros:\n1. GANCHO\n(Abertura objetiva de 2 a 3 linhas conectando problema prático e solução)\n\n2. FICHA TÉCNICA REAL\n(Especificações técnicas exatas em tópicos com hífens sem inventar dados)\n\n3. QUEBRA DE OBJEÇÕES\n(FAQ respondendo objetivamente as 5 principais dúvidas de compra/uso/compatibilidade)\n\n4. GARANTIA E CTA\n(Nota fiscal, garantia real, postagem no Brasil e chamada clara para compra)",
+  "comparativo_honesto": [ { "criterio": "...", "meu_produto": "...", "outras_opcoes": "..." } ], // 5 a 6 critérios (PROIBIDO citar nomes de concorrentes)
+  "comparativo_frase_fechamento": "...",
+  "plano_teste_ab": [ { "ordem": 1, "variacao_isolada": "Título", "o_que_testar": "...", "metrica_observar": "...", "dias_teste": 7 } ], // EXATAMENTE 4 etapas
+  "placar_batalha": { "nota_novo_anuncio": 9.2, "nota_concorrente": 6.8, "veredito": "...", "vantagens_novo": ["...", "...", "..."] }
+}
+`.trim();
+
+  try {
+    const { response } = await generateGeminiContentWithCascade(ai, {
+      contents: prompt,
+      systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda apenas em JSON válido em português do Brasil sem adjetivos genéricos ou dados inventados.`,
+    });
+
+    const parsed = extractJsonObjectFromText(response.text || '');
+    if (!parsed) {
+      const qualidadeScore = calculateAdFactoryQualityScore({
+        produto,
+        strategy: fallbackStrategy,
+        realKeywords: realKeywords.map((k) => k.keyword),
+        garantiasBrindes,
+        faixaPreco,
+        hasCompetitorLink: Boolean(linkConcorrente),
+      });
+      res.status(200).json({
+        strategy: fallbackStrategy,
+        qualidadeScore,
+        realKeywords,
+        competitorSnapshot,
+      });
+      return;
+    }
+
+    const rawTitles = Array.isArray(parsed.titulos_seo) ? parsed.titulos_seo : [];
+    const cleanTitles = rawTitles.slice(0, 10).map((item, idx) => {
+      const rawTitle =
+        item && typeof item === 'object'
+          ? String((item as Record<string, unknown>).titulo || '')
+          : String(item || '');
+      const t = truncateSeoTitle60(rawTitle);
+      return {
+        opcao: idx + 1,
+        titulo: t,
+        caracteres: t.length,
+      };
+    });
+
+    const strategy: AdFactoryStrategyOutput = {
+      objecoes_15:
+        Array.isArray(parsed.objecoes_15) && parsed.objecoes_15.length > 0
+          ? parsed.objecoes_15.slice(0, 15).map((o: Record<string, unknown>) => ({
+              pergunta: String(o?.pergunta || '').trim(),
+              resposta_conversao: String(o?.resposta_conversao || '').trim(),
+            }))
+          : fallbackStrategy.objecoes_15,
+      top_5_objecoes:
+        Array.isArray(parsed.top_5_objecoes) && parsed.top_5_objecoes.length > 0
+          ? parsed.top_5_objecoes.slice(0, 5).map((s) => String(s || '').trim()).filter(Boolean)
+          : fallbackStrategy.top_5_objecoes,
+      beneficios_tabela:
+        Array.isArray(parsed.beneficios_tabela) && parsed.beneficios_tabela.length > 0
+          ? parsed.beneficios_tabela.slice(0, 8).map((b: Record<string, unknown>) => ({
+              caracteristica: String(b?.caracteristica || '').trim(),
+              beneficio_real: String(b?.beneficio_real || '').trim(),
+            }))
+          : fallbackStrategy.beneficios_tabela,
+      beneficios_3_frases:
+        Array.isArray(parsed.beneficios_3_frases) && parsed.beneficios_3_frases.length > 0
+          ? parsed.beneficios_3_frases.slice(0, 3).map((s) => String(s || '').trim()).filter(Boolean)
+          : fallbackStrategy.beneficios_3_frases,
+      beneficio_destaque:
+        String(parsed.beneficio_destaque || '').trim() || fallbackStrategy.beneficio_destaque,
+      titulos_seo: cleanTitles.length >= 3 ? cleanTitles : fallbackStrategy.titulos_seo,
+      top_3_titulos_explicados:
+        Array.isArray(parsed.top_3_titulos_explicados) && parsed.top_3_titulos_explicados.length > 0
+          ? parsed.top_3_titulos_explicados.slice(0, 3).map((t: Record<string, unknown>) => ({
+              titulo: truncateSeoTitle60(String(t?.titulo || '')),
+              por_que_funciona: String(t?.por_que_funciona || '').trim(),
+            }))
+          : fallbackStrategy.top_3_titulos_explicados,
+      descricao_pronta:
+        String(parsed.descricao_pronta || '').trim() || fallbackStrategy.descricao_pronta,
+      comparativo_honesto:
+        Array.isArray(parsed.comparativo_honesto) && parsed.comparativo_honesto.length > 0
+          ? parsed.comparativo_honesto.slice(0, 6).map((c: Record<string, unknown>) => ({
+              criterio: String(c?.criterio || '').trim(),
+              meu_produto: String(c?.meu_produto || '').trim(),
+              outras_opcoes: String(c?.outras_opcoes || '').trim(),
+            }))
+          : fallbackStrategy.comparativo_honesto,
+      comparativo_frase_fechamento:
+        String(parsed.comparativo_frase_fechamento || '').trim() ||
+        fallbackStrategy.comparativo_frase_fechamento,
+      plano_teste_ab:
+        Array.isArray(parsed.plano_teste_ab) && parsed.plano_teste_ab.length > 0
+          ? parsed.plano_teste_ab.slice(0, 4).map((p: Record<string, unknown>, idx: number) => ({
+              ordem: Number(p?.ordem || idx + 1),
+              variacao_isolada: String(p?.variacao_isolada || 'Título').trim(),
+              o_que_testar: String(p?.o_que_testar || '').trim(),
+              metrica_observar: String(p?.metrica_observar || '').trim(),
+              dias_teste: Math.max(1, Math.round(Number(p?.dias_teste) || 7)),
+            }))
+          : fallbackStrategy.plano_teste_ab,
+      placar_batalha: {
+        nota_novo_anuncio: Number(
+          (parsed.placar_batalha as Record<string, unknown> | undefined)?.nota_novo_anuncio ?? 9.0
+        ),
+        nota_concorrente: Number(
+          (parsed.placar_batalha as Record<string, unknown> | undefined)?.nota_concorrente ??
+            (linkConcorrente ? 6.8 : 0)
+        ),
+        veredito: String(
+          (parsed.placar_batalha as Record<string, unknown> | undefined)?.veredito ||
+            'Anúncio estruturado com SEO técnico real e quebra de objeções superiores.'
+        ).trim(),
+        vantagens_novo: Array.isArray(
+          (parsed.placar_batalha as Record<string, unknown> | undefined)?.vantagens_novo
+        )
+          ? (
+              (parsed.placar_batalha as Record<string, unknown>).vantagens_novo as unknown[]
+            )
+              .slice(0, 4)
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          : fallbackStrategy.placar_batalha.vantagens_novo,
+      },
+    };
+
+    const qualidadeScore: AdFactoryQualityScoreBreakdown =
+      calculateAdFactoryQualityScore({
+        produto,
+        strategy,
+        realKeywords: realKeywords.map((k) => k.keyword),
+        garantiasBrindes,
+        faixaPreco,
+        hasCompetitorLink: Boolean(linkConcorrente),
+      });
+
+    res.status(200).json({
+      strategy,
+      qualidadeScore,
+      realKeywords,
+      competitorSnapshot,
+    });
+  } catch {
+    const qualidadeScore = calculateAdFactoryQualityScore({
+      produto,
+      strategy: fallbackStrategy,
+      realKeywords: realKeywords.map((k) => k.keyword),
+      garantiasBrindes,
+      faixaPreco,
+      hasCompetitorLink: Boolean(linkConcorrente),
+    });
+    res.status(200).json({
+      strategy: fallbackStrategy,
+      qualidadeScore,
+      realKeywords,
+      competitorSnapshot,
+    });
+  }
+}
+
+async function handleAdFactorySave(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    produto?: unknown;
+    tituloEscolhido?: unknown;
+    descricaoPronta?: unknown;
+    notaComparacao?: unknown;
+    pontuacaoSeoQualidade?: unknown;
+  };
+
+  const produto = typeof body.produto === 'string' ? body.produto.trim() : '';
+  const tituloEscolhido =
+    typeof body.tituloEscolhido === 'string' ? body.tituloEscolhido.trim() : '';
+  const descricaoPronta =
+    typeof body.descricaoPronta === 'string' ? body.descricaoPronta.trim() : '';
+  const notaComparacao =
+    typeof body.notaComparacao === 'string' ? body.notaComparacao.trim() : 'Autoavaliação';
+  const pontuacaoRaw = Number(body.pontuacaoSeoQualidade);
+  const pontuacaoSeoQualidade = Number.isFinite(pontuacaoRaw)
+    ? Math.max(0, Math.min(100, Math.round(pontuacaoRaw)))
+    : 0;
+
+  if (!produto || !tituloEscolhido) {
+    res.status(400).json({
+      error: 'Produto e Título Escolhido são obrigatórios para salvar em Anuncios_Salvos.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_ANUNCIOS_SALVOS,
+      HEADERS_ANUNCIOS_SALVOS
+    );
+
+    const { dateTimeBr } = getBrasiliaDateParts();
+    await appendSheetRows(accessToken, spreadsheetId, TAB_ANUNCIOS_SALVOS, [
+      [
+        user.usuario,
+        dateTimeBr,
+        produto,
+        tituloEscolhido,
+        descricaoPronta,
+        notaComparacao,
+        pontuacaoSeoQualidade,
+      ],
+    ]);
+
+    res.status(200).json({
+      ok: true,
+      message: `Anúncio salvo na aba Anuncios_Salvos com Pontuação SEO/Qualidade ${pontuacaoSeoQualidade}/100!`,
+      savedScore: pontuacaoSeoQualidade,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível salvar na aba Anuncios_Salvos.',
+    });
+  }
+}
+
+async function handleAdRescueAnalyze(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    url?: unknown;
+    titulo?: unknown;
+    preco?: unknown;
+    fotos?: unknown;
+    visitas30d?: unknown;
+    vendas30d?: unknown;
+    full?: unknown;
+    catalogo?: unknown;
+    descricaoAtual?: unknown;
+    suspeita?: unknown;
+  };
+
+  const url = typeof body.url === 'string' ? body.url.trim() : '';
+  let titulo = typeof body.titulo === 'string' ? body.titulo.trim() : '';
+  let preco = Math.max(0, Number(body.preco) || 0);
+  let fotos = Math.max(0, Math.round(Number(body.fotos) || 0));
+  const visitas30d = Math.max(0, Math.round(Number(body.visitas30d) || 0));
+  const vendas30d = Math.max(0, Math.round(Number(body.vendas30d) || 0));
+  let full = Boolean(body.full);
+  let catalogo = Boolean(body.catalogo);
+  let descricaoAtual =
+    typeof body.descricaoAtual === 'string' ? body.descricaoAtual.trim() : '';
+  const suspeita = typeof body.suspeita === 'string' ? body.suspeita.trim() : '';
+
+  if (url && !isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({
+      error:
+        'URL bloqueada: informe apenas um link real brasileiro (.com.br — mercadolivre.com.br, shopee.com.br ou magazineluiza.com.br).',
+    });
+    return;
+  }
+
+  if (!url && !titulo) {
+    res.status(400).json({
+      error:
+        'Cole o Link (URL .com.br) do anúncio ou informe o título manual para executar o diagnóstico.',
+    });
+    return;
+  }
+
+  let marketplace: AdRescueDiagnosisResult['listing']['marketplace'] = 'Manual';
+  let fonteDados = 'Dados Manuais Informados';
+
+  if (url) {
+    const scraped = await scrapeBrazilListingDetails(url);
+    if (scraped) {
+      marketplace = scraped.marketplace;
+      if (!titulo || titulo.length < 4 || isGenericMarketplaceTitle(titulo)) {
+        titulo = isGenericMarketplaceTitle(scraped.titulo)
+          ? extractProductSlugTitleFromUrl(url)
+          : scraped.titulo;
+      }
+      if (preco <= 0 && scraped.preco > 0) preco = scraped.preco;
+      if (fotos <= 0 && scraped.fotos > 0) fotos = scraped.fotos;
+      full = full || scraped.full;
+      catalogo = catalogo || scraped.catalogo;
+      if (!descricaoAtual && scraped.descricao) descricaoAtual = scraped.descricao;
+      fonteDados = scraped.fonteDados;
+    }
+  }
+  if (url && (!titulo || isGenericMarketplaceTitle(titulo))) {
+    titulo = extractProductSlugTitleFromUrl(url);
+  }
+
+  // Pesquisa concorrência direta no mercado brasileiro para o título identificado
+  const cleanSearchTerms = titulo
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 1)
+    .slice(0, 6)
+    .join(' ');
+  const targetPlatform: RadarPlatformTab =
+    marketplace === 'Shopee'
+      ? 'shopee'
+      : marketplace === 'Magalu'
+        ? 'magalu'
+        : marketplace === 'Mercado Livre'
+          ? 'mercadolivre'
+          : 'todos';
+
+  let concorrentesDiretos: AdRescueDiagnosisResult['listing']['concorrentesDiretos'] = [];
+  let precoMedioConcorrencia = 0;
+  let precoMinConcorrencia = 0;
+  let posicaoEstimada: number | null = null;
+
+  if (cleanSearchTerms.length >= 3) {
+    const radarComp = await executeBrazilRadarQuery(
+      cleanSearchTerms,
+      targetPlatform,
+      false
+    );
+    const compPrices = radarComp.items
+      .map((i) => i.preco)
+      .filter((p) => p > 0);
+    if (compPrices.length > 0) {
+      precoMinConcorrencia = Math.min(...compPrices);
+      precoMedioConcorrencia = Number(
+        (compPrices.reduce((acc, p) => acc + p, 0) / compPrices.length).toFixed(2)
+      );
+    }
+    if (url) {
+      const urlNorm = url.split('?')[0].replace(/\/+$/, '').toLowerCase();
+      const idxPos = radarComp.items.findIndex(
+        (i) => i.url.split('?')[0].replace(/\/+$/, '').toLowerCase() === urlNorm
+      );
+      if (idxPos >= 0) {
+        posicaoEstimada = idxPos + 1;
+      } else if (radarComp.items.length > 0) {
+        posicaoEstimada = radarComp.items.length + 5;
+      }
+    }
+    concorrentesDiretos = radarComp.items.slice(0, 6).map((c) => ({
+      titulo: c.titulo,
+      vendedor: c.vendedor,
+      preco: c.preco,
+      full: c.full,
+      catalogo: c.catalogo,
+      url: c.url,
+    }));
+  }
+
+  const ai = getServerGeminiClient();
+  const keywordResearch = await researchBrazilProductKeywords(
+    cleanSearchTerms || titulo,
+    ai,
+    titulo
+  );
+
+  const fallbackResult = buildFallbackAdRescueDiagnosis({
+    url,
+    marketplace,
+    titulo,
+    preco,
+    fotos: fotos || 4,
+    posicaoEstimada,
+    full,
+    catalogo,
+    visitas30d,
+    vendas30d,
+    precoMedioConcorrencia,
+    precoMinConcorrencia,
+    concorrentesDiretos,
+    fonteDados,
+    palavrasChaveReais: keywordResearch.searchKeywordsList.slice(0, 10),
+  });
+
+  if (!ai) {
+    res.status(200).json({ diagnosis: fallbackResult });
+    return;
+  }
+
+  const compSummary =
+    concorrentesDiretos.length > 0
+      ? concorrentesDiretos
+          .map(
+            (c, i) =>
+              `${i + 1}. ${c.titulo} | R$ ${c.preco.toFixed(2)} | Full=${c.full ? 'Sim' : 'Não'} | Catálogo=${c.catalogo ? 'Sim' : 'Não'}`
+          )
+          .join('\n')
+      : 'Sem concorrentes diretos capturados na busca pública.';
+
+  const kwRescueSummary =
+    keywordResearch.searchKeywordsList.length > 0
+      ? keywordResearch.searchKeywordsList.slice(0, 14).join(', ')
+      : 'Use exclusivamente os termos técnicos literais do anúncio real.';
+  const forbiddenTermsDisplay = FORBIDDEN_GENERIC_SEO_TERMS.slice(0, 16).join(', ');
+
+  const prompt = `
+Você é um especialista sênior em recuperação de anúncios e SEO técnico de e-commerce no Brasil.
+Diagnostique por que o anúncio abaixo está vendendo pouco e entregue alterações ESTRATÉGICAS PRONTAS para copiar e colar.
+
+REGRA CRÍTICA DE SEO TÉCNICO REAL:
+- PROIBIDO inventar especificações que não existam no anúncio ou ficha do produto.
+- PROIBIDO usar adjetivos genéricos e vazios como: ${forbiddenTermsDisplay}.
+- Use prioritariamente as palavras-chave REAIS de busca no Brasil listadas abaixo.
+
+DADOS REAIS DO ANÚNCIO:
+- URL: ${url || 'Não informada (modo manual)'}
+- Marketplace: ${marketplace}
+- Título Atual: ${titulo}
+- Preço Atual: R$ ${preco.toFixed(2)}
+- Fotos detectadas: ${fotos || 4}
+- Posição estimada na busca: ${posicaoEstimada ?? 'Fora do Top 20'}
+- Envio Full: ${full ? 'Sim' : 'Não'}
+- Catálogo / Buy Box: ${catalogo ? 'Sim' : 'Não'}
+- Visitas 30d: ${visitas30d} | Vendas 30d: ${vendas30d}
+- Preço Médio Concorrência Direta: R$ ${precoMedioConcorrencia.toFixed(2)} (Mín: R$ ${precoMinConcorrencia.toFixed(2)})
+- Descrição Atual: ${descricaoAtual || 'Não informada'}
+- Suspeita do Vendedor: ${suspeita || 'Não informada'}
+
+PALAVRAS-CHAVE REAIS DE BUSCA NO BRASIL PARA ESTE PRODUTO:
+${kwRescueSummary}
+
+CONCORRÊNCIA DIRETA ENCONTRADA NO BRASIL:
+${compSummary}
+
+REGRAS DE RESPOSTA (APENAS JSON VÁLIDO):
+{
+  "gargalosDetectados": ["Tráfego/SEO", "Preço fora da faixa", "Falta de Full/Catálogo", "Quebra de Objeções"],
+  "gargaloPrincipal": "Tráfego/SEO" | "Preço fora da faixa" | "Falta de Full/Catálogo" | "Quebra de Objeções",
+  "diagnosticoResumo": "Explicação objetiva em 3 frases diagnosticando o motivo exato das poucas vendas frente à concorrência brasileira.",
+  "palavrasChaveReais": ["termo real 1", "termo real 2", "termo real 3"],
+  "novosTitulosSeo": [ "Título técnico <= 60 chars sem adjetivos genéricos", "Título 2", "Título 3", "Título 4" ],
+  "novaAbertura": "Texto limpo de quebra de objeção pronto para copiar e colar no topo da descrição (parágrafo direto + lista com marcadores simples • ). PROIBIDO incluir numerações ou rótulos internos como '1. GANCHO', '2. FICHA TÉCNICA' ou '3. QUEBRA DE OBJEÇÕES'.",
+  "novaDescricaoCompleta": "Descrição estratégica completa e limpa pronta para copiar e colar usando parágrafos naturais e tópicos simples com marcador • (especificações técnicas reais, perguntas e respostas e garantia no Brasil). PROIBIDO incluir numerações ou rótulos internos como '1. GANCHO', '2. FICHA TÉCNICA', '3. QUEBRA DE OBJEÇÕES' ou '4. GARANTIA E CTA'.",
+  "precoSugerido": 0.00,
+  "justificativaPreco": "Por que este preço em R$ destrava conversão e competitividade.",
+  "checklistMelhoria": [ "Ação prática 1", "Ação prática 2", "Ação prática 3", "Ação prática 4", "Ação prática 5" ]
+}
+`.trim();
+
+  try {
+    const { response } = await generateGeminiContentWithCascade(ai, {
+      contents: prompt,
+      systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda apenas em JSON válido em português do Brasil sem adjetivos genéricos, sem rótulos internos (1. GANCHO, 2. FICHA TÉCNICA, 3. QUEBRA DE OBJEÇÕES) e sem dados inventados.`,
+    });
+    const parsed = extractJsonObjectFromText(response.text || '');
+    if (!parsed) {
+      res.status(200).json({ diagnosis: fallbackResult });
+      return;
+    }
+
+    const validTags: AdRescueBottleneckTag[] = [
+      'Tráfego/SEO',
+      'Preço fora da faixa',
+      'Falta de Full/Catálogo',
+      'Quebra de Objeções',
+    ];
+    const parsedTags = Array.isArray(parsed.gargalosDetectados)
+      ? parsed.gargalosDetectados
+          .map((t) => String(t || '').trim() as AdRescueBottleneckTag)
+          .filter((t) => validTags.includes(t))
+      : [];
+    const gargalosDetectados =
+      parsedTags.length > 0 ? parsedTags : fallbackResult.gargalosDetectados;
+    const rawPrincipal = String(parsed.gargaloPrincipal || '').trim() as AdRescueBottleneckTag;
+    const gargaloPrincipal = validTags.includes(rawPrincipal)
+      ? rawPrincipal
+      : gargalosDetectados[0];
+
+    const novosTitulosSeo = Array.isArray(parsed.novosTitulosSeo)
+      ? parsed.novosTitulosSeo
+          .slice(0, 5)
+          .map((t) => truncateSeoTitle60(String(t || '')))
+          .filter((t) => t.length >= 10)
+      : [];
+
+    const palavrasChaveReais = Array.isArray(parsed.palavrasChaveReais)
+      ? parsed.palavrasChaveReais
+          .slice(0, 12)
+          .map((k) => String(k || '').trim())
+          .filter((k) => k.length >= 2 && detectGenericSeoAdjectives(k).length === 0)
+      : [];
+
+    const precoSugeridoParsed = parsePriceNumber(parsed.precoSugerido);
+    const cleanedNovaAbertura =
+      cleanAdRescueCopyText(String(parsed.novaAbertura || '')) ||
+      fallbackResult.alteracoesProntas.novaAbertura;
+    const cleanedNovaDescricaoCompleta =
+      cleanAdRescueCopyText(String(parsed.novaDescricaoCompleta || '')) ||
+      fallbackResult.alteracoesProntas.novaDescricaoCompleta;
+
+    const diagnosis: AdRescueDiagnosisResult = {
+      listing: fallbackResult.listing,
+      gargalosDetectados,
+      gargaloPrincipal,
+      diagnosticoResumo:
+        String(parsed.diagnosticoResumo || '').trim() ||
+        fallbackResult.diagnosticoResumo,
+      palavrasChaveReais:
+        palavrasChaveReais.length > 0
+          ? palavrasChaveReais
+          : fallbackResult.palavrasChaveReais,
+      alteracoesProntas: {
+        novosTitulosSeo:
+          novosTitulosSeo.length > 0
+            ? novosTitulosSeo
+            : fallbackResult.alteracoesProntas.novosTitulosSeo,
+        novaAbertura: cleanedNovaAbertura,
+        novaDescricaoCompleta: cleanedNovaDescricaoCompleta,
+        precoSugerido:
+          precoSugeridoParsed > 0
+            ? precoSugeridoParsed
+            : fallbackResult.alteracoesProntas.precoSugerido,
+        justificativaPreco:
+          String(parsed.justificativaPreco || '').trim() ||
+          fallbackResult.alteracoesProntas.justificativaPreco,
+        checklistMelhoria:
+          Array.isArray(parsed.checklistMelhoria) &&
+          parsed.checklistMelhoria.length > 0
+            ? parsed.checklistMelhoria
+                .slice(0, 7)
+                .map((c) => String(c || '').trim())
+                .filter(Boolean)
+            : fallbackResult.alteracoesProntas.checklistMelhoria,
+      },
+    };
+
+    res.status(200).json({ diagnosis });
+  } catch {
+    res.status(200).json({ diagnosis: fallbackResult });
+  }
+}
+
+async function handleForceCollectNow(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_HISTORICO_HORA,
+      HEADERS_HISTORICO_HORA
+    );
+
+    const [configRows, historyRows, catalogoRows] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CONFIGURACAO),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_HISTORICO_HORA),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+    ]);
+
+    const userNorm = user.usuario.toLowerCase();
+    const userConfig = configRows.filter(
+      (r) => String(r.Usuario || '').trim().toLowerCase() === userNorm && String(r.URL || '').trim()
+    );
+
+    if (userConfig.length === 0) {
+      res.status(400).json({
+        error: 'Nenhum anúncio cadastrado na aba Configuracao para coletar agora.',
+      });
+      return;
+    }
+
+    const { dateTimeBr, isoDateBr } = getBrasiliaDateParts();
+    const userHistory = historyRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .sort((a, b) => String(a.Data_Hora || '').localeCompare(String(b.Data_Hora || '')));
+
+    const rowsToAppend: Array<Array<string | number>> = [];
+    const targetConfigs = userConfig.slice(0, 15);
+
+    for (let i = 0; i < targetConfigs.length; i += 4) {
+      const chunk = targetConfigs.slice(i, i + 4);
+      const scrapedBatch = await Promise.all(
+        chunk.map(async (cfg) => {
+          const url = String(cfg.URL || '').trim();
+          const scraped = isAllowedBrazilMarketplaceUrl(url)
+            ? await scrapeBrazilListingDetails(url)
+            : null;
+          return { cfg, scraped };
+        })
+      );
+
+      for (const { cfg, scraped } of scrapedBatch) {
+        const url = String(cfg.URL || '').trim();
+        const tipoRaw = String(cfg.Tipo || '').trim().toLowerCase();
+        const tipo = tipoRaw === 'concorrente' ? 'Concorrente' : 'Meu Anuncio';
+        const grupoProduto = String(cfg.Grupo_Produto || '').trim() || 'Grupo';
+        const marketplace = normalizeMarketplaceName(
+          String(cfg.Marketplace || ''),
+          url
+        );
+
+        const matchingHistory = userHistory.filter(
+          (h) =>
+            String(h.Grupo_Produto || '').trim().toLowerCase() ===
+              grupoProduto.toLowerCase() &&
+            (tipo === 'Concorrente'
+              ? String(h.Tipo || '').trim().toLowerCase() === 'concorrente'
+              : String(h.Tipo || '').trim().toLowerCase() !== 'concorrente')
+        );
+        const prevRow = matchingHistory[matchingHistory.length - 1];
+        const prevPrice = parseSheetNum(prevRow?.Preco, 0);
+        const prevStock = Math.max(0, Math.round(parseSheetNum(prevRow?.Estoque_Atual, 0)));
+        const prevAccum = matchingHistory
+          .filter((h) => String(h.Data_Hora || '').slice(0, 10) === isoDateBr)
+          .reduce(
+            (sum, h) => sum + Math.max(0, Math.round(parseSheetNum(h.Vendas_na_Hora, 0))),
+            0
+          );
+
+        const titulo =
+          (scraped?.titulo && !isGenericMarketplaceTitle(scraped.titulo)
+            ? scraped.titulo
+            : String(prevRow?.Titulo || '').trim()) ||
+          extractProductSlugTitleFromUrl(url) ||
+          `${grupoProduto} — ${marketplace}`;
+        const preco =
+          scraped && scraped.preco > 0
+            ? scraped.preco
+            : prevPrice > 0
+              ? prevPrice
+              : 0;
+        const estoqueAtual =
+          scraped && scraped.estoqueEstimado > 0 ? scraped.estoqueEstimado : prevStock;
+        const variacaoEstoque =
+          prevStock > 0 && estoqueAtual > 0 && prevStock > estoqueAtual
+            ? prevStock - estoqueAtual
+            : 0;
+        const vendas30d =
+          scraped && scraped.vendasEstimadas > 0
+            ? scraped.vendasEstimadas
+            : Math.max(0, Math.round(parseSheetNum(prevRow?.Vendas_30d, 0)));
+        const vendasNaHora = variacaoEstoque;
+        const vendasAcumDia =
+          prevAccum + vendasNaHora > 0
+            ? prevAccum + vendasNaHora
+            : vendas30d > 0
+              ? Math.max(1, Math.round(vendas30d / 30))
+              : 0;
+        const fullFlag = scraped ? scraped.full : prevRow ? isFlagSim(prevRow.Full) : false;
+        const catFlag = scraped
+          ? scraped.catalogo
+          : prevRow
+            ? isFlagSim(prevRow.Catalogo)
+            : false;
+        const nota =
+          scraped && scraped.nota > 0
+            ? scraped.nota
+            : parseSheetNum(prevRow?.Nota, 4.8);
+        const fotosQtd =
+          scraped && scraped.fotos > 0
+            ? scraped.fotos
+            : Math.max(1, Math.round(parseSheetNum(prevRow?.Qtd_Fotos, 4)));
+        const econ = estimateCompetitorCategoryAndEconomics({
+          titulo,
+          url,
+          preco,
+          marketplace,
+          full: fullFlag,
+          catalogo: catFlag,
+          parcelamento: scraped?.parcelamento,
+          freteGratis: scraped?.freteGratis,
+        });
+        const itemId =
+          extractMlbItemIdFromUrl(url) ||
+          String(prevRow?.ID_Anuncio || `LIVE-${Buffer.from(url).toString('base64url').slice(0, 8)}`);
+
+        rowsToAppend.push([
+          user.usuario,
+          dateTimeBr,
+          itemId,
+          tipo,
+          grupoProduto,
+          marketplace,
+          titulo,
+          Number(preco.toFixed(2)),
+          estoqueAtual,
+          variacaoEstoque,
+          vendasNaHora,
+          vendasAcumDia,
+          fullFlag ? 'Sim' : 'Nao',
+          catFlag ? 'Sim' : 'Nao',
+          Number(nota.toFixed(1)),
+          0,
+          fotosQtd,
+          econ.categoria,
+          vendas30d,
+          econ.tipoAnuncio,
+          econ.freteGratis ? 'Sim' : 'Nao',
+          econ.parcelamentoTexto,
+          scraped?.vendedor || String(prevRow?.Vendedor || '').trim() || `${marketplace} Brasil`,
+        ]);
+      }
+    }
+
+    if (rowsToAppend.length > 0) {
+      await appendSheetRows(accessToken, spreadsheetId, TAB_HISTORICO_HORA, rowsToAppend);
+    }
+
+    const updatedHistoryRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_HISTORICO_HORA
+    );
+    const { listings, storeCompetitors, favorites, catalogAudits } =
+      buildUserWorkspaceModels({
+        usuario: user.usuario,
+        configRows,
+        historyRows: updatedHistoryRows,
+        catalogoRows,
+      });
+    const summary = buildExecutiveSummaryData(listings, storeCompetitors);
+
+    res.status(200).json({
+      ok: true,
+      collectedCount: rowsToAppend.length,
+      collectedAtBr: dateTimeBr,
+      listings,
+      storeCompetitors,
+      favorites,
+      catalogAudits,
+      summary,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao executar coleta imediata nas URLs brasileiras.',
+    });
+  }
+}
+
+async function handlePlatformPeak(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { platform?: unknown; termo?: unknown };
+  const platform = parseRadarPlatform(body.platform);
+  const termo = typeof body.termo === 'string' ? body.termo.trim() : '';
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const [configRows, historyRows, catalogoRows] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CONFIGURACAO),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_HISTORICO_HORA),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+    ]);
+
+    const { listings } = buildUserWorkspaceModels({
+      usuario: user.usuario,
+      configRows,
+      historyRows,
+      catalogoRows,
+    });
+
+    const { hourlySales, totalVendas } = buildHourlyPlatformSalesSeries(
+      listings,
+      platform,
+      termo
+    );
+    const { dateTimeBr } = getBrasiliaDateParts();
+    const tabMeta =
+      RADAR_PLATFORM_TABS.find((t) => t.id === platform) || RADAR_PLATFORM_TABS[0];
+
+    let searchIndices: number[] =
+      platform === 'shopee'
+        ? [14, 9, 5, 4, 5, 9, 18, 30, 44, 58, 66, 70, 72, 74, 72, 68, 66, 70, 82, 95, 100, 96, 70, 36]
+        : platform === 'magalu'
+          ? [8, 5, 3, 3, 4, 8, 16, 32, 50, 66, 78, 82, 74, 72, 76, 74, 70, 66, 76, 88, 96, 90, 56, 24]
+          : [10, 6, 4, 3, 4, 8, 18, 34, 52, 68, 76, 80, 72, 74, 78, 76, 72, 68, 80, 94, 100, 92, 60, 26];
+    let janelaOuro = '19h às 22h';
+    let horarioMenorConcorrencia = '06h às 09h';
+    let resumoEstrategico =
+      totalVendas > 0
+        ? `Cruzamento de ${totalVendas} vendas reais da aba Historico_Hora em ${tabMeta.shortLabel} com curva horária de busca no Brasil.`
+        : `Curva horária estimada de ${tabMeta.shortLabel} no Brasil. Clique em Forçar Coleta Agora ou execute o monitor para cruzar com suas vendas em Historico_Hora.`;
+    let recomendacoesLanceAds: string[] = [
+      'Concentrar orçamento de Ads na janela de maior pico de compras da plataforma no Brasil.',
+      'Manter preço competitivo e estoque abastecido no Full antes dos horários de maior volume.',
+    ];
+    let fonteDados = 'Historico_Hora + Curva Sazonal Brasil (.com.br)';
+
+    const ai = getServerGeminiClient();
+    if (ai) {
+      const salesSummary = hourlySales
+        .map((qty, h) => `${String(h).padStart(2, '0')}h=${qty}`)
+        .join(', ');
+      const prompt = `
+Você é um especialista sênior em comportamento de compradores e tráfego pago de marketplaces no Brasil (${tabMeta.label}).
+Analise o horário de pico de compras no fuso horário de Brasília (BRT, 00h às 23h) para:
+- Plataforma: ${tabMeta.label} (${tabMeta.domainLabel})
+- Produto / Categoria Livre: ${termo || 'Varejo Geral Brasil'}
+- Vendas Reais do Usuário (Historico_Hora): ${salesSummary}
+
+Responda EXCLUSIVAMENTE com um objeto JSON válido (sem markdown):
+{
+  "indicesBusca24h": [12, 8, 5, 4, 4, 8, 18, 32, 48, 62, 70, 74, 68, 72, 76, 74, 70, 66, 78, 92, 100, 95, 64, 30], // EXATAMENTE 24 inteiros de 0 a 100 representando intensidade de compra no Brasil por hora (00h..23h)
+  "janelaOuro": "20h às 22h",
+  "horarioMenorConcorrencia": "06h às 08h",
+  "resumoEstrategico": "Resumo objetivo de 2 frases explicando o pico na plataforma no Brasil.",
+  "recomendacoesLanceAds": ["Ação prática 1 para Ads/Oferta", "Ação prática 2", "Ação prática 3"]
+}
+`.trim();
+
+      try {
+        const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
+          contents: prompt,
+          systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+        });
+        const parsed = extractJsonObjectFromText(response.text || '');
+        if (parsed) {
+          if (Array.isArray(parsed.indicesBusca24h) && parsed.indicesBusca24h.length >= 24) {
+            searchIndices = parsed.indicesBusca24h
+              .slice(0, 24)
+              .map((v) => Math.min(100, Math.max(0, Math.round(Number(v) || 0))));
+          }
+          if (typeof parsed.janelaOuro === 'string' && parsed.janelaOuro.trim()) {
+            janelaOuro = parsed.janelaOuro.trim();
+          }
+          if (
+            typeof parsed.horarioMenorConcorrencia === 'string' &&
+            parsed.horarioMenorConcorrencia.trim()
+          ) {
+            horarioMenorConcorrencia = parsed.horarioMenorConcorrencia.trim();
+          }
+          if (
+            typeof parsed.resumoEstrategico === 'string' &&
+            parsed.resumoEstrategico.trim()
+          ) {
+            resumoEstrategico = parsed.resumoEstrategico.trim();
+          }
+          if (
+            Array.isArray(parsed.recomendacoesLanceAds) &&
+            parsed.recomendacoesLanceAds.length > 0
+          ) {
+            recomendacoesLanceAds = parsed.recomendacoesLanceAds
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+              .slice(0, 4);
+          }
+          fonteDados = `Historico_Hora + Gemini Free Tier (${modelUsed}) (.com.br)`;
+        }
+      } catch {
+        // Mantém curva horária e histórico real caso Gemini esteja em cooldown
+      }
+    }
+
+    const maxSales = Math.max(1, ...hourlySales);
+    const serieHoraria: PlatformPeakHourPoint[] = Array.from({ length: 24 }, (_, h) => {
+      const vendas = hourlySales[h] ?? 0;
+      const indice = searchIndices[h] ?? 0;
+      const vendasNorm = totalVendas > 0 ? Math.round((vendas / maxSales) * 100) : 0;
+      const combined = Math.round(0.45 * vendasNorm + 0.55 * indice);
+      const conversaoRelativaPct = Number(
+        (indice > 0 && vendas > 0 ? Math.min(100, (vendasNorm / indice) * 100) : vendasNorm).toFixed(1)
+      );
+      let recomendacao = 'Manter lance padrão';
+      if (combined >= 78) recomendacao = 'Pico Máximo · Elevar lance Ads + defesa Buy Box';
+      else if (combined >= 50) recomendacao = 'Alta Demanda · Priorizar estoque e preço competitivo';
+      else if (combined <= 20) recomendacao = 'Baixa Concorrência · Janela econômica';
+
+      return {
+        hora: `${String(h).padStart(2, '0')}h`,
+        vendasHistorico: vendas,
+        indiceBuscaBrasil: indice,
+        conversaoRelativaPct,
+        recomendacao,
+      };
+    });
+
+    const bestHourIdx = serieHoraria.reduce(
+      (bestIdx, cur, idx, arr) =>
+        cur.vendasHistorico + cur.indiceBuscaBrasil >
+        arr[bestIdx].vendasHistorico + arr[bestIdx].indiceBuscaBrasil
+          ? idx
+          : bestIdx,
+      0
+    );
+
+    const report: PlatformPeakReport = {
+      platform,
+      termo,
+      horarioPicoPrincipal: `${String(bestHourIdx).padStart(2, '0')}h`,
+      janelaOuro,
+      horarioMenorConcorrencia,
+      totalVendasHistorico: totalVendas,
+      resumoEstrategico,
+      recomendacoesLanceAds,
+      serieHoraria,
+      fonteDados,
+      atualizadoEmBr: dateTimeBr,
+    };
+
+    res.status(200).json({ report });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao calcular Pico de Compradores na Plataforma.',
+    });
+  }
+}
+
+type StorefrontScrapedItem = {
+  idAnuncio: string;
+  titulo: string;
+  preco: number;
+  estoque: number;
+  vendasPeriodo: number;
+  full: boolean;
+  catalogo: boolean;
+  nota: number;
+  qtdFotos: number;
+  url: string;
+};
+
+function parsePreloadedStateProducts(html: string): StorefrontScrapedItem[] {
+  const items: StorefrontScrapedItem[] = [];
+  const stateMatch =
+    html.match(/window\.__PRELOADED_STATE__\s*=\s*(\{[\s\S]*?\})\s*;\s*<\/script>/i) ||
+    html.match(/<script[^>]+id=["']__PRELOADED_STATE__["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!stateMatch?.[1]) return items;
+
+  try {
+    const root = JSON.parse(stateMatch[1]) as Record<string, unknown>;
+    const queue: unknown[] = [root];
+    const seenUrls = new Set<string>();
+    let steps = 0;
+
+    while (queue.length > 0 && steps < 400 && items.length < 30) {
+      steps += 1;
+      const cur = queue.shift();
+      if (!cur || typeof cur !== 'object') continue;
+      if (Array.isArray(cur)) {
+        for (const el of cur) queue.push(el);
+        continue;
+      }
+      const rec = cur as Record<string, unknown>;
+      const rawTitle = cleanExtractedHtmlTitle(String(rec.title || rec.name || ''));
+      const rawUrl = String(rec.permalink || rec.url || '').split('#')[0].trim();
+      const priceObj = rec.price as Record<string, unknown> | undefined;
+      const priceVal = parsePriceNumber(priceObj?.amount ?? priceObj?.price ?? rec.price);
+
+      if (
+        rawTitle &&
+        !isGenericMarketplaceTitle(rawTitle) &&
+        priceVal > 0 &&
+        rawUrl &&
+        isAllowedBrazilMarketplaceUrl(rawUrl) &&
+        !seenUrls.has(normalizeUrlKey(rawUrl))
+      ) {
+        seenUrls.add(normalizeUrlKey(rawUrl));
+        const pics = Array.isArray(rec.pictures) ? rec.pictures.length : 0;
+        const shipping = rec.shipping as Record<string, unknown> | undefined;
+        items.push({
+          idAnuncio:
+            String(rec.id || '').trim() ||
+            extractMlbItemIdFromUrl(rawUrl) ||
+            `CAT-${items.length + 1}`,
+          titulo: rawTitle,
+          preco: priceVal,
+          estoque: Math.max(1, Math.round(Number(rec.available_quantity) || 15)),
+          vendasPeriodo: Math.max(1, Math.round(Number(rec.sold_quantity) || 5)),
+          full: Boolean(
+            shipping?.logistic_type === 'fulfillment' ||
+              String(shipping?.logistic_type || '').toLowerCase().includes('full')
+          ),
+          catalogo: Boolean(rec.catalog_product_id || /\/p\/mlb/i.test(rawUrl)),
+          nota: 4.8,
+          qtdFotos: Math.max(1, Math.min(20, pics || 5)),
+          url: rawUrl,
+        });
+      }
+
+      for (const val of Object.values(rec)) {
+        if (val && typeof val === 'object') {
+          queue.push(val);
+        }
+      }
+    }
+  } catch {
+    // ignore malformed preloaded state
+  }
+  return items;
+}
+
+async function scrapeStorefrontCatalogHtml(
+  storeUrl: string,
+  marketplace: MarketplaceName
+): Promise<StorefrontScrapedItem[]> {
+  if (!isAllowedBrazilMarketplaceUrl(storeUrl)) return [];
+  const custId = extractMercadoLivreCustId(storeUrl);
+  const candidateUrls = [storeUrl];
+  if (custId) {
+    const canonicalCustUrl = `https://lista.mercadolivre.com.br/_CustId_${custId}_NoIndex_True`;
+    if (normalizeUrlKey(canonicalCustUrl) !== normalizeUrlKey(storeUrl)) {
+      candidateUrls.push(canonicalCustUrl);
+    }
+  }
+
+  for (const targetUrl of candidateUrls) {
+    if (!isAllowedBrazilMarketplaceUrl(targetUrl)) continue;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      const resp = await fetch(targetUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          ...BRAZIL_HTTP_HEADERS,
+          Accept: 'text/html,application/xhtml+xml',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok || !isAllowedBrazilMarketplaceUrl(resp.url || targetUrl)) {
+        continue;
+      }
+
+      const html = await resp.text();
+      const items: StorefrontScrapedItem[] = [];
+      const seen = new Set<string>();
+
+      // 1) __PRELOADED_STATE__ SSR state (comum em páginas _CustId_ e busca ML)
+      for (const preItem of parsePreloadedStateProducts(html)) {
+        const key = normalizeUrlKey(preItem.url);
+        if (!seen.has(key)) {
+          seen.add(key);
+          items.push(preItem);
+        }
+      }
+
+      // 2) application/ld+json (Product / ItemList)
+      if (items.length < 25) {
+        const ldMarketplace: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+          marketplace === 'Shopee' || marketplace === 'Magalu'
+            ? marketplace
+            : 'Mercado Livre';
+        const ldItems = parseJsonLdProductsFromHtml(html, ldMarketplace);
+        for (const ld of ldItems) {
+          if (isGenericMarketplaceTitle(ld.titulo)) continue;
+          const key = normalizeUrlKey(ld.url);
+          if (!seen.has(key)) {
+            seen.add(key);
+            items.push({
+              idAnuncio: extractMlbItemIdFromUrl(ld.url) || `CAT-${items.length + 1}`,
+              titulo: ld.titulo,
+              preco: ld.preco,
+              estoque: 20,
+              vendasPeriodo: Math.max(1, ld.vendasEstimadas),
+              full: ld.full,
+              catalogo: ld.catalogo,
+              nota: ld.nota || 4.8,
+              qtdFotos: ld.qtdFotos || 5,
+              url: ld.url,
+            });
+          }
+        }
+      }
+
+      // 3) Cards HTML (.poly-card / .ui-search-layout__item)
+      const cardBlocks = html
+        .split(/class="[^"]*(?:ui-search-layout__item|poly-card|andes-card)[^"]*"/i)
+        .slice(1);
+      for (const block of cardBlocks) {
+        if (items.length >= 25) break;
+        const snippet = block.slice(0, 5000);
+        const linkMatch = snippet.match(
+          /href="(https:\/\/(?:produto|www|articulo)\.mercadolivre\.com\.br\/[^"#?]+(?:\?[^"]*)?)"/i
+        );
+        if (!linkMatch) continue;
+        const rawUrl = linkMatch[1].split('#')[0].trim();
+        if (!isAllowedBrazilMarketplaceUrl(rawUrl) || seen.has(normalizeUrlKey(rawUrl))) {
+          continue;
+        }
+
+        const titleMatch =
+          snippet.match(/class="[^"]*poly-component__title[^"]*"[^>]*>([\s\S]*?)<\/a>/i) ||
+          snippet.match(/class="[^"]*ui-search-item__title[^"]*"[^>]*>([\s\S]*?)<\/h\d>/i) ||
+          snippet.match(/title=["']([^"']{6,140})["']/i);
+        const titulo = titleMatch ? cleanExtractedHtmlTitle(titleMatch[1]) : '';
+        if (titulo.length < 5 || isGenericMarketplaceTitle(titulo)) continue;
+
+        const fracMatch = snippet.match(/andes-money-amount__fraction[^>]*>([\d.]+)</i);
+        const centsMatch = snippet.match(/andes-money-amount__cents[^>]*>(\d{2})</i);
+        const metaPrice = extractHtmlMetaValue(snippet, ['product:price:amount', 'price']);
+        const preco = fracMatch
+          ? parsePriceNumber(`${fracMatch[1]},${centsMatch?.[1] || '00'}`)
+          : parsePriceNumber(metaPrice);
+        if (preco <= 0) continue;
+
+        seen.add(normalizeUrlKey(rawUrl));
+        const ratingMatch = snippet.match(/poly-reviews__rating[^>]*>(\d[.,]\d)</i);
+        const revMatch = snippet.match(/poly-reviews__total[^>]*>\(?([\d.]+)\)?/i);
+        const avaliacoes = revMatch
+          ? Math.max(0, parseInt(revMatch[1].replace(/\./g, ''), 10) || 0)
+          : 0;
+        const imgCount = Math.max(
+          1,
+          Math.min(12, (snippet.match(/<img\b/gi) || []).length || 4)
+        );
+
+        items.push({
+          idAnuncio: extractMlbItemIdFromUrl(rawUrl) || `CAT-${items.length + 1}`,
+          titulo,
+          preco,
+          estoque: 20,
+          vendasPeriodo: Math.max(1, avaliacoes),
+          full: /fulfillment|enviado pelo full/i.test(snippet),
+          catalogo: /\/p\/mlb/i.test(rawUrl),
+          nota: ratingMatch ? parsePriceNumber(ratingMatch[1]) : 4.7,
+          qtdFotos: imgCount,
+          url: rawUrl,
+        });
+      }
+
+      if (items.length === 0 && !custId && /\/p\/|MLB-?\d+/i.test(targetUrl)) {
+        const single = await scrapeBrazilListingDetails(targetUrl);
+        if (single && single.preco > 0 && !isGenericMarketplaceTitle(single.titulo)) {
+          items.push({
+            idAnuncio: extractMlbItemIdFromUrl(targetUrl) || 'CAT-1',
+            titulo: single.titulo,
+            preco: single.preco,
+            estoque: 10,
+            vendasPeriodo: 1,
+            full: single.full,
+            catalogo: single.catalogo,
+            nota: 4.8,
+            qtdFotos: single.fotos,
+            url: single.url,
+          });
+        }
+      }
+
+      if (items.length > 0) return items;
+    } catch {
+      // tenta próxima URL candidata (_CustId_ variação)
+    }
+  }
+
+  return [];
+}
+
+async function handleCatalogImport(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    mode?: unknown;
+    nomeLoja?: unknown;
+    url?: unknown;
+    marketplace?: unknown;
+  };
+
+  const mode =
+    body.mode === 'meu_cust_id'
+      ? 'meu_cust_id'
+      : body.mode === 'meu_catalogo'
+        ? 'meu_catalogo'
+        : 'catalogo_concorrente';
+  const isMyStore = mode === 'meu_catalogo' || mode === 'meu_cust_id';
+  const tipoLoja: 'Minha Loja' | 'Concorrente' = isMyStore
+    ? 'Minha Loja'
+    : 'Concorrente';
+  const tipoCatalogoRow = isMyStore ? 'Minha Loja' : 'Concorrente';
+  const url = String(body.url || '').trim();
+  const custId = extractMercadoLivreCustId(url);
+  const nomeLojaRaw = String(body.nomeLoja || '').trim();
+  const nomeLoja =
+    nomeLojaRaw && !isGenericMarketplaceTitle(nomeLojaRaw)
+      ? nomeLojaRaw
+      : custId
+        ? `${user.usuario} · Loja ID ${custId}`
+        : `${user.usuario} · Catálogo`;
+
+  if (nomeLoja.length < 2) {
+    res.status(400).json({ error: 'Informe o nome da loja / catálogo.' });
+    return;
+  }
+  if (!isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({
+      error:
+        'URL bloqueada: informe apenas link real do Brasil (.com.br — mercadolivre.com.br, shopee.com.br ou magazineluiza.com.br).',
+    });
+    return;
+  }
+
+  const marketplace = normalizeMarketplaceName(
+    String(body.marketplace || ''),
+    url
+  );
+
+  try {
+    let rawItems = await scrapeStorefrontCatalogHtml(url, marketplace);
+
+    const slugHint = extractSearchQueryFromBrazilUrl(url);
+    const ai = getServerGeminiClient();
+    if (ai && rawItems.length < 6) {
+      const domainLabel =
+        marketplace === 'Shopee'
+          ? 'shopee.com.br'
+          : marketplace === 'Magalu'
+            ? 'magazineluiza.com.br'
+            : 'mercadolivre.com.br';
+      const prompt = `
+Você é um especialista em e-commerce Brasil (${domainLabel}).
+Liste os principais produtos representativos do catálogo/loja "${nomeLoja}" (${url})${custId ? ` (Seller CustId: ${custId})` : ''}${slugHint ? ` com contexto "${slugHint}"` : ''} no Brasil em BRL (R$).
+PROIBIDO usar nomes genéricos como "Mercado Livre", "Shopee" ou "Magalu" como título do produto.
+Retorne APENAS um array JSON válido (máximo 15 itens):
+[
+  {
+    "idAnuncio": "MLB...",
+    "titulo": "Título técnico específico do produto em português do Brasil",
+    "preco": 149.90,
+    "estoque": 25,
+    "vendasPeriodo": 120,
+    "full": true,
+    "catalogo": false,
+    "nota": 4.8,
+    "qtdFotos": 6,
+    "url": "${url}"
+  }
+]
+`.trim();
+      try {
+        const { response } = await generateGeminiContentWithCascade(ai, {
+          contents: prompt,
+          systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+        });
+        const arr = extractJsonArrayFromText(response.text || '');
+        const existingUrls = new Set(rawItems.map((i) => normalizeUrlKey(i.url)));
+        for (const entry of arr) {
+          if (!entry || typeof entry !== 'object') continue;
+          const obj = entry as Record<string, unknown>;
+          const rawEntryUrl = String(obj.url || '').trim();
+          const itemUrl = isAllowedBrazilMarketplaceUrl(rawEntryUrl) ? rawEntryUrl : url;
+          const titulo = cleanExtractedHtmlTitle(String(obj.titulo || ''));
+          const preco = parsePriceNumber(obj.preco);
+          const dedupKey = `${normalizeUrlKey(itemUrl)}::${titulo.toLowerCase()}`;
+          if (
+            !titulo ||
+            isGenericMarketplaceTitle(titulo) ||
+            preco <= 0 ||
+            existingUrls.has(dedupKey)
+          ) {
+            continue;
+          }
+          existingUrls.add(dedupKey);
+          rawItems.push({
+            idAnuncio:
+              String(obj.idAnuncio || '').trim() ||
+              extractMlbItemIdFromUrl(itemUrl) ||
+              `CAT-${rawItems.length + 1}`,
+            titulo,
+            preco,
+            estoque: Math.max(0, Math.round(Number(obj.estoque) || 10)),
+            vendasPeriodo: Math.max(0, Math.round(Number(obj.vendasPeriodo) || 0)),
+            full: Boolean(obj.full),
+            catalogo: Boolean(obj.catalogo) || /\/p\/mlb/i.test(itemUrl),
+            nota: Math.min(5, Math.max(0, Number(obj.nota) || 4.7)),
+            qtdFotos: Math.max(1, Math.min(20, Math.round(Number(obj.qtdFotos) || 5))),
+            url: itemUrl,
+          });
+        }
+      } catch {
+        // Mantém itens coletados via HTML caso Gemini falhe
+      }
+    }
+
+    if (rawItems.length === 0) {
+      const platTab: RadarPlatformTab =
+        marketplace === 'Shopee'
+          ? 'shopee'
+          : marketplace === 'Magalu'
+            ? 'magalu'
+            : 'mercadolivre';
+      const fallbackQuery =
+        slugHint || (custId ? `produtos loja ${user.usuario} ${custId}` : nomeLoja);
+      const radarFallback = await executeBrazilRadarQuery(fallbackQuery, platTab, false);
+      rawItems = radarFallback.items
+        .filter((it) => !isGenericMarketplaceTitle(it.titulo))
+        .slice(0, 12)
+        .map((it, idx) => ({
+          idAnuncio: extractMlbItemIdFromUrl(it.url) || `CAT-${idx + 1}`,
+          titulo: it.titulo,
+          preco: it.preco,
+          estoque: 20,
+          vendasPeriodo: Math.max(1, it.vendasEstimadas),
+          full: it.full,
+          catalogo: it.catalogo,
+          nota: it.nota || 4.7,
+          qtdFotos: it.qtdFotos || 5,
+          url: it.url,
+        }));
+    }
+
+    const { dateTimeBr, hourKeyBr } = getBrasiliaDateParts();
+    const audit = buildCatalogAuditBreakdown({
+      storeName: nomeLoja,
+      tipoLoja,
+      marketplace,
+      storeUrl: url,
+      dataHora: dateTimeBr,
+      rawItems,
+    });
+
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    await Promise.all([
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_LOJAS_MONITORADAS,
+        HEADERS_LOJAS_MONITORADAS
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        HEADERS_CATALOGO_LOJAS
+      ),
+    ]);
+
+    await appendSheetRows(accessToken, spreadsheetId, TAB_LOJAS_MONITORADAS, [
+      [user.usuario, nomeLoja, marketplace, url, 'Sim', tipoLoja],
+    ]);
+
+    const rowsToAppend: Array<Array<string | number>> = audit.itens.map((item) => [
+      user.usuario,
+      dateTimeBr,
+      tipoCatalogoRow,
+      nomeLoja,
+      item.idAnuncio,
+      item.titulo,
+      item.preco,
+      item.estoque,
+      item.vendasPeriodo,
+      item.full ? 'Sim' : 'Nao',
+      item.catalogo ? 'Sim' : 'Nao',
+      item.nota,
+      item.tendencia,
+      item.escalabilidade,
+      item.url,
+      item.qtdFotos,
+    ]);
+
+    await appendSheetRows(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS, rowsToAppend);
+
+    // Quando importado em Meus Anúncios (Meu Catálogo ou Link ID da Loja _CustId_), sincroniza itens inéditos em Configuracao + Historico_Hora
+    let importedToListingsCount = 0;
+    if (isMyStore && audit.itens.length > 0) {
+      const existingConfig = await readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_CONFIGURACAO
+      );
+      const userNorm = user.usuario.toLowerCase();
+      const existingKeys = new Set(
+        existingConfig
+          .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+          .map((r) =>
+            `${normalizeFavoriteListingUrl(String(r.URL || ''))}::${String(
+              r.Grupo_Produto || ''
+            )
+              .trim()
+              .toLowerCase()}`
+          )
+      );
+      const configToAppend: Array<Array<string | number>> = [];
+      const historyToAppend: Array<Array<string | number>> = [];
+      const platformDefaultKey =
+        marketplace === 'Shopee'
+          ? 'Shopee CNPJ'
+          : marketplace === 'Magalu'
+            ? 'Magalu'
+            : 'Mercado Livre Clássico (12%)';
+
+      for (const item of audit.itens.slice(0, 15)) {
+        const grupoProduto = item.titulo.slice(0, 60).trim();
+        const key = `${normalizeFavoriteListingUrl(item.url)}::${grupoProduto.toLowerCase()}`;
+        if (!grupoProduto || existingKeys.has(key)) continue;
+        existingKeys.add(key);
+
+        const defs = computePlatformDefaults2026(platformDefaultKey, item.preco || 89.9);
+        const custoEst = Number(((item.preco || 0) * 0.45).toFixed(2));
+        const freteEst = marketplace === 'Mercado Livre' && item.preco >= 79 ? 18 : 0;
+
+        configToAppend.push([
+          user.usuario,
+          'Meu Anuncio',
+          grupoProduto,
+          marketplace,
+          item.url,
+          custoEst,
+          6,
+          defs.comissaoPct,
+          defs.taxaFixa,
+          freteEst,
+        ]);
+
+        historyToAppend.push([
+          user.usuario,
+          dateTimeBr,
+          hourKeyBr,
+          'Meu Anuncio',
+          grupoProduto,
+          marketplace,
+          item.titulo,
+          Number((item.preco || 0).toFixed(2)),
+          Math.max(0, Math.round(item.estoque || 10)),
+          Math.max(0, Math.round(item.vendasPeriodo || 0)),
+          Math.max(0, Math.round(item.vendasPeriodo || 0)),
+          Math.max(0, Math.round(item.vendasPeriodo || 0)),
+          item.full ? 'Sim' : 'Nao',
+          item.catalogo ? 'Sim' : 'Nao',
+          Number((item.nota || 4.8).toFixed(1)),
+          Math.max(0, Math.round(item.vendasPeriodo || 0)),
+        ]);
+      }
+
+      if (configToAppend.length > 0) {
+        await appendSheetRows(accessToken, spreadsheetId, TAB_CONFIGURACAO, configToAppend);
+        await ensureSheetHeaderRowIncludesColumns(
+          accessToken,
+          spreadsheetId,
+          TAB_HISTORICO_HORA,
+          HEADERS_HISTORICO_HORA
+        );
+        await appendSheetRows(accessToken, spreadsheetId, TAB_HISTORICO_HORA, historyToAppend);
+        importedToListingsCount = configToAppend.length;
+      }
+    }
+
+    res.status(201).json({
+      ok: true,
+      audit,
+      savedRowsCount: rowsToAppend.length,
+      importedToListingsCount,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao importar catálogo para a planilha Google Sheets.',
+    });
+  }
+}
+
+async function handleSaveFavorite(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    titulo?: unknown;
+    url?: unknown;
+    marketplace?: unknown;
+    vendedor?: unknown;
+    preco?: unknown;
+    qtdFotos?: unknown;
+    nota?: unknown;
+    full?: unknown;
+    catalogo?: unknown;
+  };
+
+  const url = String(body.url || '').trim();
+  let titulo = String(body.titulo || '').trim();
+  let preco = parsePriceNumber(body.preco);
+  let qtdFotos = Math.round(Number(body.qtdFotos) || 0);
+  let full = Boolean(body.full);
+  let catalogo = Boolean(body.catalogo);
+  const nota = Math.min(5, Math.max(0, Number(body.nota) || 0));
+
+  if (!isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({
+      error:
+        'URL bloqueada: só é possível favoritar links reais brasileiros (.com.br).',
+    });
+    return;
+  }
+
+  if (qtdFotos <= 0 || preco <= 0 || !titulo) {
+    const scraped = await scrapeBrazilListingDetails(url);
+    if (scraped) {
+      if (!titulo) titulo = scraped.titulo;
+      if (preco <= 0 && scraped.preco > 0) preco = scraped.preco;
+      if (qtdFotos <= 0 && scraped.fotos > 0) qtdFotos = scraped.fotos;
+      full = full || scraped.full;
+      catalogo = catalogo || scraped.catalogo;
+    }
+  }
+  qtdFotos = Math.max(1, qtdFotos);
+
+  const marketplace = normalizeMarketplaceName(
+    String(body.marketplace || ''),
+    url
+  );
+  const vendedor = String(body.vendedor || `${marketplace} Brasil`).trim();
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS,
+      HEADERS_CATALOGO_LOJAS
+    );
+
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS
+    );
+    const userNorm = user.usuario.toLowerCase();
+    const normTarget = normalizeFavoriteListingUrl(url);
+    const alreadyExists = existingRows.some(
+      (r) =>
+        String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+        String(r.Tipo || '').trim().toLowerCase() === 'favorito' &&
+        normalizeFavoriteListingUrl(String(r.URL_Produto || '')) === normTarget
+    );
+
+    if (!alreadyExists) {
+      const { dateTimeBr } = getBrasiliaDateParts();
+      const itemId =
+        extractMlbItemIdFromUrl(url) ||
+        `FAV-${Buffer.from(normTarget).toString('base64url').slice(0, 10)}`;
+
+      await appendSheetRows(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS, [
+        [
+          user.usuario,
+          dateTimeBr,
+          'Favorito',
+          vendedor,
+          itemId,
+          titulo || 'Anúncio Favoritado',
+          Number(preco.toFixed(2)),
+          0,
+          0,
+          full ? 'Sim' : 'Nao',
+          catalogo ? 'Sim' : 'Nao',
+          Number(nota.toFixed(1)),
+          'Estável',
+          'Média',
+          url,
+          qtdFotos,
+        ],
+      ]);
+    }
+
+    const updatedCatalogRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS
+    );
+    const { favorites } = buildUserWorkspaceModels({
+      usuario: user.usuario,
+      configRows: [],
+      historyRows: [],
+      catalogoRows: updatedCatalogRows,
+    });
+
+    res.status(201).json({ ok: true, favorites });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar favorito na aba Catalogo_Lojas.',
+    });
+  }
+}
+
+async function handleDeleteFavorite(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { url?: unknown; sheetRow?: unknown };
+  const targetUrl = normalizeFavoriteListingUrl(String(body.url || ''));
+  const reqSheetRow = Number(body.sheetRow);
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const rows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS
+    );
+    const userNorm = user.usuario.toLowerCase();
+
+    const matched = rows.find((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      if (String(r.Tipo || '').trim().toLowerCase() !== 'favorito') return false;
+      if (Number.isFinite(reqSheetRow) && reqSheetRow >= 2) {
+        return Number(r.__sheetRow) === reqSheetRow;
+      }
+      return (
+        targetUrl !== '' &&
+        normalizeFavoriteListingUrl(String(r.URL_Produto || '')) === targetUrl
+      );
+    });
+
+    if (matched && matched.__sheetRow) {
+      await deleteSheetRowByNumber(
+        accessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        Number(matched.__sheetRow)
+      );
+    }
+
+    const updatedCatalogRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS
+    );
+    const { favorites } = buildUserWorkspaceModels({
+      usuario: user.usuario,
+      configRows: [],
+      historyRows: [],
+      catalogoRows: updatedCatalogRows,
+    });
+
+    res.status(200).json({ ok: true, favorites });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao remover favorito da planilha.',
+    });
+  }
+}
+
+type AdsAnalyzeMode =
+  | 'my_listing_url'
+  | 'competitor_listing'
+  | 'store_catalog'
+  | 'search_page_url'
+  | 'internal_search';
+
+interface AdsAnalyzedItem {
+  id: string;
+  titulo: string;
+  vendedor: string;
+  marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu';
+  url: string;
+  preco: number;
+  ticketMedio: number;
+  full: boolean;
+  catalogo: boolean;
+  qtdFotos: number;
+  estoqueEstimado: number;
+  nota: number;
+  categoria: string;
+  tipoAnuncio: 'Clássico' | 'Premium';
+  comissaoPct: number;
+  taxaFixa: number;
+  pesoVolumetricoKg: number;
+  custoEnvioEstimado: number;
+  freteGratis: boolean;
+  parcelamento: string;
+  vendasEstimadas: number;
+  vendasBrutas: number;
+  lucroEstimado: number;
+  visitasEstimadas: number;
+  taxaConversaoPct: number;
+  roasAproximado: number;
+  acosAproximadoPct: number;
+  margemEstimadaPreAdsPct: number;
+  nivelEscalaAds: 'Agressivo' | 'Equilibrado' | 'Conservador';
+  estrategiaCampanha: string;
+}
+
+async function handleAdsAnalyze(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    mode?: unknown;
+    url?: unknown;
+    query?: unknown;
+    platform?: unknown;
+    period?: unknown;
+  };
+  const mode = String(body.mode || '').trim() as AdsAnalyzeMode;
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  const rawQuery = typeof body.query === 'string' ? body.query.trim() : '';
+  const platform = parseRadarPlatform(body.platform);
+  const period: CompetitorPeriodFilter =
+    body.period === 'hoje' ||
+    body.period === '7d' ||
+    body.period === '15d' ||
+    body.period === '30d'
+      ? body.period
+      : '30d';
+
+  if (
+    ![
+      'my_listing_url',
+      'competitor_listing',
+      'store_catalog',
+      'search_page_url',
+      'internal_search',
+    ].includes(mode)
+  ) {
+    res.status(400).json({ error: 'Modo de análise Ads inválido.' });
+    return;
+  }
+
+  if (mode !== 'internal_search') {
+    if (!rawUrl || !isAllowedBrazilMarketplaceUrl(rawUrl)) {
+      res.status(400).json({
+        error:
+          'Informe uma URL válida dos marketplaces brasileiros (.com.br): mercadolivre.com.br, shopee.com.br ou magazineluiza.com.br.',
+      });
+      return;
+    }
+  } else if (rawQuery.length < 2) {
+    res.status(400).json({
+      error: 'Digite pelo menos 2 caracteres para a pesquisa interna de Ads BR.',
+    });
+    return;
+  }
+
+  // 1) Carregar link avulso de Meu Anúncio para cálculo matemático de Margem / ACOS Ideal / ROAS Objetivo
+  if (mode === 'my_listing_url') {
+    const scraped = await scrapeBrazilListingDetails(rawUrl);
+    const detectedMp = detectBrazilMarketplaceFromUrl(rawUrl);
+    const marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+      detectedMp === 'Shopee'
+        ? 'Shopee'
+        : detectedMp === 'Magalu'
+          ? 'Magalu'
+          : 'Mercado Livre';
+
+    const titulo =
+      scraped?.titulo && !isGenericMarketplaceTitle(scraped.titulo)
+        ? scraped.titulo
+        : extractProductSlugTitleFromUrl(rawUrl);
+    const preco = scraped && scraped.preco > 0 ? scraped.preco : 89.9;
+    const full = Boolean(scraped?.full);
+    const catalogo = Boolean(scraped?.catalogo);
+    const fotos = scraped?.fotos || 4;
+    const econ = estimateCompetitorCategoryAndEconomics({
+      titulo,
+      url: rawUrl,
+      preco,
+      marketplace,
+      full,
+      catalogo,
+      parcelamento: scraped?.parcelamento,
+      freteGratis: scraped?.freteGratis,
+    });
+
+    res.status(200).json({
+      mode,
+      item: {
+        titulo,
+        url: rawUrl,
+        marketplace,
+        precoVenda: Number(preco.toFixed(2)),
+        comissaoPct: econ.comissaoPct,
+        taxaFixa: econ.taxaFixa,
+        freteEstimado: econ.custoEnvioEstimado,
+        categoria: econ.categoria,
+        tipoAnuncio: econ.tipoAnuncio,
+        full,
+        catalogo,
+        fotos,
+        estoqueEstimado: scraped?.estoqueEstimado || 18,
+      },
+    });
+    return;
+  }
+
+  // Helper para converter lista bruta em AdsAnalyzedItem[] com taxas reais por categoria e volumetria
+  const enrichItemsWithRoas = (
+    rawItems: Array<{
+      id: string;
+      titulo: string;
+      vendedor: string;
+      marketplace: string;
+      url: string;
+      preco: number;
+      full: boolean;
+      catalogo: boolean;
+      qtdFotos?: number;
+      estoqueEstimado?: number;
+      nota: number;
+      vendasEstimadas: number;
+      parcelamento?: string;
+      freteGratis?: boolean;
+      tipoAnuncio?: 'Clássico' | 'Premium';
+    }>
+  ): AdsAnalyzedItem[] => {
+    const validPrices = rawItems.map((i) => i.preco).filter((p) => p > 0);
+    const avgPrice =
+      validPrices.length > 0
+        ? validPrices.reduce((a, b) => a + b, 0) / validPrices.length
+        : 0;
+
+    return rawItems
+      .filter((it) => it.preco > 0 || it.titulo.length >= 3)
+      .map((it, idx) => {
+        const mp: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+          it.marketplace === 'Shopee'
+            ? 'Shopee'
+            : it.marketplace === 'Magalu'
+              ? 'Magalu'
+              : 'Mercado Livre';
+        const preco = Number((it.preco || 0).toFixed(2));
+        const fotos = Math.max(1, Math.round(it.qtdFotos || 4));
+        const estoque = Math.max(1, Math.round(it.estoqueEstimado || 18));
+        const vendas30dBase = Math.max(1, Math.round(it.vendasEstimadas || 18));
+        const vendasNoPeriodo = scaleCompetitorSalesForPeriod({
+          vendas30d: vendas30dBase,
+          period,
+        });
+
+        const econ = estimateCompetitorCategoryAndEconomics({
+          titulo: it.titulo,
+          url: it.url,
+          preco,
+          marketplace: mp,
+          full: it.full,
+          catalogo: it.catalogo,
+          tipoAnuncio: it.tipoAnuncio,
+          parcelamento: it.parcelamento,
+          freteGratis: it.freteGratis,
+        });
+
+        const approx = estimateCompetitorApproxRoas({
+          preco,
+          marketplace: mp,
+          full: it.full,
+          catalogo: it.catalogo,
+          nota: it.nota,
+          vendasEstimadas: vendas30dBase,
+          precoReferenciaMercado: avgPrice,
+        });
+
+        const vendasBrutas = Number((vendasNoPeriodo * preco).toFixed(2));
+        const lucroEstimado = Number(
+          (vendasNoPeriodo * econ.lucroUnitarioEstimado).toFixed(2)
+        );
+        const convRate = Number(
+          Math.max(
+            1.4,
+            Math.min(
+              7.5,
+              2.4 +
+                (it.full ? 1.2 : 0) +
+                (it.catalogo ? 0.9 : 0) +
+                (fotos >= 6 ? 0.5 : 0) +
+                ((it.nota || 4.7) >= 4.7 ? 0.5 : 0)
+            )
+          ).toFixed(1)
+        );
+        const visitasEstimadas = Math.max(
+          vendasNoPeriodo,
+          Math.round((vendasNoPeriodo / convRate) * 100)
+        );
+
+        return {
+          id: it.id || `ads-item-${idx + 1}`,
+          titulo: it.titulo,
+          vendedor: it.vendedor || `${mp} Brasil`,
+          marketplace: mp,
+          url: it.url,
+          preco,
+          ticketMedio: preco,
+          full: it.full,
+          catalogo: it.catalogo,
+          qtdFotos: fotos,
+          estoqueEstimado: estoque,
+          nota: Number((it.nota || 4.7).toFixed(1)),
+          categoria: econ.categoria,
+          tipoAnuncio: econ.tipoAnuncio,
+          comissaoPct: econ.comissaoPct,
+          taxaFixa: econ.taxaFixa,
+          pesoVolumetricoKg: econ.pesoVolumetricoKg,
+          custoEnvioEstimado: econ.custoEnvioEstimado,
+          freteGratis: econ.freteGratis,
+          parcelamento: econ.parcelamentoTexto,
+          vendasEstimadas: vendasNoPeriodo,
+          vendasBrutas,
+          lucroEstimado,
+          visitasEstimadas,
+          taxaConversaoPct: convRate,
+          ...approx,
+          margemEstimadaPreAdsPct: econ.margemLiquidaEstimadaPct,
+        };
+      });
+  };
+
+  const buildSummary = (
+    items: AdsAnalyzedItem[],
+    label: string,
+    extraHint?: string
+  ) => {
+    const valid = items.filter((i) => i.preco > 0);
+    const precoMedio =
+      valid.length > 0
+        ? Number((valid.reduce((a, i) => a + i.preco, 0) / valid.length).toFixed(2))
+        : 0;
+    const roasAproximadoMedio =
+      items.length > 0
+        ? Number(
+            (items.reduce((a, i) => a + i.roasAproximado, 0) / items.length).toFixed(1)
+          )
+        : 0;
+    const acosAproximadoMedioPct =
+      roasAproximadoMedio > 0
+        ? Number((100 / roasAproximadoMedio).toFixed(1))
+        : 0;
+    const pctFull =
+      items.length > 0
+        ? Number(
+            ((items.filter((i) => i.full).length / items.length) * 100).toFixed(1)
+          )
+        : 0;
+    const pctCatalogo =
+      items.length > 0
+        ? Number(
+            ((items.filter((i) => i.catalogo).length / items.length) * 100).toFixed(1)
+          )
+        : 0;
+    const totalVendasEstimadas = items.reduce(
+      (s, i) => s + i.vendasEstimadas,
+      0
+    );
+    const totalVendasBrutas = Number(
+      items.reduce((s, i) => s + i.vendasBrutas, 0).toFixed(2)
+    );
+    const totalLucroEstimado = Number(
+      items.reduce((s, i) => s + i.lucroEstimado, 0).toFixed(2)
+    );
+
+    let estrategiaGeral =
+      extraHint ||
+      'Cruze preço competitivo com diferenciais visuais para superar o ROAS médio dos líderes.';
+    if (roasAproximadoMedio >= 10) {
+      estrategiaGeral =
+        'Mercado de alta eficiência em Ads (ROAS alto): os líderes combinam Full + Catálogo para baratear o CPC. Entre apenas se sua margem pré-Ads cobrir ACOS <= 12%.';
+    } else if (roasAproximadoMedio >= 7) {
+      estrategiaGeral =
+        'Concorrência moderada em Ads: foque em palavras-chave específicas de cauda longa e melhore 1ª foto/quebra de objeções antes de escalar.';
+    } else if (roasAproximadoMedio > 0) {
+      estrategiaGeral =
+        'Leilão pressionado (ROAS mais apertado): evite lance amplo; priorize kits de ticket maior ou diferenciação orgânica.';
+    }
+
+    return {
+      origemLabel: label,
+      period,
+      totalAnalisado: items.length,
+      precoMedio,
+      roasAproximadoMedio,
+      acosAproximadoMedioPct,
+      pctFull,
+      pctCatalogo,
+      totalVendasEstimadas,
+      totalVendasBrutas,
+      totalLucroEstimado,
+      estrategiaGeral,
+    };
+  };
+
+  // (a) Link de anúncio concorrente
+  if (mode === 'competitor_listing') {
+    const scraped = await scrapeBrazilListingDetails(rawUrl);
+    const detectedMp = detectBrazilMarketplaceFromUrl(rawUrl);
+    const mp: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+      detectedMp === 'Shopee'
+        ? 'Shopee'
+        : detectedMp === 'Magalu'
+          ? 'Magalu'
+          : 'Mercado Livre';
+
+    const slugTitle = extractProductSlugTitleFromUrl(rawUrl);
+    const slugQuery = extractSearchQueryFromBrazilUrl(rawUrl);
+    let titulo =
+      scraped?.titulo && !isGenericMarketplaceTitle(scraped.titulo)
+        ? scraped.titulo
+        : slugTitle;
+    let preco = scraped?.preco || 0;
+
+    if (!preco) {
+      const platTab: RadarPlatformTab =
+        mp === 'Shopee' ? 'shopee' : mp === 'Magalu' ? 'magalu' : 'mercadolivre';
+      const fallbackRadar = await executeBrazilRadarQuery(
+        slugQuery || slugTitle,
+        platTab,
+        false
+      );
+      const firstMatch = fallbackRadar.items[0];
+      if ((!titulo || isGenericMarketplaceTitle(titulo)) && firstMatch?.titulo) {
+        titulo = firstMatch.titulo;
+      }
+      preco = firstMatch?.preco || 89.9;
+    }
+
+    const enriched = enrichItemsWithRoas([
+      {
+        id: extractMlbItemIdFromUrl(rawUrl) || 'comp-1',
+        titulo: titulo && !isGenericMarketplaceTitle(titulo) ? titulo : slugTitle,
+        vendedor: scraped?.vendedor || `${mp} Concorrente`,
+        marketplace: mp,
+        url: rawUrl,
+        preco,
+        full: Boolean(scraped?.full),
+        catalogo: Boolean(scraped?.catalogo),
+        qtdFotos: scraped?.fotos || 4,
+        estoqueEstimado: scraped?.estoqueEstimado || 18,
+        nota: scraped?.nota || 4.7,
+        vendasEstimadas: scraped?.vendasEstimadas || 30,
+        parcelamento: scraped?.parcelamento,
+        freteGratis: scraped?.freteGratis,
+        tipoAnuncio: scraped?.tipoAnuncio,
+      },
+    ]);
+
+    res.status(200).json({
+      mode,
+      items: enriched,
+      summary: buildSummary(enriched, 'Link do Anúncio Concorrente'),
+      groundingUrls: [rawUrl],
+    });
+    return;
+  }
+
+  // (b) Link do catálogo inteiro da loja / cliente
+  if (mode === 'store_catalog') {
+    const detectedMp = detectBrazilMarketplaceFromUrl(rawUrl);
+    const mp: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+      detectedMp === 'Shopee'
+        ? 'Shopee'
+        : detectedMp === 'Magalu'
+          ? 'Magalu'
+          : 'Mercado Livre';
+
+    const catalogScraped = await scrapeStorefrontCatalogHtml(rawUrl, mp);
+    let rawList = catalogScraped.map((it) => ({
+      id: it.idAnuncio,
+      titulo: it.titulo,
+      vendedor: `${mp} (Catálogo)`,
+      marketplace: mp,
+      url: it.url,
+      preco: it.preco,
+      full: it.full,
+      catalogo: it.catalogo,
+      qtdFotos: it.qtdFotos,
+      estoqueEstimado: it.estoque,
+      nota: it.nota,
+      vendasEstimadas: it.vendasPeriodo,
+    }));
+
+    const groundingUrls: string[] = [rawUrl];
+    const slugQuery = extractSearchQueryFromBrazilUrl(rawUrl);
+    if (rawList.length === 0) {
+      const ai = getServerGeminiClient();
+      if (ai) {
+        try {
+          const { response } =
+            await generateGeminiContentWithCascade(ai, {
+              contents: `Liste até 15 produtos representativos da loja/catálogo brasileiro "${rawUrl}" (contexto "${slugQuery}") nos domínios .com.br em BRL (R$). PROIBIDO retornar nome genérico da plataforma como título. Retorne EXCLUSIVAMENTE JSON array: [{"titulo":"...","vendedor":"...","preco":99.9,"url":"${rawUrl}","full":true,"catalogo":true,"qtdFotos":6,"estoqueEstimado":25,"nota":4.8,"vendasEstimadas":40}]`,
+              systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+            });
+          const parsed = extractJsonBlockFromText(response.text || '');
+          if (Array.isArray(parsed)) {
+            rawList = parsed
+              .filter(
+                (x): x is Record<string, unknown> =>
+                  Boolean(x && typeof x === 'object')
+              )
+              .map((x, idx) => ({
+                id: `cat-ai-${idx + 1}`,
+                titulo: String(x.titulo || '').trim(),
+                vendedor: String(x.vendedor || `${mp} Catálogo`).trim(),
+                marketplace: mp,
+                url: isAllowedBrazilMarketplaceUrl(String(x.url || ''))
+                  ? String(x.url)
+                  : rawUrl,
+                preco: parsePriceNumber(x.preco),
+                full: Boolean(x.full),
+                catalogo: Boolean(x.catalogo),
+                qtdFotos: Math.max(1, Math.round(Number(x.qtdFotos) || 5)),
+                estoqueEstimado: Math.max(1, Math.round(Number(x.estoqueEstimado) || 20)),
+                nota: Number(x.nota || 4.6),
+                vendasEstimadas: Math.max(1, Math.round(Number(x.vendasEstimadas) || 10)),
+              }))
+              .filter((x) => !isGenericMarketplaceTitle(x.titulo) && x.preco > 0);
+          }
+        } catch {
+          // fallback tratado abaixo
+        }
+      }
+    }
+
+    if (rawList.length === 0) {
+      const platTab: RadarPlatformTab =
+        mp === 'Shopee' ? 'shopee' : mp === 'Magalu' ? 'magalu' : 'mercadolivre';
+      const fallbackRadar = await executeBrazilRadarQuery(
+        slugQuery || `${mp} mais vendidos`,
+        platTab,
+        false
+      );
+      rawList = fallbackRadar.items.slice(0, 12).map((it) => ({
+        id: it.id,
+        titulo: it.titulo,
+        vendedor: it.vendedor,
+        marketplace: it.marketplace,
+        url: it.url,
+        preco: it.preco,
+        full: it.full,
+        catalogo: it.catalogo,
+        qtdFotos: it.qtdFotos || 5,
+        estoqueEstimado: 20,
+        nota: it.nota,
+        vendasEstimadas: it.vendasEstimadas,
+      }));
+    }
+
+    const enriched = enrichItemsWithRoas(rawList);
+    res.status(200).json({
+      mode,
+      items: enriched,
+      summary: buildSummary(enriched, 'Catálogo Inteiro da Loja / Cliente'),
+      groundingUrls: Array.from(new Set(groundingUrls)).slice(0, 10),
+    });
+    return;
+  }
+
+  // (c) Link de página de pesquisa (.com.br)
+  if (mode === 'search_page_url') {
+    const detectedMp = detectBrazilMarketplaceFromUrl(rawUrl);
+    const platTab: RadarPlatformTab =
+      detectedMp === 'Shopee'
+        ? 'shopee'
+        : detectedMp === 'Magalu'
+          ? 'magalu'
+          : 'mercadolivre';
+    const mpLabel: 'Mercado Livre' | 'Shopee' | 'Magalu' =
+      platTab === 'shopee'
+        ? 'Shopee'
+        : platTab === 'magalu'
+          ? 'Magalu'
+          : 'Mercado Livre';
+
+    const extractedQuery = extractSearchQueryFromBrazilUrl(rawUrl);
+    const scrapedSerp = await scrapeStorefrontCatalogHtml(rawUrl, mpLabel);
+
+    let combinedRaw = scrapedSerp.map((it) => ({
+      id: it.idAnuncio,
+      titulo: it.titulo,
+      vendedor: `${mpLabel} Brasil`,
+      marketplace: mpLabel,
+      url: it.url,
+      preco: it.preco,
+      full: it.full,
+      catalogo: it.catalogo,
+      qtdFotos: it.qtdFotos,
+      estoqueEstimado: it.estoque,
+      nota: it.nota,
+      vendasEstimadas: it.vendasPeriodo,
+    }));
+    const groundingUrls: string[] = [rawUrl];
+
+    if (combinedRaw.length < 6) {
+      const radarRes = await executeBrazilRadarQuery(
+        extractedQuery.length >= 2 ? extractedQuery : `${mpLabel} ofertas`,
+        platTab,
+        true
+      );
+      groundingUrls.push(...radarRes.groundingUrls);
+      const seenUrls = new Set(combinedRaw.map((c) => normalizeFavoriteListingUrl(c.url)));
+      for (const rItem of radarRes.items) {
+        const norm = normalizeFavoriteListingUrl(rItem.url);
+        if (!seenUrls.has(norm)) {
+          seenUrls.add(norm);
+          combinedRaw.push({
+            id: rItem.id,
+            titulo: rItem.titulo,
+            vendedor: rItem.vendedor,
+            marketplace: rItem.marketplace,
+            url: rItem.url,
+            preco: rItem.preco,
+            full: rItem.full,
+            catalogo: rItem.catalogo,
+            qtdFotos: rItem.qtdFotos || 5,
+            estoqueEstimado: 20,
+            nota: rItem.nota,
+            vendasEstimadas: rItem.vendasEstimadas,
+          });
+        }
+      }
+    }
+
+    const enriched = enrichItemsWithRoas(combinedRaw.slice(0, 35));
+    res.status(200).json({
+      mode,
+      extractedQuery,
+      items: enriched,
+      summary: buildSummary(
+        enriched,
+        `Página de Pesquisa (${extractedQuery || mpLabel})`
+      ),
+      groundingUrls: Array.from(new Set(groundingUrls)).slice(0, 10),
+    });
+    return;
+  }
+
+  // (d) Pesquisa interna filtrada por plataforma
+  const radarRes = await executeBrazilRadarQuery(rawQuery, platform, true);
+
+  const enriched = enrichItemsWithRoas(
+    radarRes.items.map((it) => ({
+      id: it.id,
+      titulo: it.titulo,
+      vendedor: it.vendedor,
+      marketplace: it.marketplace,
+      url: it.url,
+      preco: it.preco,
+      full: it.full,
+      catalogo: it.catalogo,
+      qtdFotos: it.qtdFotos || 5,
+      estoqueEstimado: 20,
+      nota: it.nota,
+      vendasEstimadas: it.vendasEstimadas,
+    }))
+  );
+
+  res.status(200).json({
+    mode,
+    query: rawQuery,
+    platform,
+    items: enriched,
+    summary: buildSummary(enriched, `Pesquisa Interna (${rawQuery})`),
+    groundingUrls: radarRes.groundingUrls,
+  });
+}
+
+async function handleRefreshCompetitors(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    targetUrl?: unknown;
+    grupoProduto?: unknown;
+    sourceType?: unknown;
+    storeName?: unknown;
+  };
+  const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+  const targetStore =
+    typeof body.storeName === 'string' ? body.storeName.trim().toLowerCase() : '';
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    await Promise.all([
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_HISTORICO_HORA,
+        HEADERS_HISTORICO_HORA
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        HEADERS_CATALOGO_LOJAS
+      ),
+    ]);
+
+    const [configRows, historyRows, catalogoRows, lojasRows] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CONFIGURACAO),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_HISTORICO_HORA),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_LOJAS_MONITORADAS),
+    ]);
+
+    const userNorm = user.usuario.toLowerCase();
+    const { dateTimeBr } = getBrasiliaDateParts();
+    let refreshedCount = 0;
+
+    // 1) Atualiza concorrentes individuais em Configuracao -> Historico_Hora
+    if (body.sourceType !== 'catalog') {
+      const compConfigs = configRows.filter((r) => {
+        if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+        if (String(r.Tipo || '').trim().toLowerCase() !== 'concorrente') return false;
+        const u = String(r.URL || '').trim();
+        if (!isAllowedBrazilMarketplaceUrl(u)) return false;
+        if (targetUrl) {
+          return normalizeFavoriteListingUrl(u) === normalizeFavoriteListingUrl(targetUrl);
+        }
+        return true;
+      });
+
+      const userHistory = historyRows
+        .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+        .sort((a, b) => String(a.Data_Hora || '').localeCompare(String(b.Data_Hora || '')));
+
+      const rowsToAppend: Array<Array<string | number>> = [];
+      for (const cfg of compConfigs.slice(0, 12)) {
+        const url = String(cfg.URL || '').trim();
+        const grupoProduto = String(cfg.Grupo_Produto || '').trim() || 'Concorrente';
+        const marketplace = normalizeMarketplaceName(
+          String(cfg.Marketplace || ''),
+          url
+        );
+        const scraped = await scrapeBrazilListingDetails(url);
+        if (!scraped) continue;
+
+        const prevRow = [...userHistory]
+          .reverse()
+          .find(
+            (h) =>
+              String(h.Grupo_Produto || '').trim().toLowerCase() ===
+                grupoProduto.toLowerCase() &&
+              String(h.Tipo || '').trim().toLowerCase() === 'concorrente'
+          );
+
+        const prevStock = Math.max(0, Math.round(parseSheetNum(prevRow?.Estoque_Atual, 0)));
+        const newStock = scraped.estoqueEstimado || prevStock;
+        const variacaoEstoque =
+          prevStock > 0 && newStock > 0 && prevStock > newStock
+            ? prevStock - newStock
+            : 0;
+        const vendasDia =
+          variacaoEstoque > 0
+            ? variacaoEstoque
+            : scraped.vendasEstimadas > 0
+              ? Math.max(1, Math.round(scraped.vendasEstimadas / 30))
+              : 0;
+
+        if (cfg.__sheetRow) {
+          await updateSheetRowValues(
+            accessToken,
+            spreadsheetId,
+            TAB_CONFIGURACAO,
+            Number(cfg.__sheetRow),
+            [
+              user.usuario,
+              'Concorrente',
+              grupoProduto,
+              marketplace,
+              url,
+              0,
+              parseSheetNum(cfg.Imposto_Pct, 6),
+              scraped.comissaoPct,
+              scraped.taxaFixa,
+              scraped.custoEnvioEstimado,
+            ]
+          );
+        }
+
+        rowsToAppend.push([
+          user.usuario,
+          dateTimeBr,
+          extractMlbItemIdFromUrl(url) || `COMP-${cfg.__sheetRow || Date.now()}`,
+          'Concorrente',
+          grupoProduto,
+          marketplace,
+          scraped.titulo,
+          scraped.preco > 0 ? scraped.preco : parseSheetNum(prevRow?.Preco, 0),
+          newStock,
+          variacaoEstoque,
+          vendasDia,
+          vendasDia,
+          scraped.full ? 'Sim' : 'Nao',
+          scraped.catalogo ? 'Sim' : 'Nao',
+          scraped.nota,
+          0,
+          scraped.fotos,
+          scraped.categoria,
+          scraped.vendasEstimadas,
+          scraped.tipoAnuncio,
+          scraped.freteGratis ? 'Sim' : 'Nao',
+          scraped.parcelamento,
+          scraped.vendedor,
+        ]);
+        refreshedCount += 1;
+      }
+
+      if (rowsToAppend.length > 0) {
+        await appendSheetRows(accessToken, spreadsheetId, TAB_HISTORICO_HORA, rowsToAppend);
+      }
+    }
+
+    // 2) Atualiza lojas concorrentes em Lojas_Monitoradas / Catalogo_Lojas se solicitado
+    if (body.sourceType === 'catalog' || !targetUrl) {
+      const compStores = lojasRows.filter((r) => {
+        if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+        const tLoja = String(r.Tipo_Loja || '').trim().toLowerCase();
+        if (tLoja !== 'concorrente') return false;
+        if (targetStore) {
+          return String(r.Nome_Loja || '').trim().toLowerCase() === targetStore;
+        }
+        return Boolean(targetUrl) === false;
+      });
+
+      for (const storeRow of compStores.slice(0, 4)) {
+        const sUrl = String(storeRow.URL_Loja || '').trim();
+        const sName = String(storeRow.Nome_Loja || '').trim();
+        const mp = normalizeMarketplaceName(String(storeRow.Marketplace || ''), sUrl);
+        if (!isAllowedBrazilMarketplaceUrl(sUrl)) continue;
+        const freshItems = await scrapeStorefrontCatalogHtml(sUrl, mp);
+        if (freshItems.length > 0) {
+          const audit = buildCatalogAuditBreakdown({
+            storeName: sName,
+            tipoLoja: 'Concorrente',
+            marketplace: mp,
+            storeUrl: sUrl,
+            dataHora: dateTimeBr,
+            rawItems: freshItems,
+          });
+          await appendSheetRows(
+            accessToken,
+            spreadsheetId,
+            TAB_CATALOGO_LOJAS,
+            audit.itens.map((item) => [
+              user.usuario,
+              dateTimeBr,
+              'Concorrente',
+              sName,
+              item.idAnuncio,
+              item.titulo,
+              item.preco,
+              item.estoque,
+              item.vendasPeriodo,
+              item.full ? 'Sim' : 'Nao',
+              item.catalogo ? 'Sim' : 'Nao',
+              item.nota,
+              item.tendencia,
+              item.escalabilidade,
+              item.url,
+              item.qtdFotos,
+            ])
+          );
+          refreshedCount += audit.itens.length;
+        }
+      }
+    }
+
+    const [freshConfig, freshHistory, freshCatalogo] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CONFIGURACAO),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_HISTORICO_HORA),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+    ]);
+
+    const models = buildUserWorkspaceModels({
+      usuario: user.usuario,
+      configRows: freshConfig,
+      historyRows: freshHistory,
+      catalogoRows: freshCatalogo,
+    });
+
+    res.status(200).json({
+      ok: true,
+      refreshedCount,
+      refreshedAtBr: dateTimeBr,
+      ...models,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao atualizar informações reais do concorrente.',
+    });
+  }
+}
+
+async function handleUpdateCatalogCompetitor(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    originalStoreName?: unknown;
+    storeName?: unknown;
+    url?: unknown;
+    marketplace?: unknown;
+  };
+  const origName = String(body.originalStoreName || '').trim();
+  const newName = String(body.storeName || '').trim();
+  const newUrl = String(body.url || '').trim();
+  if (!origName || !newName) {
+    res.status(400).json({ error: 'Informe o nome do concorrente.' });
+    return;
+  }
+  if (newUrl && !isAllowedBrazilMarketplaceUrl(newUrl)) {
+    res.status(400).json({ error: 'URL inválida: use apenas domínios .com.br.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const userNorm = user.usuario.toLowerCase();
+    const origNorm = origName.toLowerCase();
+
+    const [lojasRows, catRows] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_LOJAS_MONITORADAS),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+    ]);
+
+    for (const r of lojasRows) {
+      if (
+        String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+        String(r.Nome_Loja || '').trim().toLowerCase() === origNorm &&
+        r.__sheetRow
+      ) {
+        const mp = normalizeMarketplaceName(
+          String(body.marketplace || r.Marketplace || ''),
+          newUrl || String(r.URL_Loja || '')
+        );
+        await updateSheetRowValues(
+          accessToken,
+          spreadsheetId,
+          TAB_LOJAS_MONITORADAS,
+          Number(r.__sheetRow),
+          [
+            user.usuario,
+            newName,
+            mp,
+            newUrl || String(r.URL_Loja || ''),
+            String(r.Ativo || 'Sim'),
+            String(r.Tipo_Loja || 'Concorrente'),
+          ]
+        );
+      }
+    }
+
+    for (const r of catRows) {
+      if (
+        String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+        String(r.Nome_Loja || '').trim().toLowerCase() === origNorm &&
+        r.__sheetRow
+      ) {
+        await updateSheetRowValues(
+          accessToken,
+          spreadsheetId,
+          TAB_CATALOGO_LOJAS,
+          Number(r.__sheetRow),
+          [
+            user.usuario,
+            String(r.Data_Hora || ''),
+            String(r.Tipo || 'Concorrente'),
+            newName,
+            String(r.ID_Anuncio || ''),
+            String(r.Titulo || ''),
+            parseSheetNum(r.Preco, 0),
+            parseSheetNum(r.Estoque, 0),
+            parseSheetNum(r.Vendas_Periodo, 0),
+            String(r.Full || 'Nao'),
+            String(r.Catalogo || 'Nao'),
+            parseSheetNum(r.Nota, 4.7),
+            String(r.Tendencia || 'Estável'),
+            String(r.Escalabilidade || 'Média'),
+            String(r.URL_Produto || ''),
+            parseSheetNum(r.Qtd_Fotos, 4),
+          ]
+        );
+      }
+    }
+
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível editar o concorrente na planilha.',
+    });
+  }
+}
+
+async function handleDeleteCatalogCompetitor(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { storeName?: unknown };
+  const storeName = String(body.storeName || '').trim();
+  if (!storeName) {
+    res.status(400).json({ error: 'Informe o nome do concorrente para exclusão.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const userNorm = user.usuario.toLowerCase();
+    const storeNorm = storeName.toLowerCase();
+
+    const [catRows, lojasRows] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_CATALOGO_LOJAS),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_LOJAS_MONITORADAS),
+    ]);
+
+    const catRowsToDelete = catRows
+      .filter(
+        (r) =>
+          String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+          String(r.Tipo || '').trim().toLowerCase() === 'concorrente' &&
+          String(r.Nome_Loja || '').trim().toLowerCase() === storeNorm &&
+          r.__sheetRow
+      )
+      .map((r) => Number(r.__sheetRow))
+      .sort((a, b) => b - a);
+
+    for (const rowNum of catRowsToDelete) {
+      await deleteSheetRowByNumber(
+        accessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        rowNum
+      );
+    }
+
+    const lojasRowsToDelete = lojasRows
+      .filter(
+        (r) =>
+          String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+          String(r.Tipo_Loja || '').trim().toLowerCase() === 'concorrente' &&
+          String(r.Nome_Loja || '').trim().toLowerCase() === storeNorm &&
+          r.__sheetRow
+      )
+      .map((r) => Number(r.__sheetRow))
+      .sort((a, b) => b - a);
+
+    for (const rowNum of lojasRowsToDelete) {
+      await deleteSheetRowByNumber(
+        accessToken,
+        spreadsheetId,
+        TAB_LOJAS_MONITORADAS,
+        rowNum
+      );
+    }
+
+    res.status(200).json({
+      ok: true,
+      deletedCatalogRows: catRowsToDelete.length,
+      deletedStoreRows: lojasRowsToDelete.length,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao excluir concorrente da planilha.',
+    });
+  }
+}
+
+function isDisallowedIpAddress(ipStr: string): boolean {
+  const clean = ipStr.trim().toLowerCase();
+  const normalized = clean.startsWith('::ffff:') ? clean.slice(7) : clean;
+  const version = net.isIP(normalized);
+  if (version === 0) return true;
+
+  if (version === 4) {
+    const parts = normalized.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  // IPv6
+  if (
+    normalized === '::' ||
+    normalized === '::1' ||
+    normalized.startsWith('fe80:') ||
+    normalized.startsWith('fc') ||
+    normalized.startsWith('fd') ||
+    normalized.startsWith('ff')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function validateSafeWebhookUrl(
+  rawUrl: string
+): Promise<{ safe: boolean; reason?: string; cleanUrl?: string }> {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) {
+    return { safe: true, cleanUrl: '' };
+  }
+  if (clean.length > 2048) {
+    return { safe: false, reason: 'URL do Webhook excede 2048 caracteres.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return { safe: false, reason: 'Formato de URL inválido para Webhook.' };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { safe: false, reason: 'Webhook aceita apenas protocolo http:// ou https://.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { safe: false, reason: 'Webhook não pode conter credenciais embutidas na URL.' };
+  }
+
+  const host = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '');
+  const blockedHosts = new Set([
+    'localhost',
+    'metadata',
+    'metadata.google.internal',
+    '169.254.169.254',
+  ]);
+  if (
+    !host ||
+    blockedHosts.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return { safe: false, reason: 'Host interno ou reservado bloqueado por segurança (SSRF).' };
+  }
+
+  if (net.isIP(host) !== 0) {
+    if (isDisallowedIpAddress(host)) {
+      return { safe: false, reason: 'IP privado/loopback bloqueado por segurança (SSRF).' };
+    }
+    return { safe: true, cleanUrl: clean };
+  }
+
+  if (!host.includes('.')) {
+    return { safe: false, reason: 'Informe um domínio público válido para o Webhook.' };
+  }
+
+  try {
+    const records = await dns.lookup(host, { all: true });
+    for (const rec of records) {
+      if (isDisallowedIpAddress(rec.address)) {
+        return {
+          safe: false,
+          reason: 'O domínio do Webhook resolve para um IP interno/privado bloqueado.',
+        };
+      }
+    }
+  } catch {
+    // Caso DNS falhe temporariamente, mantém validação de host público válido
+  }
+
+  if (
+    (host === 'ntfy.sh' || host.endsWith('.ntfy.sh')) &&
+    (!parsed.pathname || parsed.pathname === '/')
+  ) {
+    return {
+      safe: false,
+      reason: 'Para ntfy.sh informe o tópico na URL (ex: https://ntfy.sh/seu_topico_unico).',
+    };
+  }
+
+  return { safe: true, cleanUrl: clean };
+}
+
+async function dispatchWebhookHttpPost(
+  webhookUrl: string,
+  payload: Record<string, unknown>,
+  webhookSecret = ''
+): Promise<{ ok: boolean; statusCode: number; detail: string }> {
+  const validation = await validateSafeWebhookUrl(webhookUrl);
+  if (!validation.safe || !validation.cleanUrl) {
+    return {
+      ok: false,
+      statusCode: 400,
+      detail: validation.reason || 'URL de Webhook inválida.',
+    };
+  }
+
+  const cleanUrl = validation.cleanUrl;
+  const parsedUrl = new URL(cleanUrl);
+  const host = parsedUrl.hostname.toLowerCase();
+  const isNtfy = (host === 'ntfy.sh' || host.endsWith('.ntfy.sh')) && parsedUrl.pathname.length > 1;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    let bodyPayload: string;
+    const headers: Record<string, string> = {
+      'User-Agent': 'PetPulse-BI-Webhook/1.0',
+    };
+
+    if (isNtfy) {
+      const titleText = `PetPulse BI · ${String(payload.tipo_alerta || 'Alerta Crítico')}`.replace(/[\r\n]/g, ' ');
+      const lines = [
+        payload.usuario ? `Loja/Usuário: ${String(payload.usuario)}` : '',
+        payload.produto ? `Produto: ${String(payload.produto)}` : '',
+        payload.concorrente ? `Origem: ${String(payload.concorrente)}` : '',
+        payload.mensagem ? `Detalhe: ${String(payload.mensagem)}` : '',
+        payload.data_hora_br ? `Horário (BRT): ${String(payload.data_hora_br)}` : '',
+      ].filter(Boolean);
+      bodyPayload = lines.join('\n');
+      headers['Content-Type'] = 'text/plain; charset=utf-8';
+      headers.Title = titleText;
+      headers.Priority = payload.critico ? 'high' : 'default';
+      headers.Tags = payload.critico ? 'rotating_light,chart_with_downwards_trend' : 'white_check_mark';
+    } else {
+      bodyPayload = JSON.stringify(payload);
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      const secretClean = (webhookSecret || process.env.WEBHOOK_SECRET || '').trim();
+      if (secretClean) {
+        const digest = crypto
+          .createHmac('sha256', secretClean)
+          .update(bodyPayload, 'utf8')
+          .digest('hex');
+        headers['X-PetPulse-Signature'] = `sha256=${digest}`;
+      }
+    }
+
+    const resp = await fetch(cleanUrl, {
+      method: 'POST',
+      headers,
+      body: bodyPayload,
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const respText = (await resp.text()).slice(0, 180);
+    if (resp.ok) {
+      return { ok: true, statusCode: resp.status, detail: respText || 'OK' };
+    }
+    return {
+      ok: false,
+      statusCode: resp.status,
+      detail: `Endpoint retornou HTTP ${resp.status}${respText ? `: ${respText}` : ''}`,
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    return {
+      ok: false,
+      statusCode: 502,
+      detail:
+        err instanceof Error
+          ? `Falha de rede ao disparar Webhook: ${err.message}`
+          : 'Erro de rede ao disparar Webhook.',
+    };
+  }
+}
+
+function parseBoolSimFlag(raw: unknown, fallback: boolean): boolean {
+  const clean = String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return fallback;
+  return clean === 'sim' || clean === 'true' || clean === '1' || clean === 'yes';
+}
+
+async function handleGetNotificationsConfig(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+
+    await Promise.all([
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_CONFIG_NOTIFICACOES,
+        HEADERS_CONFIG_NOTIFICACOES
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_HISTORICO_NOTIFICACOES,
+        HEADERS_HISTORICO_NOTIFICACOES
+      ),
+    ]);
+
+    const [cfgRows, histRows] = await Promise.all([
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_CONFIG_NOTIFICACOES,
+        HEADERS_CONFIG_NOTIFICACOES
+      ),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_HISTORICO_NOTIFICACOES,
+        HEADERS_HISTORICO_NOTIFICACOES
+      ),
+    ]);
+
+    const userNorm = user.usuario.trim().toLowerCase();
+    const matchedCfg = cfgRows.find(
+      (r) => String(r.Usuario || '').trim().toLowerCase() === userNorm
+    );
+
+    const config: NotificationConfigRecord = {
+      usuario: user.usuario,
+      ativoGeral: matchedCfg ? parseBoolSimFlag(matchedCfg.Ativo_Geral, true) : true,
+      telegramChatId: String(matchedCfg?.Telegram_Chat_ID || '').trim(),
+      alertaEstoqueBaixo: matchedCfg
+        ? parseBoolSimFlag(matchedCfg.Alerta_Estoque_Baixo, true)
+        : true,
+      limiteEstoque: Math.max(0, Math.round(parseSheetNum(matchedCfg?.Limite_Estoque, 5))),
+      alertaPromocao: matchedCfg
+        ? parseBoolSimFlag(matchedCfg.Alerta_Promocao, true)
+        : true,
+      alertaVendaPico: matchedCfg
+        ? parseBoolSimFlag(matchedCfg.Alerta_Venda_Pico, true)
+        : true,
+      limiteVendaHora: Math.max(
+        1,
+        Math.round(parseSheetNum(matchedCfg?.Limite_Venda_Hora, 5))
+      ),
+      alertaCatalogoFull: matchedCfg
+        ? parseBoolSimFlag(matchedCfg.Alerta_Catalogo_Full, true)
+        : true,
+      webhookUrl: String(matchedCfg?.Webhook_URL || '').trim(),
+    };
+
+    const history: NotificationHistoryRow[] = histRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .map((r) => ({
+        sheetRow: Number(r.__sheetRow) || undefined,
+        usuario: user.usuario,
+        dataHora: String(r.Data_Hora || '').trim(),
+        tipoAlerta: String(r.Tipo_Alerta || '').trim(),
+        concorrente: String(r.Concorrente || '').trim(),
+        produto: String(r.Produto || '').trim(),
+        mensagem: String(r.Mensagem || '').trim(),
+        lida: parseBoolSimFlag(r.Lida, false),
+      }))
+      .reverse()
+      .slice(0, 120);
+
+    res.status(200).json({ config, history });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar Config_Notificacoes no Google Sheets.',
+    });
+  }
+}
+
+async function handlePutNotificationsConfig(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Partial<NotificationConfigRecord>;
+  const webhookValidation = await validateSafeWebhookUrl(String(body.webhookUrl || ''));
+  if (!webhookValidation.safe) {
+    res.status(400).json({
+      error: webhookValidation.reason || 'Webhook URL inválida.',
+    });
+    return;
+  }
+
+  const nextConfig: NotificationConfigRecord = {
+    usuario: user.usuario,
+    ativoGeral: body.ativoGeral !== false,
+    telegramChatId: String(body.telegramChatId || '').trim(),
+    alertaEstoqueBaixo: body.alertaEstoqueBaixo !== false,
+    limiteEstoque: Math.max(0, Math.round(Number(body.limiteEstoque ?? 5) || 0)),
+    alertaPromocao: body.alertaPromocao !== false,
+    alertaVendaPico: body.alertaVendaPico !== false,
+    limiteVendaHora: Math.max(1, Math.round(Number(body.limiteVendaHora ?? 5) || 5)),
+    alertaCatalogoFull: body.alertaCatalogoFull !== false,
+    webhookUrl: webhookValidation.cleanUrl || '',
+  };
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIG_NOTIFICACOES,
+      HEADERS_CONFIG_NOTIFICACOES
+    );
+
+    const cfgRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CONFIG_NOTIFICACOES,
+      HEADERS_CONFIG_NOTIFICACOES
+    );
+    const userNorm = user.usuario.trim().toLowerCase();
+    const matchedCfg = cfgRows.find(
+      (r) => String(r.Usuario || '').trim().toLowerCase() === userNorm
+    );
+
+    const rowValues: Array<string | number> = [
+      user.usuario,
+      nextConfig.ativoGeral ? 'Sim' : 'Nao',
+      nextConfig.telegramChatId,
+      nextConfig.alertaEstoqueBaixo ? 'Sim' : 'Nao',
+      nextConfig.limiteEstoque,
+      nextConfig.alertaPromocao ? 'Sim' : 'Nao',
+      nextConfig.alertaVendaPico ? 'Sim' : 'Nao',
+      nextConfig.limiteVendaHora,
+      nextConfig.alertaCatalogoFull ? 'Sim' : 'Nao',
+      nextConfig.webhookUrl,
+    ];
+
+    if (matchedCfg && Number(matchedCfg.__sheetRow) >= 2) {
+      await updateSheetRowValues(
+        accessToken,
+        spreadsheetId,
+        TAB_CONFIG_NOTIFICACOES,
+        Number(matchedCfg.__sheetRow),
+        rowValues
+      );
+    } else {
+      await appendSheetRows(accessToken, spreadsheetId, TAB_CONFIG_NOTIFICACOES, [
+        rowValues,
+      ]);
+    }
+
+    res.status(200).json({
+      ok: true,
+      config: nextConfig,
+      message: `Preferências de ${user.nomeExibicao} salvas em Config_Notificacoes!`,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar preferências em Config_Notificacoes.',
+    });
+  }
+}
+
+async function handleTestWebhook(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { webhookUrl?: unknown };
+  const rawUrl = String(body.webhookUrl || '').trim();
+  if (!rawUrl) {
+    res.status(400).json({ error: 'Informe a URL do Webhook antes de testar.' });
+    return;
+  }
+
+  const { dateTimeBr } = getBrasiliaDateParts();
+  const result = await dispatchWebhookHttpPost(rawUrl, {
+    event: 'petpulse.teste_webhook',
+    critico: false,
+    usuario: user.usuario,
+    nome_exibicao: user.nomeExibicao,
+    data_hora_br: dateTimeBr,
+    tipo_alerta: 'Teste de Conexão em Tempo Real',
+    produto: 'Monitoramento Competitivo BR',
+    concorrente: user.nomeExibicao,
+    mensagem:
+      'Webhook validado com sucesso para alertas críticos de estoque baixo/zerado e alteração de preço.',
+    moeda: 'BRL',
+  });
+
+  if (!result.ok) {
+    res.status(result.statusCode >= 400 ? result.statusCode : 502).json({
+      error: result.detail,
+    });
+    return;
+  }
+
+  res.status(200).json({
+    ok: true,
+    statusCode: result.statusCode,
+    message: `Webhook disparado e validado com sucesso (HTTP ${result.statusCode})!`,
+  });
+}
+
+async function handleMarkNotificationsRead(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const histRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_HISTORICO_NOTIFICACOES,
+      HEADERS_HISTORICO_NOTIFICACOES
+    );
+    const userNorm = user.usuario.trim().toLowerCase();
+    const unreadRows = histRows.filter(
+      (r) =>
+        String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+        !parseBoolSimFlag(r.Lida, false) &&
+        Number(r.__sheetRow) >= 2
+    );
+
+    for (const r of unreadRows) {
+      await updateSheetRowValues(
+        accessToken,
+        spreadsheetId,
+        TAB_HISTORICO_NOTIFICACOES,
+        Number(r.__sheetRow),
+        [
+          r.Usuario || user.usuario,
+          r.Data_Hora || '',
+          r.Tipo_Alerta || '',
+          r.Concorrente || '',
+          r.Produto || '',
+          r.Mensagem || '',
+          'Sim',
+        ]
+      );
+    }
+
+    res.status(200).json({
+      ok: true,
+      updatedCount: unreadRows.length,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível marcar notificações como lidas.',
+    });
+  }
+}
+
+function mapInventorySheetRowsForUser(
+  rows: Array<Record<string, string>>,
+  usuario: string
+): InventoryCostItem[] {
+  const userNorm = usuario.trim().toLowerCase();
+  return rows
+    .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+    .map((r, idx) => {
+      const titulo = String(r.Titulo || '').trim();
+      const url = String(r.URL || '').trim();
+      const inferred = identifyBrazilProductCategoryAndWeight(titulo, url);
+      const rawCat = String(r.Categoria || '').trim();
+      const categoria = (rawCat || inferred.categoria) as CompetitorCategoryName;
+      const pesoParsed = parseSheetNum(r.Peso_Kg, 0);
+      const pesoKg = Number(
+        Math.max(0.1, pesoParsed > 0 ? pesoParsed : inferred.pesoVolumetricoKg).toFixed(2)
+      );
+      const marketplace = normalizeMarketplaceName(
+        String(r.Marketplace || ''),
+        url
+      );
+      const sheetRow = Number(r.__sheetRow) || undefined;
+
+      return {
+        id: `inv-${sheetRow || idx + 1}-${String(r.SKU || idx).replace(/[^a-z0-9]/gi, '')}`,
+        sheetRow,
+        usuario: String(r.Usuario || usuario).trim(),
+        sku: String(r.SKU || `SKU-${idx + 1}`).trim(),
+        titulo: titulo || `Produto ${idx + 1}`,
+        categoria,
+        marketplace,
+        estoqueAtual: Math.max(0, Math.round(parseSheetNum(r.Estoque_Atual, 0))),
+        custoCompra: Number(Math.max(0, parseSheetNum(r.Custo_Compra, 0)).toFixed(2)),
+        pesoKg,
+        impostoPct: Number(
+          Math.max(0, Math.min(35, parseSheetNum(r.Imposto_Pct, 6))).toFixed(1)
+        ),
+        precoVendaAtual: Number(
+          Math.max(0, parseSheetNum(r.Preco_Atual, 0)).toFixed(2)
+        ),
+        url: isAllowedBrazilMarketplaceUrl(url) ? url : '',
+        atualizadoEmBr: String(r.Atualizado_Em || '').trim(),
+      };
+    });
+}
+
+async function handleGetInventory(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const rows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const items = mapInventorySheetRowsForUser(rows, user.usuario);
+    res.status(200).json({ ok: true, items });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar aba Estoque_Custos.',
+    });
+  }
+}
+
+async function handleCreateInventoryItem(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const titulo = String(body.titulo || '').trim();
+  if (titulo.length < 2) {
+    res.status(400).json({ error: 'Informe o nome do produto para salvar no estoque.' });
+    return;
+  }
+  const url = String(body.url || '').trim();
+  if (url && !isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({
+      error: 'URL bloqueada: use apenas domínios brasileiros (.com.br).',
+    });
+    return;
+  }
+
+  const inferred = identifyBrazilProductCategoryAndWeight(titulo, url);
+  const sku =
+    String(body.sku || '').trim() ||
+    `SKU-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+  const categoria = (String(body.categoria || '').trim() ||
+    inferred.categoria) as CompetitorCategoryName;
+  const marketplace = normalizeMarketplaceName(
+    String(body.marketplace || ''),
+    url
+  );
+  const estoqueAtual = Math.max(
+    0,
+    Math.round(parseSheetNum(body.estoqueAtual, 0))
+  );
+  const custoCompra = Number(
+    Math.max(0, parseSheetNum(body.custoCompra, 0)).toFixed(2)
+  );
+  const pesoRaw = parseSheetNum(body.pesoKg, 0);
+  const pesoKg = Number(
+    Math.max(0.1, pesoRaw > 0 ? pesoRaw : inferred.pesoVolumetricoKg).toFixed(2)
+  );
+  const impostoPct = Number(
+    Math.max(0, Math.min(35, parseSheetNum(body.impostoPct, 6))).toFixed(1)
+  );
+  const precoVendaAtual = Number(
+    Math.max(0, parseSheetNum(body.precoVendaAtual, 0)).toFixed(2)
+  );
+  const { dateTimeBr } = getBrasiliaDateParts();
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    await ensureSheetTab(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+
+    await appendSheetRows(accessToken, spreadsheetId, TAB_ESTOQUE_CUSTOS, [
+      [
+        user.usuario,
+        sku,
+        titulo,
+        categoria,
+        marketplace,
+        estoqueAtual,
+        custoCompra,
+        pesoKg,
+        impostoPct,
+        precoVendaAtual,
+        url,
+        dateTimeBr,
+      ],
+    ]);
+
+    const rows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const items = mapInventorySheetRowsForUser(rows, user.usuario);
+    res.status(201).json({ ok: true, items });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar item em Estoque_Custos.',
+    });
+  }
+}
+
+async function handleImportInventory(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    csvText?: unknown;
+    items?: unknown;
+  };
+  let parsedItems =
+    typeof body.csvText === 'string' && body.csvText.trim().length > 0
+      ? parseInventoryCsvText(body.csvText, user.usuario)
+      : [];
+
+  if (parsedItems.length === 0 && Array.isArray(body.items)) {
+    parsedItems = body.items
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((x, idx) => {
+        const titulo = String(x.titulo || '').trim();
+        const url = String(x.url || '').trim();
+        const inferred = identifyBrazilProductCategoryAndWeight(titulo, url);
+        return {
+          usuario: user.usuario,
+          sku: String(x.sku || `SKU-${idx + 1}`).trim(),
+          titulo,
+          categoria: (String(x.categoria || '').trim() ||
+            inferred.categoria) as CompetitorCategoryName,
+          marketplace: normalizeMarketplaceName(
+            String(x.marketplace || ''),
+            url
+          ),
+          estoqueAtual: Math.max(0, Math.round(parseSheetNum(x.estoqueAtual, 0))),
+          custoCompra: Number(
+            Math.max(0, parseSheetNum(x.custoCompra, 0)).toFixed(2)
+          ),
+          pesoKg: Number(
+            Math.max(
+              0.1,
+              parseSheetNum(x.pesoKg, 0) || inferred.pesoVolumetricoKg
+            ).toFixed(2)
+          ),
+          impostoPct: Number(
+            Math.max(0, Math.min(35, parseSheetNum(x.impostoPct, 6))).toFixed(1)
+          ),
+          precoVendaAtual: Number(
+            Math.max(0, parseSheetNum(x.precoVendaAtual, 0)).toFixed(2)
+          ),
+          url: isAllowedBrazilMarketplaceUrl(url) ? url : '',
+          atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+        };
+      })
+      .filter((it) => it.titulo.length >= 2);
+  }
+
+  if (parsedItems.length === 0) {
+    res.status(400).json({
+      error:
+        'Nenhum item válido encontrado na planilha CSV/Excel. Verifique as colunas SKU, Titulo, Estoque_Atual e Custo_Compra.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const userNorm = user.usuario.toLowerCase();
+    const userExisting = existingRows.filter(
+      (r) => String(r.Usuario || '').trim().toLowerCase() === userNorm
+    );
+
+    const rowsToAppend: Array<Array<string | number>> = [];
+    let updatedCount = 0;
+
+    for (const item of parsedItems.slice(0, 200)) {
+      const matchRow = userExisting.find(
+        (r) =>
+          (item.sku &&
+            String(r.SKU || '').trim().toLowerCase() === item.sku.toLowerCase()) ||
+          String(r.Titulo || '').trim().toLowerCase() === item.titulo.toLowerCase()
+      );
+      const rowValues: Array<string | number> = [
+        user.usuario,
+        item.sku,
+        item.titulo,
+        item.categoria,
+        item.marketplace,
+        item.estoqueAtual,
+        item.custoCompra,
+        item.pesoKg,
+        item.impostoPct,
+        item.precoVendaAtual,
+        item.url,
+        item.atualizadoEmBr,
+      ];
+      if (matchRow && matchRow.__sheetRow) {
+        await updateSheetRowValues(
+          accessToken,
+          spreadsheetId,
+          TAB_ESTOQUE_CUSTOS,
+          Number(matchRow.__sheetRow),
+          rowValues
+        );
+        updatedCount += 1;
+      } else {
+        rowsToAppend.push(rowValues);
+      }
+    }
+
+    if (rowsToAppend.length > 0) {
+      await appendSheetRows(
+        accessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        rowsToAppend
+      );
+    }
+
+    const latestRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const items = mapInventorySheetRowsForUser(latestRows, user.usuario);
+
+    res.status(200).json({
+      ok: true,
+      importedCount: rowsToAppend.length,
+      updatedCount,
+      items,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao importar planilha para Estoque_Custos.',
+    });
+  }
+}
+
+async function handleUpdateInventoryItem(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const sheetRow = Number(body.sheetRow);
+  const titulo = String(body.titulo || '').trim();
+  if (!Number.isInteger(sheetRow) || sheetRow < 2 || titulo.length < 2) {
+    res.status(400).json({ error: 'Dados inválidos para atualizar item de estoque.' });
+    return;
+  }
+  const url = String(body.url || '').trim();
+  if (url && !isAllowedBrazilMarketplaceUrl(url)) {
+    res.status(400).json({ error: 'URL bloqueada: use apenas domínios .com.br.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const ownedRow = existingRows.find(
+      (r) =>
+        Number(r.__sheetRow) === sheetRow &&
+        String(r.Usuario || '').trim().toLowerCase() ===
+          user.usuario.toLowerCase()
+    );
+    if (!ownedRow) {
+      res.status(404).json({
+        error: 'Item de estoque não encontrado para este usuário.',
+      });
+      return;
+    }
+
+    const inferred = identifyBrazilProductCategoryAndWeight(titulo, url);
+    const sku = String(body.sku || ownedRow.SKU || 'SKU-1').trim();
+    const categoria = (String(body.categoria || '').trim() ||
+      inferred.categoria) as CompetitorCategoryName;
+    const marketplace = normalizeMarketplaceName(
+      String(body.marketplace || ownedRow.Marketplace || ''),
+      url
+    );
+    const estoqueAtual = Math.max(
+      0,
+      Math.round(parseSheetNum(body.estoqueAtual, parseSheetNum(ownedRow.Estoque_Atual, 0)))
+    );
+    const custoCompra = Number(
+      Math.max(0, parseSheetNum(body.custoCompra, parseSheetNum(ownedRow.Custo_Compra, 0))).toFixed(2)
+    );
+    const pesoKg = Number(
+      Math.max(0.1, parseSheetNum(body.pesoKg, inferred.pesoVolumetricoKg)).toFixed(2)
+    );
+    const impostoPct = Number(
+      Math.max(0, Math.min(35, parseSheetNum(body.impostoPct, 6))).toFixed(1)
+    );
+    const precoVendaAtual = Number(
+      Math.max(0, parseSheetNum(body.precoVendaAtual, 0)).toFixed(2)
+    );
+    const { dateTimeBr } = getBrasiliaDateParts();
+
+    await updateSheetRowValues(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      sheetRow,
+      [
+        user.usuario,
+        sku,
+        titulo,
+        categoria,
+        marketplace,
+        estoqueAtual,
+        custoCompra,
+        pesoKg,
+        impostoPct,
+        precoVendaAtual,
+        url,
+        dateTimeBr,
+      ]
+    );
+
+    const refreshedRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    res.status(200).json({
+      ok: true,
+      items: mapInventorySheetRowsForUser(refreshedRows, user.usuario),
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error ? err.message : 'Erro ao atualizar item de estoque.',
+    });
+  }
+}
+
+async function handleDeleteInventoryItem(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { sheetRow?: unknown };
+  const sheetRow = Number(body.sheetRow);
+  if (!Number.isInteger(sheetRow) || sheetRow < 2) {
+    res.status(400).json({ error: 'Linha inválida para exclusão em Estoque_Custos.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const ownedRow = existingRows.find(
+      (r) =>
+        Number(r.__sheetRow) === sheetRow &&
+        String(r.Usuario || '').trim().toLowerCase() ===
+          user.usuario.toLowerCase()
+    );
+    if (!ownedRow) {
+      res.status(404).json({
+        error: 'Registro de estoque não encontrado para este usuário.',
+      });
+      return;
+    }
+
+    await deleteSheetRowByNumber(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      sheetRow
+    );
+
+    const refreshedRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    res.status(200).json({
+      ok: true,
+      items: mapInventorySheetRowsForUser(refreshedRows, user.usuario),
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error ? err.message : 'Erro ao excluir item de estoque.',
+    });
+  }
+}
+
+async function handleInventoryThermometer(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as { items?: unknown };
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const cleanItems = rawItems
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .slice(0, 25)
+    .map((x) => ({
+      sku: String(x.sku || '').trim(),
+      titulo: String(x.titulo || '').trim(),
+      categoria: String(x.categoria || '').trim(),
+      precoReferencia: Math.max(0, Number(x.precoReferencia) || 0),
+      pesoKg: Math.max(0.1, Number(x.pesoKg) || 1),
+      margemRealPct: Number(x.margemRealPct) || 0,
+    }))
+    .filter((x) => x.titulo.length >= 2);
+
+  if (cleanItems.length === 0) {
+    res.status(400).json({
+      error: 'Importe ou cadastre pelo menos 1 item de estoque antes de calibrar o termômetro.',
+    });
+    return;
+  }
+
+  // Coleta sinal real de demanda para os 4 primeiros itens mais representativos
+  const liveDemandSignals: Record<string, number> = {};
+  for (const item of cleanItems.slice(0, 4)) {
+    const shortQ = item.titulo.split(/\s+/).slice(0, 4).join(' ');
+    try {
+      const [mlRes, magaluRes] = await Promise.all([
+        fetchMercadoLivrePublicHtml(shortQ, 12),
+        fetchMagaluPublicHtml(shortQ, 8),
+      ]);
+      const combined = [...mlRes, ...magaluRes];
+      if (combined.length > 0) {
+        const avgReviews =
+          combined.reduce((s, c) => s + (c.avaliacoes || 0), 0) / combined.length;
+        const score = Math.min(
+          97,
+          Math.max(48, Math.round(52 + Math.min(30, combined.length * 1.5) + Math.min(18, avgReviews / 18)))
+        );
+        liveDemandSignals[item.sku || item.titulo] = score;
+      }
+    } catch {
+      // Segue sem interromper
+    }
+  }
+
+  const ai = getServerGeminiClient();
+  const overrides: InventoryThermometerOverride[] = [];
+
+  if (ai) {
+    const listText = cleanItems
+      .slice(0, 15)
+      .map(
+        (it, i) =>
+          `${i + 1}. SKU="${it.sku}" | Título="${it.titulo}" | Categoria=${it.categoria} | Preço=R$${it.precoReferencia.toFixed(2)} | Peso=${it.pesoKg}kg | Margem=${it.margemRealPct.toFixed(1)}% | SinalLive=${liveDemandSignals[it.sku || it.titulo] ?? 'calibrar'}`
+      )
+      .join('\n');
+
+    const prompt = `
+Analise a intensidade atual de pesquisas nos marketplaces brasileiros (Mercado Livre BR, Shopee BR e Magalu BR) para estes produtos em estoque:
+${listText}
+
+Para cada item, retorne:
+- "skuOrTitle": exatamente o SKU ou Título informado
+- "intensidadeBusca": número inteiro de 30 a 98 representando a demanda de buscas atuais no Brasil
+- "canalSugerido": exatamente um de ["Mercado Livre Ads", "Shopee Ads", "Magalu Ads", "Otimizar Oferta Antes"]
+- "motivoBusca": justificativa objetiva em 1 frase
+- "ideiasInovacao": array com 2 ideias práticas de inovação de anúncio (ex: kit/combo, foto comparativa, variação, palavra-chave técnica)
+
+Responda EXCLUSIVAMENTE com um array JSON válido (pt-BR).
+`.trim();
+
+    try {
+      const { response } = await generateGeminiContentWithCascade(ai, {
+        contents: prompt,
+        systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+      });
+      const parsedArr = extractJsonArrayFromText(response.text || '');
+      for (const entry of parsedArr) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const skuOrTitle = String(obj.skuOrTitle || '').trim();
+        if (!skuOrTitle) continue;
+        const rawCanal = String(obj.canalSugerido || '').trim();
+        const canalSugerido: AdsBoostChannel | undefined =
+          rawCanal === 'Mercado Livre Ads' ||
+          rawCanal === 'Shopee Ads' ||
+          rawCanal === 'Magalu Ads' ||
+          rawCanal === 'Otimizar Oferta Antes'
+            ? rawCanal
+            : undefined;
+        const ideias = Array.isArray(obj.ideiasInovacao)
+          ? obj.ideiasInovacao
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+              .slice(0, 3)
+          : undefined;
+        overrides.push({
+          skuOrTitle,
+          intensidadeBusca: Math.max(
+            25,
+            Math.min(98, Math.round(Number(obj.intensidadeBusca) || 68))
+          ),
+          canalSugerido,
+          motivoBusca: String(obj.motivoBusca || '').trim() || undefined,
+          ideiasInovacao: ideias,
+        });
+      }
+    } catch {
+      // Fallback para sinais ao vivo abaixo
+    }
+  }
+
+  for (const it of cleanItems) {
+    const key = it.sku || it.titulo;
+    if (!overrides.some((o) => o.skuOrTitle === key || o.skuOrTitle === it.titulo)) {
+      const liveScore = liveDemandSignals[key];
+      if (typeof liveScore === 'number') {
+        overrides.push({
+          skuOrTitle: key,
+          intensidadeBusca: liveScore,
+        });
+      }
+    }
+  }
+
+  res.status(200).json({
+    ok: true,
+    overrides,
+    refreshedAtBr: getBrasiliaDateParts().dateTimeBr,
+  });
+}
+
+async function handleHelpMePrice(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    produto?: unknown;
+    custoCompra?: unknown;
+    pesoKg?: unknown;
+    impostoPct?: unknown;
+    margemAlvoPct?: unknown;
+  };
+  const produto = typeof body.produto === 'string' ? body.produto.trim() : '';
+  const custoCompra = parseSheetNum(body.custoCompra, 0);
+  const pesoKg = parseSheetNum(body.pesoKg, 0);
+  const impostoPct = parseSheetNum(body.impostoPct, 6);
+  const margemAlvoPct = parseSheetNum(body.margemAlvoPct, 15);
+
+  if (produto.length < 2) {
+    res.status(400).json({ error: 'Informe o nome do produto para pesquisar e precificar.' });
+    return;
+  }
+  if (custoCompra <= 0) {
+    res.status(400).json({ error: 'Informe um Custo de Compra maior que R$ 0,00.' });
+    return;
+  }
+
+  const radarRes = await executeBrazilRadarQuery(produto, 'todos', true);
+  const validPrices = radarRes.items
+    .map((it) => it.preco)
+    .filter((p) => Number.isFinite(p) && p > 0)
+    .sort((a, b) => a - b);
+
+  const precoMinMercado = validPrices[0] || Number((custoCompra * 1.85).toFixed(2));
+  const precoMaxMercado =
+    validPrices[validPrices.length - 1] || Number((custoCompra * 2.75).toFixed(2));
+  const precoMedioMercado =
+    validPrices.length > 0
+      ? Number(
+          (validPrices.reduce((a, b) => a + b, 0) / validPrices.length).toFixed(2)
+        )
+      : Number((custoCompra * 2.2).toFixed(2));
+
+  const advice = calculateMultiPlatformPricingAdvice({
+    produto,
+    custoCompra,
+    pesoKg,
+    impostoPct,
+    margemAlvoPct,
+    precoMinMercado,
+    precoMedioMercado,
+    precoMaxMercado,
+  });
+
+  let recomendacaoEstrategica = `Com custo de R$ ${advice.custoCompra.toFixed(2)} e peso de ${advice.pesoKg}kg, a melhor relação entre competitividade e margem no Brasil está em ${advice.melhorCanal}.`;
+  const ai = getServerGeminiClient();
+  if (ai) {
+    try {
+      const summaryLines = advice.channels
+        .map(
+          (c) =>
+            `${c.canal}: Preço R$ ${c.precoAdequadoVenda.toFixed(2)}, Lucro R$ ${c.lucroLiquidoEstimado.toFixed(2)} (${c.margemLiquidaPct.toFixed(1)}%), Frete R$ ${c.custoEnvioEstimado.toFixed(2)}`
+        )
+        .join(' | ');
+      const prompt = `
+Produto: "${advice.produto}" (${advice.categoria}, ${advice.pesoKg}kg, custo R$ ${advice.custoCompra.toFixed(2)}).
+Faixa real no Brasil: Mín R$ ${advice.precoMinMercado.toFixed(2)}, Média R$ ${advice.precoMedioMercado.toFixed(2)}, Máx R$ ${advice.precoMaxMercado.toFixed(2)}.
+Simulação por canal: ${summaryLines}.
+Canal vencedor: ${advice.melhorCanal}.
+
+Escreva uma recomendação prática de 2 a 3 frases em português do Brasil (pt-BR) explicando qual preço publicar, se vale montar kit/combo e como proteger a margem contra frete ou comissão. Sem markdown.
+`.trim();
+      const { response } = await generateGeminiContentWithCascade(ai, {
+        contents: prompt,
+        systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+      });
+      const txt = String(response.text || '').trim();
+      if (txt.length >= 25) {
+        recomendacaoEstrategica = txt;
+      }
+    } catch {
+      // Mantém recomendação matemática clara
+    }
+  }
+
+  res.status(200).json({
+    ok: true,
+    advice,
+    recomendacaoEstrategica,
+    amostrasMercado: radarRes.items.slice(0, 8),
+    sourcesUsed: radarRes.sourcesUsed,
+    groundingUrls: radarRes.groundingUrls,
+  });
+}
+
+async function scrapeMercadoLivreTendenciasHtml(): Promise<string[]> {
+  const url = 'https://tendencias.mercadolivre.com.br/';
+  if (!isAllowedBrazilMarketplaceUrl(url)) return [];
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        ...BROWSER_SCRAPE_HEADERS,
+        Referer: 'https://www.mercadolivre.com.br/',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok || !isAllowedBrazilMarketplaceUrl(resp.url || url)) return [];
+    const html = await resp.text();
+    const matches = [
+      ...html.matchAll(/class="[^"]*(?:trends-keyword|ui-trends|andes-card__title)[^"]*"[^>]*>([\s\S]*?)<\/(?:a|h\d|span|div)>/gi),
+    ];
+    const terms: string[] = [];
+    for (const m of matches) {
+      const clean = String(m[1] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (clean.length >= 3 && clean.length <= 70 && !terms.includes(clean)) {
+        terms.push(clean);
+      }
+      if (terms.length >= 20) break;
+    }
+    return terms;
+  } catch {
+    return [];
+  }
+}
+
+async function handleMarketTrendsBr(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    platform?: unknown;
+    category?: unknown;
+    customQuery?: unknown;
+  };
+  const platform = parseRadarPlatform(body.platform);
+  const categoryRaw =
+    typeof body.category === 'string' ? body.category.trim() : '';
+  const category =
+    categoryRaw || BR_TREND_CATEGORIES[0];
+  const customQuery =
+    typeof body.customQuery === 'string' ? body.customQuery.trim() : '';
+
+  const tabMeta =
+    RADAR_PLATFORM_TABS.find((t) => t.id === platform) || RADAR_PLATFORM_TABS[0];
+
+  const searchSeed =
+    customQuery.length >= 2
+      ? customQuery
+      : category === 'Todas as Categorias'
+        ? 'mais vendidos brasil'
+        : category.split('&')[0].trim();
+
+  const [mlTrendsTerms, radarRes] = await Promise.all([
+    scrapeMercadoLivreTendenciasHtml(),
+    executeBrazilRadarQuery(searchSeed, platform, true),
+  ]);
+
+  const { dateTimeBr } = getBrasiliaDateParts();
+  const sourcesUsed = [
+    ...(mlTrendsTerms.length > 0 ? ['tendencias.mercadolivre.com.br'] : []),
+    ...radarRes.sourcesUsed,
+  ];
+
+  const buildFallbackTrends = (): MarketTrendsReport => {
+    const items = radarRes.items;
+    const baseKeywords =
+      mlTrendsTerms.length > 0
+        ? mlTrendsTerms
+        : items.map((it) => it.titulo.split(/\s+/).slice(0, 5).join(' '));
+    const uniqueSeeds = Array.from(new Set(baseKeywords.filter(Boolean))).slice(0, 8);
+    const seedFallback = uniqueSeeds.length > 0 ? uniqueSeeds : [searchSeed];
+
+    return normalizeMarketTrendsReport(
+      {
+        resumoTendenciaBr: `Tendências de busca no Brasil (${tabMeta.shortLabel} · ${category}) com destaque para demanda recorrente, kits econômicos e itens com entrega rápida Full.`,
+        termosEmAlta: seedFallback.slice(0, 6).map((term, i) => ({
+          termo: term,
+          crescimentoPct: 165 - i * 18,
+          marketplaceDominante: items[i]?.marketplace || (platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre'),
+          ticketMedioBrl: items[i]?.preco || 89.9 + i * 15,
+          motivoAlta:
+            'Aceleração semanal de pesquisas com forte adesão em kits e entrega rápida no Brasil.',
+          urlPesquisaBr: items[i]?.url,
+        })),
+        maisBuscadosSemana: seedFallback.slice(0, 6).map((term, i) => ({
+          termo: term,
+          intensidadeBusca: 96 - i * 6,
+          marketplace: items[i]?.marketplace || (platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre'),
+          ticketMedioBrl: items[i]?.preco || 99.9 + i * 12,
+          pctFullCatalogo: Math.max(35, 85 - i * 8),
+          urlPesquisaBr: items[i]?.url,
+        })),
+        oportunidadesBaixaConcorrencia: seedFallback.slice(0, 4).map((term, i) => ({
+          termo: `${term} Kit Econômico`,
+          categoria: category,
+          scoreOportunidade: 88 - i * 5,
+          marketplaceSugerido: platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre',
+          ticketMedioBrl: Number(((items[i]?.preco || 79.9) * 1.45).toFixed(2)),
+          margemEstimadaPct: 24.5 - i * 1.5,
+          lacunaCompetitiva:
+            'Alta procura por versões em kit/multipack com poucos anúncios bem estruturados em Full e ficha técnica completa.',
+        })),
+      },
+      {
+        platform,
+        category,
+        refreshedAtBr: dateTimeBr,
+        sourcesUsed,
+      }
+    );
+  };
+
+  const ai = getServerGeminiClient();
+  if (!ai) {
+    res.status(200).json({ ok: true, report: buildFallbackTrends() });
+    return;
+  }
+
+  const liveContext = [
+    mlTrendsTerms.length > 0
+      ? `Termos extraídos de tendencias.mercadolivre.com.br: ${mlTrendsTerms.slice(0, 12).join(', ')}`
+      : '',
+    radarRes.items.length > 0
+      ? `Produtos reais coletados no Brasil (${tabMeta.shortLabel}): ${radarRes.items
+          .slice(0, 10)
+          .map((it) => `"${it.titulo}" (R$ ${it.preco.toFixed(2)}, ${it.marketplace})`)
+          .join(' | ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const prompt = `
+Você é o motor de inteligência de tendências dos marketplaces brasileiros (inspirado em tendencias.mercadolivre.com.br, Shopee Tendências BR e Magalu BR).
+Plataforma selecionada: ${tabMeta.label} (${tabMeta.domainLabel})
+Categoria: ${category}
+${customQuery ? `Foco / Subnicho solicitado pelo usuário: "${customQuery}"` : ''}
+${liveContext ? `\nSINAIS REAIS COLETADOS AGORA (.com.br):\n${liveContext}` : ''}
+
+TAREFA OBRIGATÓRIA (100% pt-BR, moeda R$, somente domínios .com.br):
+Retorne EXCLUSIVAMENTE um objeto JSON válido com:
+{
+  "resumoTendenciaBr": "Síntese objetiva de 2 frases sobre o comportamento atual dos compradores brasileiros nessa categoria e plataforma.",
+  "termosEmAlta": [
+    {
+      "termo": "Termo específico buscado no Brasil",
+      "crescimentoPct": 145,
+      "marketplaceDominante": "Mercado Livre" | "Shopee" | "Magalu",
+      "ticketMedioBrl": 119.90,
+      "faixaPrecoBrl": "R$ 89,90 a R$ 159,90",
+      "motivoAlta": "Por que esse termo está subindo no Brasil agora"
+    }
+  ],
+  "maisBuscadosSemana": [
+    {
+      "termo": "Termo de altíssimo volume semanal no Brasil",
+      "intensidadeBusca": 95,
+      "marketplace": "Mercado Livre" | "Shopee" | "Magalu",
+      "ticketMedioBrl": 99.90,
+      "pctFullCatalogo": 72
+    }
+  ],
+  "oportunidadesBaixaConcorrencia": [
+    {
+      "termo": "Nicho ou variação com demanda crescente e poucos vendedores profissionais",
+      "categoria": "${category}",
+      "scoreOportunidade": 88,
+      "marketplaceSugerido": "Mercado Livre" | "Shopee" | "Magalu",
+      "ticketMedioBrl": 139.90,
+      "margemEstimadaPct": 23.5,
+      "lacunaCompetitiva": "Qual falha dos vendedores atuais permite entrar e ranquear rápido"
+    }
+  ]
+}
+Inclua 6 itens em "termosEmAlta", 6 em "maisBuscadosSemana" e 5 em "oportunidadesBaixaConcorrencia".
+`.trim();
+
+  try {
+    const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
+      contents: prompt,
+      systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
+    });
+    const parsed = extractJsonObjectFromText(response.text || '');
+    if (!parsed) {
+      res.status(200).json({ ok: true, report: buildFallbackTrends() });
+      return;
+    }
+    const report = normalizeMarketTrendsReport(parsed, {
+      platform,
+      category,
+      refreshedAtBr: dateTimeBr,
+      sourcesUsed: Array.from(new Set([...sourcesUsed, `Gemini BR (${modelUsed})`])),
+    });
+    if (report.termosEmAlta.length === 0) {
+      res.status(200).json({ ok: true, report: buildFallbackTrends() });
+      return;
+    }
+    res.status(200).json({ ok: true, report });
+  } catch {
+    res.status(200).json({ ok: true, report: buildFallbackTrends() });
+  }
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, country: 'BR', currency: 'BRL' });
+  });
+
+  app.post('/api/auth/login', handleLogin);
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ user: req.authUser });
+  });
+
+  app.get('/api/executive/workspace', requireAuth, handleGetWorkspace);
+  app.post('/api/listings', requireAuth, handleCreateListing);
+  app.put('/api/listings', requireAuth, handleUpdateListing);
+  app.delete('/api/listings', requireAuth, handleDeleteListing);
+  app.post('/api/monitor/force-collect', requireAuth, handleForceCollectNow);
+  app.post('/api/platform-peak', requireAuth, handlePlatformPeak);
+  app.post('/api/catalogs/import', requireAuth, handleCatalogImport);
+  app.post('/api/favorites', requireAuth, handleSaveFavorite);
+  app.delete('/api/favorites', requireAuth, handleDeleteFavorite);
+  app.post('/api/radar/search', requireAuth, handleRadarSearch);
+  app.post('/api/radar/sentiment', requireAuth, handleRadarSentiment);
+  app.post('/api/competitive-sweep', requireAuth, handleCompetitiveSweep);
+  app.post(
+    '/api/competitive-sweep/collect-hourly',
+    requireAuth,
+    handleCollectHourlySweeps
+  );
+  app.post('/api/ads/analyze', requireAuth, handleAdsAnalyze);
+  app.post('/api/competitors/refresh', requireAuth, handleRefreshCompetitors);
+  app.put('/api/competitors/catalog-store', requireAuth, handleUpdateCatalogCompetitor);
+  app.delete('/api/competitors/catalog-store', requireAuth, handleDeleteCatalogCompetitor);
+  app.post('/api/category-report', requireAuth, handleCategoryReport);
+  app.post('/api/ranking/intelligent', requireAuth, handleIntelligentRankingSearch);
+  app.post('/api/ad-factory/generate', requireAuth, handleAdFactoryGenerate);
+  app.post('/api/ad-factory/save', requireAuth, handleAdFactorySave);
+  app.post('/api/ad-rescue/analyze', requireAuth, handleAdRescueAnalyze);
+  app.get('/api/inventory', requireAuth, handleGetInventory);
+  app.post('/api/inventory', requireAuth, handleCreateInventoryItem);
+  app.post('/api/inventory/import', requireAuth, handleImportInventory);
+  app.put('/api/inventory', requireAuth, handleUpdateInventoryItem);
+  app.delete('/api/inventory', requireAuth, handleDeleteInventoryItem);
+  app.post('/api/inventory/thermometer', requireAuth, handleInventoryThermometer);
+  app.post('/api/pricing/help', requireAuth, handleHelpMePrice);
+  app.post('/api/trends/br', requireAuth, handleMarketTrendsBr);
+  app.get('/api/notifications/config', requireAuth, handleGetNotificationsConfig);
+  app.put('/api/notifications/config', requireAuth, handlePutNotificationsConfig);
+  app.post('/api/notifications/test-webhook', requireAuth, handleTestWebhook);
+  app.post('/api/notifications/mark-read', requireAuth, handleMarkNotificationsRead);
+
+  // Garante que qualquer rota /api/* inexistente retorne JSON (nunca HTML <!doctype)
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).type('application/json').json({
+      error: 'Endpoint de API não encontrado neste servidor.',
+    });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(ROOT_DIR, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api')) {
+        res.status(404).type('application/json').json({
+          error: 'Endpoint de API não encontrado neste servidor.',
+        });
+        return;
+      }
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).type('application/json').json({
+          error: 'Build dist/index.html não encontrado.',
+        });
+      }
+    });
+  }
+
+  // Middleware global de erro garantindo JSON nas rotas /api/*
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      res.status(500).type('application/json').json({
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Erro interno ao processar requisição da API.',
+      });
+      return;
+    }
+    res.status(500).send('Erro interno do servidor.');
+  });
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`E-Commerce Mestre server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
