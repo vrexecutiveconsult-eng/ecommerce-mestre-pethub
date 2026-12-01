@@ -30,12 +30,15 @@ import {
   calculateRadarKpis,
   cleanAdRescueCopyText,
   computePlatformDefaults2026,
+  DataOriginType,
   detectBrazilMarketplaceFromUrl,
   estimateCompetitorApproxRoas,
   estimateListingMonthlyVisits,
   evaluatePriceAlerts,
   formatBrl,
   generateSeoTitles,
+  inferListingDataOrigin,
+  inferSourcesDataOrigin,
   isAllowedBrazilMarketplaceUrl,
   loadMonitoringPreferences,
   loadPriceBandRules,
@@ -55,6 +58,7 @@ import {
   safeFetchJson,
   truncateSeoTitle60,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 import { HourlyBattleChart } from './HourlyBattleChart';
 import { MarginGauge } from './MarginGauge';
@@ -199,6 +203,7 @@ export function PeakBattleView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <DataOriginBadge origin="leitura_direta" detail="Historico_Hora" />
           {onForceCollect && (
             <button
               type="button"
@@ -400,6 +405,10 @@ export function ComparativeAlertsView({
           >
             Apenas Alertas Ativos
           </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <DataOriginBadge origin="leitura_direta" detail="Configuracao" />
+          <DataOriginBadge origin="estimativa" detail="ROAS Aprox." />
         </div>
       </div>
 
@@ -635,6 +644,7 @@ export function PetRadarView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sourcesUsed, setSourcesUsed] = useState<string[]>([]);
   const [groundingUrls, setGroundingUrls] = useState<string[]>([]);
+  const [radarOrigin, setRadarOrigin] = useState<DataOriginType>('estimativa');
   const [sentiment, setSentiment] = useState<RadarSentimentAnalysis | null>(null);
   const [sentimentLoading, setSentimentLoading] = useState(false);
   const [sentimentError, setSentimentError] = useState<string | null>(null);
@@ -722,6 +732,7 @@ export function PetRadarView({
       items?: RadarListing[];
       sourcesUsed?: string[];
       groundingUrls?: string[];
+      origemDados?: DataOriginType;
       error?: string;
     }>('/api/radar/search', {
       method: 'POST',
@@ -763,10 +774,10 @@ export function PetRadarView({
       .slice(0, 40)
       .map((item, idx) => ({ ...item, posicao: idx + 1 }));
 
+    const nextSources = Array.isArray(payload.sourcesUsed) ? payload.sourcesUsed : [];
     setItems(verifiedItems);
-    setSourcesUsed(
-      Array.isArray(payload.sourcesUsed) ? payload.sourcesUsed : []
-    );
+    setSourcesUsed(nextSources);
+    setRadarOrigin(payload.origemDados ?? inferSourcesDataOrigin(nextSources));
     setGroundingUrls(
       (Array.isArray(payload.groundingUrls) ? payload.groundingUrls : []).filter(
         (u) => matchesRadarPlatformUrl(u, targetPlatform)
@@ -1003,18 +1014,21 @@ export function PetRadarView({
       {!loading && items.length > 0 && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-            <span>
-              Exibindo <strong className="text-slate-200">{items.length}</strong>{' '}
-              anúncios reais para{' '}
-              <strong className="text-sky-300">&ldquo;{activeQuery}&rdquo;</strong>{' '}
-              em {activePlatformMeta.shortLabel}
-              {avgRadarRoas > 0 && (
-                <span className="font-tabular text-amber-300">
-                  {' '}
-                  · ROAS Aprox. Médio: ~{avgRadarRoas.toFixed(1)}x
-                </span>
-              )}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <DataOriginBadge origin={radarOrigin} />
+              <span>
+                Exibindo <strong className="text-slate-200">{items.length}</strong>{' '}
+                anúncios para{' '}
+                <strong className="text-sky-300">&ldquo;{activeQuery}&rdquo;</strong>{' '}
+                em {activePlatformMeta.shortLabel}
+                {avgRadarRoas > 0 && (
+                  <span className="font-tabular text-amber-300">
+                    {' '}
+                    · ROAS Aprox. Médio: ~{avgRadarRoas.toFixed(1)}x
+                  </span>
+                )}
+              </span>
+            </div>
             <div className="flex flex-wrap items-center gap-3">
               {sourcesUsed.length > 0 && (
                 <span className="text-slate-400">
@@ -1102,6 +1116,12 @@ export function PetRadarView({
                           <span className="text-slate-300">
                             {item.marketplace}
                           </span>
+                          <DataOriginBadge
+                            origin={
+                              item.origemDados ??
+                              inferListingDataOrigin(item.fonte)
+                            }
+                          />
                         </div>
                       </td>
                       <td className="font-tabular px-3 py-3.5 text-right font-semibold text-slate-100 whitespace-nowrap">
@@ -1219,7 +1239,7 @@ export function PetRadarView({
           {groundingUrls.length > 0 && (
             <div className="glass-card rounded-2xl p-4">
               <div className="text-xs font-semibold text-slate-300">
-                Referências verificadas no Google Search (.com.br)
+                Referências verificadas no Brasil (.com.br)
               </div>
               <div className="mt-2 flex flex-wrap gap-2">
                 {groundingUrls.map((url) => (
@@ -1556,8 +1576,11 @@ export function PricingCalculatorView({
         <MarginGauge marginPct={breakdown.margemPct} />
 
         <div className="glass-card space-y-3 rounded-2xl p-6 text-sm">
-          <div className="flex items-center justify-between border-b border-[#334155] pb-3">
-            <span className="text-slate-400">Lucro Líquido Unitário</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#334155] pb-3">
+            <div className="flex items-center gap-2">
+              <span className="text-slate-400">Lucro Líquido Unitário</span>
+              <DataOriginBadge origin="estimativa" detail="Simulação 2026" />
+            </div>
             <span
               className={`font-tabular text-xl font-bold ${
                 breakdown.lucroLiquido >= 0
@@ -1839,12 +1862,15 @@ export function AdFactoryView({
               Pesquisa prévia de palavras-chave no Brasil + SEO Técnico sem adjetivos genéricos · Score 0 a 100
             </p>
           </div>
-          <span
-            className="shrink-0 whitespace-nowrap rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300"
-            title={BRAZIL_AI_SYSTEM_INSTRUCTION}
-          >
-            Brasil pt-BR
-          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <DataOriginBadge origin="estimativa" detail="SEO & Copy" />
+            <span
+              className="shrink-0 whitespace-nowrap rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300"
+              title={BRAZIL_AI_SYSTEM_INSTRUCTION}
+            >
+              Brasil pt-BR
+            </span>
+          </div>
         </div>
 
         <div>
@@ -2091,9 +2117,12 @@ export function AdFactoryView({
             >
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                    Score Oficial da Fábrica de Anúncios
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                      Score Oficial da Fábrica de Anúncios
+                    </span>
+                    <DataOriginBadge origin="estimativa" detail="Score 0–100" />
+                  </div>
                   <h3 className="font-display mt-1 text-lg font-bold text-slate-100">
                     Qualidade Geral · Nível {qualidadeScore.nivel}
                   </h3>
@@ -2934,9 +2963,14 @@ export function AdRescueView({
             <section className="glass-card rounded-2xl p-6">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
-                    {diagnosis.listing.marketplace} · {diagnosis.listing.fonteDados}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                      {diagnosis.listing.marketplace} · {diagnosis.listing.fonteDados}
+                    </span>
+                    <DataOriginBadge
+                      origin={inferListingDataOrigin(diagnosis.listing.fonteDados)}
+                    />
+                  </div>
                   <h3 className="font-display mt-1 text-base font-bold text-slate-100">
                     {diagnosis.listing.titulo}
                   </h3>

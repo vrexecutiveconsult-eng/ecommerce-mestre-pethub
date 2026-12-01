@@ -1937,25 +1937,93 @@ test('normalizeMarketTrendsReport builds Brazil .com.br URLs and preserves risin
 import {
   buildDynamicBrazilPeakProfile,
   buildMultiVariantBrazilMarketListings,
+  buildOfficialBrazilSearchUrl,
+  computeNicheDaily24hProjection,
   estimateListingMonthlyVisits,
 } from './ecommerceLogic';
 
-test('buildMultiVariantBrazilMarketListings generates multiple distinct SKUs with varied Min/Med/Max prices and visits', () => {
+test('buildOfficialBrazilSearchUrl generates valid official BR search URLs without invented product IDs', () => {
+  const mlUrl = buildOfficialBrazilSearchUrl('Sachê Pedigree Carne 100g', 'Mercado Livre');
+  const shopeeUrl = buildOfficialBrazilSearchUrl('Tapete Higiênico 30un', 'Shopee');
+  const magaluUrl = buildOfficialBrazilSearchUrl('Ração Golden 15kg', 'Magalu');
+
+  assert.equal(mlUrl, 'https://lista.mercadolivre.com.br/sache-pedigree-carne-100g');
+  assert.equal(shopeeUrl, 'https://shopee.com.br/search?keyword=Tapete%20Higi%C3%AAnico%2030un');
+  assert.equal(magaluUrl, 'https://www.magazineluiza.com.br/busca/Ra%C3%A7%C3%A3o%20Golden%2015kg/');
+  assert.ok(!/MLB-\d+/i.test(mlUrl));
+});
+
+test('normalizeFavoriteListingUrl keeps distinct keyword query params for search URLs across Shopee items', () => {
+  const urlA = buildOfficialBrazilSearchUrl('Sachê Pedigree Carne 100g', 'Shopee');
+  const urlB = buildOfficialBrazilSearchUrl('Sachê Pedigree Frango 100g', 'Shopee');
+  assert.notEqual(
+    normalizeFavoriteListingUrl(urlA),
+    normalizeFavoriteListingUrl(urlB)
+  );
+});
+
+test('normalizeMarketTrendsReport strips unverified Gemini product URLs and preserves verified scraped URLs', () => {
+  const verifiedMlUrl = 'https://www.mercadolivre.com.br/tapete-higienico-30un/p/MLB22110099';
+  const report = normalizeMarketTrendsReport(
+    {
+      termosEmAlta: [
+        {
+          termo: 'Tapete Higiênico 30un',
+          marketplaceDominante: 'Mercado Livre',
+          ticketMedioBrl: 79.9,
+          urlPesquisaBr: verifiedMlUrl,
+        },
+        {
+          termo: 'Antipulgas Simparic 20kg',
+          marketplaceDominante: 'Mercado Livre',
+          ticketMedioBrl: 129.9,
+          urlPesquisaBr: 'https://produto.mercadolivre.com.br/MLB-123456789-fake-ia',
+        },
+      ],
+    },
+    {
+      platform: 'mercadolivre',
+      category: 'Pet Shop & Veterinária',
+      refreshedAtBr: '01/12/2026 08:40',
+      sourcesUsed: ['Gemini BR'],
+      verifiedUrls: [verifiedMlUrl],
+    }
+  );
+
+  assert.equal(report.termosEmAlta[0].urlPesquisaBr, verifiedMlUrl);
+  assert.equal(
+    report.termosEmAlta[1].urlPesquisaBr,
+    'https://lista.mercadolivre.com.br/antipulgas-simparic-20kg'
+  );
+});
+
+test('buildMultiVariantBrazilMarketListings generates multiple distinct SKUs with valid search URLs and no invented IDs', () => {
   const variants = buildMultiVariantBrazilMarketListings(
     'Sachê pedigree',
-    'mercadolivre',
+    'todos',
     15
   );
   assert.ok(variants.length >= 12);
   const prices = new Set(variants.map((v) => v.preco));
   const titles = new Set(variants.map((v) => v.titulo));
   const sellers = new Set(variants.map((v) => v.vendedor));
+  const normalizedUrls = new Set(
+    variants.map((v) => normalizeFavoriteListingUrl(v.url))
+  );
   assert.ok(prices.size >= 10, 'Precos devem variar entre faixas Mín/Méd/Máx');
   assert.equal(titles.size, variants.length);
+  assert.equal(normalizedUrls.size, variants.length);
   assert.ok(sellers.size >= 8);
   for (const item of variants) {
     assert.ok(!/oferta padr[aã]o/i.test(item.titulo));
     assert.ok(matchesSearchQueryStrictly('Sachê pedigree', item.titulo));
+    assert.ok(!/MLB-?\d{7,}/i.test(item.url), 'Nao deve inventar IDs MLB numericos');
+    assert.ok(!/-i\.\d+\.\d+/i.test(item.url), 'Nao deve inventar IDs Shopee falsos');
+    assert.ok(!/\/p\/\d{5,}/i.test(item.url), 'Nao deve inventar IDs Magalu falsos');
+    assert.equal(
+      item.url,
+      buildOfficialBrazilSearchUrl(item.titulo, item.marketplace)
+    );
     assert.ok(item.visitasEstimadas > item.vendasEstimadas);
     assert.ok(
       item.visitasEstimadas >=
@@ -1993,5 +2061,184 @@ test('buildHourlyPlatformSalesSeries returns zero sales when searched free keywo
   assert.equal(unmatched.totalVendas, 0);
 });
 
+test('computeNicheDaily24hProjection calculates positive 24h niche sales from leader listings and scales by platform and product', () => {
+  const racaoProfile = buildDynamicBrazilPeakProfile('mercadolivre', 'Ração 15kg');
+  const tapeteProfile = buildDynamicBrazilPeakProfile('mercadolivre', 'Tapete Higiênico');
+  assert.notEqual(racaoProfile.janelaOuro, tapeteProfile.janelaOuro);
+  assert.notDeepEqual(racaoProfile.indicesBusca24h, tapeteProfile.indicesBusca24h);
 
+  const leaderListings = [
+    { vendasEstimadas: 620 },
+    { vendasEstimadas: 480 },
+    { vendasEstimadas: 390 },
+    { vendasEstimadas: 350 },
+    { vendasEstimadas: 310 },
+    { vendasEstimadas: 280 },
+  ];
+
+  const mlProj = computeNicheDaily24hProjection({
+    leaderListings,
+    indicesBusca24h: tapeteProfile.indicesBusca24h,
+    platform: 'mercadolivre',
+    termo: 'Tapete Higiênico',
+  });
+  const shopeeProj = computeNicheDaily24hProjection({
+    leaderListings,
+    indicesBusca24h: tapeteProfile.indicesBusca24h,
+    platform: 'shopee',
+    termo: 'Tapete Higiênico',
+  });
+  const allProj = computeNicheDaily24hProjection({
+    leaderListings,
+    indicesBusca24h: tapeteProfile.indicesBusca24h,
+    platform: 'todos',
+    termo: 'Tapete Higiênico',
+  });
+
+  assert.equal(mlProj.demandaEstimada24h.length, 24);
+  assert.equal(
+    mlProj.totalDemandaNicho24h,
+    mlProj.demandaEstimada24h.reduce((a, b) => a + b, 0)
+  );
+  assert.ok(mlProj.totalDemandaNicho24h >= 180);
+  assert.ok(allProj.totalDemandaNicho24h > mlProj.totalDemandaNicho24h);
+  assert.ok(mlProj.totalDemandaNicho24h > shopeeProj.totalDemandaNicho24h);
+});
+
+test('inferListingDataOrigin and inferSourcesDataOrigin classify direct reads vs estimates cleanly', async () => {
+  const {
+    inferListingDataOrigin,
+    inferSourcesDataOrigin,
+    summarizeHourlyCurveStats,
+  } = await import('./ecommerceLogic.js');
+
+  assert.equal(inferListingDataOrigin('HTML Direto (.com.br)'), 'leitura_direta');
+  assert.equal(inferListingDataOrigin('JSON-LD Schema'), 'leitura_direta');
+  assert.equal(inferListingDataOrigin('Google Trends Brasil'), 'leitura_direta');
+  assert.equal(inferListingDataOrigin('Google Sheets (Estoque_Custos)'), 'leitura_direta');
+
+  assert.equal(inferListingDataOrigin('Estimativa Gemini Free'), 'estimativa');
+  assert.equal(inferListingDataOrigin('Calibração Brasil'), 'estimativa');
+  assert.equal(inferListingDataOrigin('Slug & Palavras-chave'), 'estimativa');
+  assert.equal(inferListingDataOrigin(undefined), 'estimativa');
+
+  assert.equal(
+    inferSourcesDataOrigin(['mercadolivre.com.br (HTML Direto)', 'Gemini Flash Lite']),
+    'leitura_direta'
+  );
+  assert.equal(
+    inferSourcesDataOrigin(['Calibração Brasil (Sem acesso direto)', 'Gemini Flash']),
+    'estimativa'
+  );
+
+  const sample24h = [
+    12, 8, 6, 4, 5, 9, 18, 30, 44, 58, 66, 72,
+    68, 64, 62, 65, 70, 78, 86, 95, 100, 92, 64, 34,
+  ];
+  const stats = summarizeHourlyCurveStats(sample24h);
+  assert.equal(stats.horarioMenorConcorrencia, '02h às 05h');
+  assert.equal(stats.janelaOuro, '19h às 22h');
+});
+
+test('parseChatHistoryRows isolates PlacePet vs Pethub history and keeps last 50 chronological messages', async () => {
+  const {
+    parseChatHistoryRows,
+    CONSULTANT_QUICK_PROMPTS,
+  } = await import('./ecommerceLogic.js');
+
+  assert.equal(CONSULTANT_QUICK_PROMPTS.length, 4);
+  assert.ok(CONSULTANT_QUICK_PROMPTS[0].includes('Analisar meus anúncios'));
+  assert.ok(CONSULTANT_QUICK_PROMPTS[1].includes('concorrentes'));
+  assert.ok(CONSULTANT_QUICK_PROMPTS[2].includes('ROAS'));
+  assert.ok(CONSULTANT_QUICK_PROMPTS[3].includes('kits'));
+
+  const mockRows: Array<Record<string, string>> = [];
+  for (let i = 1; i <= 60; i++) {
+    mockRows.push({
+      __sheetRow: String(i * 2),
+      Usuario: 'PlacePet',
+      Data_Hora: `2026-12-01 10:${String(i % 60).padStart(2, '0')}:00`,
+      Autor: i % 2 === 1 ? 'Usuario' : 'IA',
+      Mensagem: `Mensagem PlacePet #${i}`,
+    });
+    mockRows.push({
+      __sheetRow: String(i * 2 + 1),
+      Usuario: 'Pethub',
+      Data_Hora: `2026-12-01 11:${String(i % 60).padStart(2, '0')}:00`,
+      Autor: 'Usuario',
+      Mensagem: `Segredo Pethub #${i}`,
+    });
+  }
+
+  const placePetHistory = parseChatHistoryRows(mockRows, 'placepet', 50);
+  assert.equal(placePetHistory.length, 50);
+  assert.ok(
+    placePetHistory.every((m) => m.usuario.toLowerCase() === 'placepet'),
+    'Deve filtrar estritamente por PlacePet'
+  );
+  assert.ok(
+    placePetHistory.every((m) => !m.mensagem.includes('Pethub')),
+    'Nao deve vazar mensagens da Pethub'
+  );
+  assert.equal(placePetHistory[0].mensagem, 'Mensagem PlacePet #11');
+  assert.equal(placePetHistory[49].mensagem, 'Mensagem PlacePet #60');
+  assert.equal(placePetHistory[0].autor, 'Usuario');
+  assert.equal(placePetHistory[1].autor, 'IA');
+
+  const pethubHistory = parseChatHistoryRows(mockRows, 'Pethub', 50);
+  assert.equal(pethubHistory.length, 50);
+  assert.ok(pethubHistory.every((m) => m.mensagem.includes('Pethub')));
+});
+
+test('buildConsultantOperationContextSummary and buildConsultantFallbackReply include real BRL operation metrics', async () => {
+  const {
+    buildConsultantOperationContextSummary,
+    buildConsultantFallbackReply,
+  } = await import('./ecommerceLogic.js');
+
+  const sampleInv: InventoryCostItem[] = [
+    {
+      id: 'inv-1',
+      usuario: 'PlacePet',
+      sku: 'PP-RAC-15',
+      titulo: 'Ração Golden Fórmula 15kg',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 24,
+      custoCompra: 88.5,
+      pesoKg: 15,
+      impostoPct: 6,
+      precoVendaAtual: 164.9,
+      url: 'https://www.mercadolivre.com.br/',
+      atualizadoEmBr: '2026-12-01 09:00:00',
+    },
+  ];
+
+  const ctx = buildConsultantOperationContextSummary({
+    usuario: 'PlacePet',
+    listings: INITIAL_LISTINGS,
+    storeCompetitors: RANKING_STORE_SEED,
+    catalogAudits: [],
+    marketSweeps: [],
+    inventoryItems: sampleInv,
+  });
+
+  assert.ok(ctx.summaryText.includes('PlacePet'));
+  assert.ok(ctx.summaryText.includes('R$'));
+  assert.ok(ctx.summaryText.includes('PP-RAC-15'));
+  assert.ok(ctx.contextMeta.meusAnunciosCount >= 1);
+  assert.ok(ctx.contextMeta.concorrentesCount >= 1);
+  assert.equal(ctx.contextMeta.estoqueCount, 1);
+
+  const fallback = buildConsultantFallbackReply({
+    question: '📊 Analisar meus anúncios e apontar onde ganhar mais lucro',
+    usuario: 'PlacePet',
+    listings: INITIAL_LISTINGS,
+    storeCompetitors: RANKING_STORE_SEED,
+    inventoryItems: sampleInv,
+    marketSweeps: [],
+  });
+  assert.ok(fallback.includes('PlacePet'));
+  assert.ok(fallback.includes('R$'));
+});
 

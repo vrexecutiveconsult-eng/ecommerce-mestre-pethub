@@ -15,11 +15,14 @@ import {
   createBrazilRequestInit,
   estimateCompetitorApproxRoas,
   formatBrl,
+  inferListingDataOrigin,
+  inferSourcesDataOrigin,
   normalizeFavoriteListingUrl,
   RADAR_PLATFORM_TABS,
   safeFetchJson,
   type CategoryDemandPoint,
   type CategoryTrendReport,
+  type DataOriginType,
   type IntelligentCampaignRankItem,
   type MonitoredListing,
   type RadarPlatformTab,
@@ -27,6 +30,7 @@ import {
   type RankingSeedCompetitor,
   type ScalabilityLevel,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 import { SparklineChart } from './SparklineChart';
 
 interface GeneralRankingViewProps {
@@ -235,6 +239,7 @@ export function GeneralRankingView({
     IntelligentCampaignRankItem[]
   >([]);
   const [intelSources, setIntelSources] = useState<string[]>([]);
+  const [intelOrigin, setIntelOrigin] = useState<DataOriginType>('estimativa');
 
   // Catálogo Monitorado Local
   const [rankingSearch, setRankingSearch] = useState('');
@@ -328,6 +333,7 @@ export function GeneralRankingView({
       const res = await safeFetchJson<{
         campaigns?: IntelligentCampaignRankItem[];
         sourcesUsed?: string[];
+        origemDados?: DataOriginType;
         error?: string;
       }>(
         '/api/ranking/intelligent',
@@ -354,7 +360,9 @@ export function GeneralRankingView({
       }
 
       setIntelCampaigns(Array.isArray(data.campaigns) ? data.campaigns : []);
-      setIntelSources(Array.isArray(data.sourcesUsed) ? data.sourcesUsed : []);
+      const nextSources = Array.isArray(data.sourcesUsed) ? data.sourcesUsed : [];
+      setIntelSources(nextSources);
+      setIntelOrigin(data.origemDados ?? inferSourcesDataOrigin(nextSources));
     } catch {
       setIntelError('Erro de comunicação ao buscar campanhas vencedoras no Brasil.');
     } finally {
@@ -576,12 +584,15 @@ export function GeneralRankingView({
 
           {intelCampaigns.length > 0 && (
             <div className="space-y-3">
-              {intelSources.length > 0 && (
-                <div className="text-xs text-slate-400">
-                  {intelCampaigns.length} campanhas analisadas · Fontes:{' '}
-                  {intelSources.join(' · ')}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>{intelCampaigns.length} campanhas analisadas</span>
+                  <DataOriginBadge origin={intelOrigin} />
                 </div>
-              )}
+                {intelSources.length > 0 && (
+                  <span>Fontes: {intelSources.join(' · ')}</span>
+                )}
+              </div>
 
               {intelCampaigns.map((camp) => {
                 const medalModifier =
@@ -796,8 +807,9 @@ export function GeneralRankingView({
           {/* KPIs Consolidados */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="glass-card glass-card-interactive rounded-2xl p-5">
-              <div className="text-xs font-medium text-slate-400">
-                Concorrentes Rankeados
+              <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                <span>Concorrentes Rankeados</span>
+                <DataOriginBadge origin="leitura_direta" detail="Catalogo & Config" />
               </div>
               <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
                 {rankingSummary.total}
@@ -808,8 +820,9 @@ export function GeneralRankingView({
             </div>
 
             <div className="glass-card glass-card-interactive rounded-2xl p-5">
-              <div className="text-xs font-medium text-slate-400">
-                Vendas Estimadas
+              <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                <span>Vendas Estimadas</span>
+                <DataOriginBadge origin="estimativa" detail="Vendas & ROAS" />
               </div>
               <div className="font-tabular mt-2 text-2xl font-bold text-emerald-400">
                 {rankingSummary.vendas} un.
@@ -1233,8 +1246,14 @@ export function GeneralRankingView({
             <>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="glass-card rounded-2xl p-5">
-                  <div className="text-xs font-medium text-slate-400">
-                    Ticket Médio da Categoria
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                    <span>Ticket Médio da Categoria</span>
+                    <DataOriginBadge
+                      origin={
+                        categoryReport.origemDados ??
+                        inferSourcesDataOrigin(categoryReport.sourcesUsed)
+                      }
+                    />
                   </div>
                   <div className="font-tabular mt-2 text-2xl font-bold text-sky-300">
                     {formatBrl(categoryReport.ticketMedio)}

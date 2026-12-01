@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   Clock,
   Flame,
   Loader2,
@@ -17,6 +18,7 @@ import {
   type PlatformPeakReport,
   type RadarPlatformTab,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 
 interface PlatformPeakViewProps {
   authToken: string;
@@ -42,10 +44,14 @@ function PlatformPeakChart({
   series,
   usaDemandaEstimada = false,
   termo = '',
+  origemDadosCurva = 'estimativa',
+  hasGoogleTrends = false,
 }: {
   series: PlatformPeakHourPoint[];
   usaDemandaEstimada?: boolean;
   termo?: string;
+  origemDadosCurva?: 'leitura_direta' | 'estimativa';
+  hasGoogleTrends?: boolean;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -88,7 +94,7 @@ function PlatformPeakChart({
 
   const activePoint = hoveredIdx !== null ? series[hoveredIdx] : null;
   const barMetricLabel = usaDemandaEstimada
-    ? 'Demanda Est. Mercado BR (un./h)'
+    ? 'Vendas Est. Nicho BR (un./h)'
     : 'Vendas Reais Historico_Hora (un.)';
 
   return (
@@ -105,12 +111,16 @@ function PlatformPeakChart({
           </h2>
           <p className="text-xs text-slate-400">
             {usaDemandaEstimada
-              ? `Barras verdes: volume estimado de pedidos/hora para "${termo || 'o nicho'}" no Brasil · Linha âmbar: índice de demanda (0–100)`
+              ? `Barras verdes: vendas estimadas por hora para "${termo || 'o nicho'}" no Brasil · Linha âmbar: índice de demanda (0–100)`
               : 'Barras verdes: vendas reais em Historico_Hora · Linha âmbar: índice de demanda de compradores no Brasil (0–100)'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-5 text-xs font-medium text-slate-300">
+        <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-slate-300">
+          <DataOriginBadge
+            origin={origemDadosCurva}
+            detail={hasGoogleTrends ? 'Google Trends BR' : undefined}
+          />
           <span className="flex items-center gap-2 whitespace-nowrap">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-400" />
             {barMetricLabel}
@@ -260,7 +270,7 @@ function PlatformPeakChart({
             <span className="font-semibold text-sky-300">{activePoint.hora}</span>
             <span aria-hidden="true">·</span>
             <span className="text-emerald-300">
-              {usaDemandaEstimada ? 'Demanda Mercado Est.:' : 'Vendas Reais:'}{' '}
+              {usaDemandaEstimada ? 'Vendas Est. Nicho:' : 'Vendas Reais:'}{' '}
               {getBarValue(activePoint)} un./h
             </span>
             <span aria-hidden="true">·</span>
@@ -292,6 +302,7 @@ export function PlatformPeakView({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [report, setReport] = useState<PlatformPeakReport | null>(null);
+  const requestSeqRef = useRef(0);
 
   const quickGroups = useMemo(
     () =>
@@ -303,6 +314,7 @@ export function PlatformPeakView({
 
   const fetchPeakReport = useCallback(
     async (targetPlatform: RadarPlatformTab, targetTerm: string) => {
+      const reqId = ++requestSeqRef.current;
       setLoading(true);
       setErrorMsg('');
       try {
@@ -324,6 +336,8 @@ export function PlatformPeakView({
           })
         );
 
+        if (reqId !== requestSeqRef.current) return;
+
         const data = res.data || {};
         if (!res.ok || !data.report) {
           setErrorMsg(
@@ -334,11 +348,14 @@ export function PlatformPeakView({
         }
         setReport(data.report);
       } catch {
+        if (reqId !== requestSeqRef.current) return;
         setErrorMsg(
           'Erro de comunicação ao consultar o Pico de Compradores no Brasil.'
         );
       } finally {
-        setLoading(false);
+        if (reqId === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [authToken]
@@ -355,10 +372,16 @@ export function PlatformPeakView({
     >
       <div className="glass-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className="text-xs font-medium text-slate-300">
               Cruzamento de vendas horárias reais (Historico_Hora) + demanda Brasil (.com.br · BRT)
             </span>
+            {report && (
+              <DataOriginBadge
+                origin={report.origemDadosCurva ?? 'estimativa'}
+                detail={report.googleTrendsShare ? 'Google Trends BR' : undefined}
+              />
+            )}
           </div>
           {onForceCollect && (
             <button
@@ -514,31 +537,105 @@ export function PlatformPeakView({
             </div>
 
             <div className="glass-card rounded-2xl p-5">
-              <div className="text-xs font-medium text-slate-400">
-                {report.usaDemandaEstimada
-                  ? 'Volume Projetado 24h (BR)'
-                  : 'Vendas Reais Historico_Hora'}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs font-medium text-slate-400">
+                <span className="flex items-center gap-2">
+                  <BarChart3 className="h-3.5 w-3.5 text-emerald-400" />
+                  {report.usaDemandaEstimada
+                    ? 'Demanda & Vendas 24h (Nicho)'
+                    : 'Vendas Reais Historico_Hora'}
+                </span>
+                <DataOriginBadge
+                  origin={report.origemDemanda24h ?? 'estimativa'}
+                  detail={!report.usaDemandaEstimada ? 'Historico_Hora' : undefined}
+                />
               </div>
-              <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
-                {(report.usaDemandaEstimada
-                  ? report.serieHoraria.reduce(
-                      (acc, r) => acc + (r.demandaEstimadaUn ?? 0),
-                      0
-                    )
-                  : report.totalVendasHistorico
-                ).toLocaleString('pt-BR')}{' '}
-                un.
-              </div>
-              <div className="mt-1 truncate text-xs text-slate-400">
-                {report.fonteDados}
-              </div>
+              {(() => {
+                const nicheDailyTotal =
+                  report.totalDemandaNicho24h ??
+                  report.serieHoraria.reduce(
+                    (acc, r) => acc + (r.demandaEstimadaUn ?? 0),
+                    0
+                  );
+                return report.usaDemandaEstimada ? (
+                  <>
+                    <div
+                      data-testid="pico-demanda-nicho-kpi"
+                      className="font-tabular mt-2 text-xl font-bold text-slate-50 sm:text-2xl"
+                    >
+                      ~{nicheDailyTotal.toLocaleString('pt-BR')} un./dia{' '}
+                      <span className="text-sm font-semibold text-emerald-400">
+                        no nicho
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                      <span>
+                        Suas vendas planilha:{' '}
+                        <span className="font-tabular font-semibold text-slate-300">
+                          {report.totalVendasHistorico.toLocaleString('pt-BR')} un.
+                        </span>
+                        {report.anunciosLideresAnalisados
+                          ? ` · ${report.anunciosLideresAnalisados} líderes BR`
+                          : ''}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      data-testid="pico-demanda-nicho-kpi"
+                      className="font-tabular mt-2 text-2xl font-bold text-slate-50"
+                    >
+                      {report.totalVendasHistorico.toLocaleString('pt-BR')} un.
+                    </div>
+                    <div className="mt-1 truncate text-xs text-slate-400">
+                      Demanda nicho BR: ~{nicheDailyTotal.toLocaleString('pt-BR')} un./dia
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
+
+          {report.googleTrendsShare && (
+            <div
+              data-testid="google-trends-share-strip"
+              className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-200">
+                  Interesse de Busca Google Trends BR (0–100 média):
+                </span>
+                <DataOriginBadge origin="leitura_direta" detail="Google Trends BR" />
+              </div>
+              <div className="font-tabular flex flex-wrap items-center gap-4 text-slate-200">
+                <span>
+                  Mercado Livre:{' '}
+                  <strong className="text-amber-300">
+                    {report.googleTrendsShare.mercadoLivrePct}%
+                  </strong>
+                </span>
+                <span>
+                  Shopee:{' '}
+                  <strong className="text-orange-300">
+                    {report.googleTrendsShare.shopeePct}%
+                  </strong>
+                </span>
+                <span>
+                  Magalu:{' '}
+                  <strong className="text-sky-300">
+                    {report.googleTrendsShare.magaluPct}%
+                  </strong>
+                </span>
+              </div>
+            </div>
+          )}
 
           <PlatformPeakChart
             series={report.serieHoraria}
             usaDemandaEstimada={report.usaDemandaEstimada}
             termo={report.termo}
+            origemDadosCurva={report.origemDadosCurva ?? 'estimativa'}
+            hasGoogleTrends={Boolean(report.googleTrendsShare)}
           />
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -572,9 +669,15 @@ export function PlatformPeakView({
 
             <div className="glass-card rounded-2xl p-5 lg:col-span-7">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-bold text-slate-100">
-                  Grade Horária 00h–23h (Brasília)
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-sm font-bold text-slate-100">
+                    Grade Horária 00h–23h (Brasília)
+                  </h3>
+                  <DataOriginBadge
+                    origin={report.origemDadosCurva ?? 'estimativa'}
+                    detail={report.googleTrendsShare ? 'Google Trends BR' : undefined}
+                  />
+                </div>
                 <span className="font-tabular text-[11px] text-slate-400">
                   Atualizado: {report.atualizadoEmBr}
                 </span>
@@ -586,7 +689,7 @@ export function PlatformPeakView({
                     <tr className="border-b border-[#334155] text-slate-400">
                       <th className="py-2 pr-3 font-semibold">Hora</th>
                       <th className="px-3 py-2 text-right font-semibold">
-                        {report.usaDemandaEstimada ? 'Demanda Est.' : 'Vendas Reais'}
+                        {report.usaDemandaEstimada ? 'Vendas Est. Nicho' : 'Vendas Reais'}
                       </th>
                       <th className="px-3 py-2 text-right font-semibold">
                         Índice BR

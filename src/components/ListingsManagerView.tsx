@@ -28,6 +28,7 @@ import {
   type MonitoredListing,
   type RankingSeedCompetitor,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 
 export interface ListingUpdatePayload {
   sheetRow?: number;
@@ -409,6 +410,7 @@ export function ListingsManagerView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-4">
+                    <DataOriginBadge origin="estimativa" detail="Vendas & Lucro Catálogo" />
                     <div className="font-tabular flex flex-wrap items-center gap-5 text-xs">
                       <div>
                         <div className="text-slate-400">Vendas Período</div>
@@ -573,7 +575,11 @@ export function ListingsManagerView({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="space-y-3 overflow-x-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                <span>Anúncios salvos em Catalogo_Lojas</span>
+                <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
+              </div>
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#334155] text-slate-400">
@@ -646,6 +652,7 @@ export function ListingsManagerView({
         {/* Coluna Esquerda (8 cols): Lista CRUD */}
         <div className="space-y-4 lg:col-span-8">
           <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+            <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
             <div className="relative min-w-[210px] flex-1">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input

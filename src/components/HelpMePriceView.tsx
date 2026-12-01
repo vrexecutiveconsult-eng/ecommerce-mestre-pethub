@@ -11,11 +11,15 @@ import {
 } from 'lucide-react';
 import {
   formatBrl,
+  inferListingDataOrigin,
+  inferSourcesDataOrigin,
   safeFetchJson,
+  type DataOriginType,
   type HelpMePriceAdviceResult,
   type InventoryCostItem,
   type RadarListing,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 import type { InventoryToPricePrefill } from './InventoryProfitView';
 
 interface HelpMePriceViewProps {
@@ -48,6 +52,7 @@ export function HelpMePriceView({
   const [recomendacaoEstrategica, setRecomendacaoEstrategica] = useState('');
   const [amostrasMercado, setAmostrasMercado] = useState<RadarListing[]>([]);
   const [sourcesUsed, setSourcesUsed] = useState<string[]>([]);
+  const [origemDados, setOrigemDados] = useState<DataOriginType>('estimativa');
 
   // Sincroniza quando um item é enviado a partir da aba Estoque_Custos
   useEffect(() => {
@@ -112,6 +117,7 @@ export function HelpMePriceView({
         recomendacaoEstrategica?: string;
         amostrasMercado?: RadarListing[];
         sourcesUsed?: string[];
+        origemDados?: DataOriginType;
         error?: string;
       }>('/api/pricing/help', {
         method: 'POST',
@@ -140,7 +146,9 @@ export function HelpMePriceView({
       setAmostrasMercado(
         Array.isArray(data.amostrasMercado) ? data.amostrasMercado : []
       );
-      setSourcesUsed(Array.isArray(data.sourcesUsed) ? data.sourcesUsed : []);
+      const nextSources = Array.isArray(data.sourcesUsed) ? data.sourcesUsed : [];
+      setSourcesUsed(nextSources);
+      setOrigemDados(data.origemDados ?? inferSourcesDataOrigin(nextSources));
     } catch {
       setErrorMsg('Erro de comunicação ao pesquisar preços e calcular taxas.');
     } finally {
@@ -335,8 +343,11 @@ export function HelpMePriceView({
           {/* Benchmark do Mercado Brasileiro + Recomendação Estratégica */}
           <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="glass-card rounded-2xl p-5 lg:col-span-5">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-                <span>Preços Reais Praticados no Brasil</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>Preços Reais Praticados no Brasil</span>
+                  <DataOriginBadge origin={origemDados} />
+                </div>
                 <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-200">
                   {advice.categoria} · {advice.pesoKg} kg
                 </span>
@@ -371,9 +382,12 @@ export function HelpMePriceView({
             </div>
 
             <div className="glass-card rounded-2xl border-emerald-500/30 p-5 lg:col-span-7">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
-                <Sparkles className="h-4 w-4" />
-                Canal Vencedor Recomendado: {advice.melhorCanal}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  <Sparkles className="h-4 w-4" />
+                  Canal Vencedor Recomendado: {advice.melhorCanal}
+                </div>
+                <DataOriginBadge origin="estimativa" detail="Taxas 2026 + Frete" />
               </div>
               <p className="mt-2.5 text-sm leading-relaxed text-slate-200">
                 {recomendacaoEstrategica}
@@ -503,9 +517,17 @@ export function HelpMePriceView({
                       <div className="truncate font-semibold text-slate-100">
                         {sample.titulo}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">
-                        {sample.marketplace} · {sample.vendedor}
-                        {sample.full ? ' · Full' : ''}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        <span>
+                          {sample.marketplace} · {sample.vendedor}
+                          {sample.full ? ' · Full' : ''}
+                        </span>
+                        <DataOriginBadge
+                          origin={
+                            sample.origemDados ??
+                            inferListingDataOrigin(sample.fonte)
+                          }
+                        />
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">

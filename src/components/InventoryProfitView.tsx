@@ -22,6 +22,7 @@ import {
 import {
   buildInventoryCsvExport,
   buildInventoryProfitInsights,
+  buildOfficialBrazilSearchUrl,
   formatBrl,
   isAllowedBrazilMarketplaceUrl,
   parseInventoryCsvText,
@@ -34,6 +35,7 @@ import {
   type MarketplaceName,
   type MonitoredListing,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 
 export interface InventoryToPricePrefill {
   itemId: string;
@@ -226,7 +228,10 @@ export function InventoryProfitView({
             pesoKg: 15,
             impostoPct: 6,
             precoVendaAtual: 159.9,
-            url: 'https://produto.mercadolivre.com.br/MLB-123456-racao-golden-15kg',
+            url: buildOfficialBrazilSearchUrl(
+              'Ração Golden Special Cães Adultos 15kg Frango',
+              'Mercado Livre'
+            ),
             atualizadoEmBr: '',
           },
           {
@@ -241,7 +246,10 @@ export function InventoryProfitView({
             pesoKg: 2.2,
             impostoPct: 6,
             precoVendaAtual: 74.9,
-            url: 'https://shopee.com.br/tapete-higienico-30un-caes',
+            url: buildOfficialBrazilSearchUrl(
+              'Tapete Higiênico Super Seco Cães 80x60cm 30 Unidades',
+              'Shopee'
+            ),
             atualizadoEmBr: '',
           },
         ]
@@ -635,12 +643,13 @@ export function InventoryProfitView({
       {/* 4 KPIs Consolidados */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
             <span>Capital em Estoque (Custo)</span>
-            <Boxes className="h-4 w-4 text-sky-400" />
+            <DataOriginBadge origin="leitura_direta" detail="Estoque_Custos" />
           </div>
-          <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
-            {formatBrl(kpis.totalCustoEstoque)}
+          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-slate-50">
+            <span>{formatBrl(kpis.totalCustoEstoque)}</span>
+            <Boxes className="h-4 w-4 text-sky-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             {kpis.totalItens} SKUs · {kpis.totalUnidades} unidades físicas
@@ -648,16 +657,17 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
             <span>Lucro Real do Estoque</span>
-            <TrendingUp className="h-4 w-4 text-emerald-400" />
+            <DataOriginBadge origin="estimativa" detail="Margem Liquida" />
           </div>
           <div
-            className={`font-tabular mt-2 text-2xl font-bold ${
+            className={`font-tabular mt-2 flex items-center justify-between text-2xl font-bold ${
               kpis.totalLucroReal >= 0 ? 'text-emerald-400' : 'text-rose-400'
             }`}
           >
-            {formatBrl(kpis.totalLucroReal)}
+            <span>{formatBrl(kpis.totalLucroReal)}</span>
+            <TrendingUp className="h-4 w-4 text-emerald-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             Potencial bruto: {formatBrl(kpis.totalFaturamentoPotencial)}
@@ -665,12 +675,15 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
             <span>Cruzados c/ Catálogo Ativo</span>
-            <Link2 className="h-4 w-4 text-sky-400" />
+            <DataOriginBadge origin="leitura_direta" detail="Catalogo_Lojas" />
           </div>
-          <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
-            {kpis.vinculados} / {kpis.totalItens}
+          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-slate-50">
+            <span>
+              {kpis.vinculados} / {kpis.totalItens}
+            </span>
+            <Link2 className="h-4 w-4 text-sky-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             {kpis.totalItens - kpis.vinculados} item(ns) aguardando anúncio ativo
@@ -678,12 +691,13 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
             <span>Canal Líder de Impulsionamento</span>
-            <Megaphone className="h-4 w-4 text-amber-400" />
+            <DataOriginBadge origin="estimativa" detail="Termômetro BR" />
           </div>
-          <div className="mt-2 truncate text-lg font-bold text-amber-300">
-            {kpis.canalLider}
+          <div className="mt-2 flex items-center justify-between gap-2 text-lg font-bold text-amber-300">
+            <span className="truncate">{kpis.canalLider}</span>
+            <Megaphone className="h-4 w-4 shrink-0 text-amber-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             {kpis.canalLiderQtd} SKU(s) prioritário(s)

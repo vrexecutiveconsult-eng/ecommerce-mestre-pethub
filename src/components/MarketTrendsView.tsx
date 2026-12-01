@@ -14,11 +14,13 @@ import {
 import {
   BR_TREND_CATEGORIES,
   formatBrl,
+  inferSourcesDataOrigin,
   RADAR_PLATFORM_TABS,
   safeFetchJson,
   type MarketTrendsReport,
   type RadarPlatformTab,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 
 interface MarketTrendsViewProps {
@@ -231,9 +233,17 @@ export function MarketTrendsView({
           {/* Síntese Executiva das Tendências BR */}
           <section className="glass-card rounded-2xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-              <span className="font-semibold text-sky-300">
-                Panorama Brasil · {report.category}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-sky-300">
+                  Panorama Brasil · {report.category}
+                </span>
+                <DataOriginBadge
+                  origin={
+                    report.origemDados ??
+                    inferSourcesDataOrigin(report.sourcesUsed)
+                  }
+                />
+              </div>
               <span>
                 Atualizado: {report.refreshedAtBr}
                 {report.sourcesUsed.length > 0
@@ -400,10 +410,13 @@ export function MarketTrendsView({
           {/* Seção 3: Oportunidades de Baixa Concorrência */}
           <section className="glass-card rounded-2xl p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display flex items-center gap-2 text-sm font-bold text-slate-100">
-                <Target className="h-4 w-4 text-amber-400" />
-                Oportunidades de Baixa Concorrência no Brasil
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display flex items-center gap-2 text-sm font-bold text-slate-100">
+                  <Target className="h-4 w-4 text-amber-400" />
+                  Oportunidades de Baixa Concorrência no Brasil
+                </h3>
+                <DataOriginBadge origin="estimativa" detail="Projeção semanal" />
+              </div>
               <span className="text-xs text-slate-400">
                 Nichos com demanda ativa e lacuna de profissionalização
               </span>

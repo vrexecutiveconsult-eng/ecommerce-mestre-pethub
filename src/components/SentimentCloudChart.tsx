@@ -6,10 +6,12 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
-import type {
-  RadarSentimentAnalysis,
-  RadarSentimentTerm,
+import {
+  inferSourcesDataOrigin,
+  type RadarSentimentAnalysis,
+  type RadarSentimentTerm,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 
 interface SentimentCloudChartProps {
@@ -151,6 +153,12 @@ export function SentimentCloudChart({
             Nuvem de Elogios e Queixas
           </h3>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <DataOriginBadge
+              origin={
+                sentiment.origemDados ??
+                inferSourcesDataOrigin(sentiment.fontesComentarios)
+              }
+            />
             <span className="font-tabular font-medium text-slate-200">
               {sentiment.totalComentariosAnalisados} avaliações reais analisadas
             </span>

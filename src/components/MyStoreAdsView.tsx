@@ -22,17 +22,21 @@ import {
   computePlatformDefaults2026,
   createBrazilRequestInit,
   formatBrl,
+  inferListingDataOrigin,
+  inferSourcesDataOrigin,
   normalizeFavoriteListingUrl,
   RADAR_PLATFORM_TABS,
   safeFetchJson,
   type CatalogAuditBreakdown,
   type CompetitorPeriodFilter,
+  type DataOriginType,
   type MarketplaceName,
   type MonitoredListing,
   type MyListingAdsClassification,
   type Platform2026,
   type RadarPlatformTab,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 
 interface MyStoreAdsViewProps {
   authToken: string;
@@ -282,6 +286,8 @@ export function MyStoreAdsView({
     tipoAnuncio?: string;
     fotos?: number;
     estoqueEstimado?: number;
+    fonteDados?: string;
+    origemDados?: DataOriginType;
   } | null>(null);
 
   const applySelectableAd = (opt: SelectableMyAdOption) => {
@@ -415,7 +421,9 @@ export function MyStoreAdsView({
           catalogo: boolean;
           fotos?: number;
           estoqueEstimado?: number;
+          fonteDados?: string;
         };
+        origemDados?: DataOriginType;
         error?: string;
       }>(
         '/api/ads/analyze',
@@ -455,6 +463,9 @@ export function MyStoreAdsView({
         tipoAnuncio: it.tipoAnuncio,
         fotos: it.fotos,
         estoqueEstimado: it.estoqueEstimado,
+        fonteDados: it.fonteDados,
+        origemDados:
+          res.data.origemDados ?? inferListingDataOrigin(it.fonteDados),
       });
     } catch {
       setMyLinkError('Erro de conexão ao consultar o anúncio.');
@@ -477,6 +488,7 @@ export function MyStoreAdsView({
   );
   const [compItems, setCompItems] = useState<CompetitorAdsAnalyzedItem[]>([]);
   const [compGroundingUrls, setCompGroundingUrls] = useState<string[]>([]);
+  const [compOrigin, setCompOrigin] = useState<DataOriginType>('estimativa');
   const [compUpdatedAtBr, setCompUpdatedAtBr] = useState('');
 
   const runCompetitorAnalysis = async (
@@ -499,6 +511,8 @@ export function MyStoreAdsView({
         summary?: CompetitorAdsSummary;
         items?: CompetitorAdsAnalyzedItem[];
         groundingUrls?: string[];
+        sourcesUsed?: string[];
+        origemDados?: DataOriginType;
         error?: string;
       }>(
         '/api/ads/analyze',
@@ -528,8 +542,13 @@ export function MyStoreAdsView({
 
       setCompSummary(res.data.summary || null);
       setCompItems(res.data.items);
-      setCompGroundingUrls(
-        Array.isArray(res.data.groundingUrls) ? res.data.groundingUrls : []
+      const nextUrls = Array.isArray(res.data.groundingUrls)
+        ? res.data.groundingUrls
+        : [];
+      setCompGroundingUrls(nextUrls);
+      setCompOrigin(
+        res.data.origemDados ??
+          inferSourcesDataOrigin(res.data.sourcesUsed ?? nextUrls)
       );
       setCompUpdatedAtBr(
         new Date().toLocaleTimeString('pt-BR', {
@@ -730,7 +749,14 @@ export function MyStoreAdsView({
             )}
 
             {myScrapedMeta && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
+                <DataOriginBadge
+                  origin={
+                    myScrapedMeta.origemDados ??
+                    inferListingDataOrigin(myScrapedMeta.fonteDados)
+                  }
+                  detail={myScrapedMeta.fonteDados}
+                />
                 <span className="font-semibold text-slate-100">
                   Leitura Real Extraída:
                 </span>
@@ -900,8 +926,9 @@ export function MyStoreAdsView({
             </div>
 
             <div className="glass-card rounded-2xl p-5">
-              <div className="text-xs font-medium text-slate-400">
-                ROAS Objetivo Recomendado
+              <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                <span>ROAS Objetivo Recomendado</span>
+                <DataOriginBadge origin="estimativa" detail="ACOS / ROAS" />
               </div>
               <div className="font-tabular mt-2 text-2xl font-bold text-emerald-400">
                 {adsAnalysis.roasObjetivoRecomendado > 0
@@ -1272,8 +1299,9 @@ export function MyStoreAdsView({
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <div className="glass-card rounded-2xl p-5">
-                  <div className="text-xs font-medium text-slate-400">
-                    Qtd. Estimada Vendida ({compPeriodLabel})
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                    <span>Qtd. Estimada Vendida ({compPeriodLabel})</span>
+                    <DataOriginBadge origin="estimativa" detail="Vendas & ROAS" />
                   </div>
                   <div className="font-tabular mt-2 text-2xl font-bold text-emerald-400">
                     {(compSummary.totalVendasEstimadas ?? 0).toLocaleString(
@@ -1314,13 +1342,16 @@ export function MyStoreAdsView({
                 </div>
 
                 <div className="glass-card rounded-2xl border border-sky-500/35 p-5">
-                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-sky-300">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-sky-300">
                     <span>Estratégia de Campanha</span>
-                    {compUpdatedAtBr && (
-                      <span className="font-tabular text-[11px] text-slate-400">
-                        Atualizado {compUpdatedAtBr}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      <DataOriginBadge origin={compOrigin} />
+                      {compUpdatedAtBr && (
+                        <span className="font-tabular text-[11px] text-slate-400">
+                          {compUpdatedAtBr}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-200">
                     {compSummary.estrategiaGeral}

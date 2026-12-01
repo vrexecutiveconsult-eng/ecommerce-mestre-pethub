@@ -17,6 +17,8 @@ import {
 import {
   createBrazilRequestInit,
   formatBrl,
+  inferListingDataOrigin,
+  inferSourcesDataOrigin,
   normalizeFavoriteListingUrl,
   parseMarketSweepRowDetails,
   RADAR_PLATFORM_TABS,
@@ -24,12 +26,14 @@ import {
   type CategoryDemandPoint,
   type CategoryTrendReport,
   type CompetitiveSweepAudit,
+  type DataOriginType,
   type MarketSweepSummaryRow,
   type MonitoredListing,
   type RadarKpis,
   type RadarListing,
   type RadarPlatformTab,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 
 interface CompetitiveSweepViewProps {
   authToken: string;
@@ -218,6 +222,7 @@ export function CompetitiveSweepView({
   const [sweepKpis, setSweepKpis] = useState<RadarKpis | null>(null);
   const [sweepSources, setSweepSources] = useState<string[]>([]);
   const [sweepGroundingUrls, setSweepGroundingUrls] = useState<string[]>([]);
+  const [sweepOrigin, setSweepOrigin] = useState<DataOriginType>('estimativa');
   const [deletingSweepKey, setDeletingSweepKey] = useState<string | null>(null);
 
   // Estados do Relatório Top Nicho por Categoria
@@ -258,6 +263,7 @@ export function CompetitiveSweepView({
         marketSweeps?: MarketSweepSummaryRow[];
         sourcesUsed?: string[];
         groundingUrls?: string[];
+        origemDados?: DataOriginType;
         error?: string;
       }>(
         '/api/competitive-sweep',
@@ -286,10 +292,12 @@ export function CompetitiveSweepView({
       setSweepItems(Array.isArray(data.items) ? data.items : []);
       setSweepAudit(data.audit || null);
       setSweepKpis(data.kpis || null);
-      setSweepSources(Array.isArray(data.sourcesUsed) ? data.sourcesUsed : []);
+      const nextSources = Array.isArray(data.sourcesUsed) ? data.sourcesUsed : [];
+      setSweepSources(nextSources);
       setSweepGroundingUrls(
         Array.isArray(data.groundingUrls) ? data.groundingUrls : []
       );
+      setSweepOrigin(data.origemDados ?? inferSourcesDataOrigin(nextSources));
       if (Array.isArray(data.marketSweeps)) {
         onMarketSweepsUpdated?.(data.marketSweeps);
       }
@@ -441,7 +449,7 @@ export function CompetitiveSweepView({
       setCategoryReport(data.report);
     } catch {
       setCatError(
-        'Erro de rede ao consultar Gemini Search Grounding para a categoria.'
+        'Erro de rede ao consultar o mercado Brasil (.com.br) para a categoria.'
       );
     } finally {
       setCatLoading(false);
@@ -491,7 +499,7 @@ export function CompetitiveSweepView({
         </div>
 
         <span className="text-xs text-slate-400">
-          Mercado Brasil (.com.br · BRL R$ · Search Grounding)
+          Mercado Brasil (.com.br · BRL R$ · Coleta Direta BR)
         </span>
       </div>
 
@@ -678,8 +686,9 @@ export function CompetitiveSweepView({
                 </div>
 
                 <div className="glass-card rounded-2xl p-5">
-                  <div className="text-xs font-medium text-slate-400">
-                    Vendas Estimadas
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                    <span>Vendas Estimadas</span>
+                    <DataOriginBadge origin="estimativa" detail="Volume Nicho" />
                   </div>
                   <div className="font-tabular mt-2 text-2xl font-bold text-slate-50">
                     {sweepAudit.vendasEstimadasTotal.toLocaleString('pt-BR')} un.
@@ -927,9 +936,12 @@ export function CompetitiveSweepView({
               {sweepItems.length > 0 && (
                 <div className="glass-card rounded-2xl p-5">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-display text-sm font-bold text-slate-100">
-                      Amostra Verificada .com.br ({sweepItems.length} anúncios)
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-sm font-bold text-slate-100">
+                        Amostra Verificada .com.br ({sweepItems.length} anúncios)
+                      </h3>
+                      <DataOriginBadge origin={sweepOrigin} />
+                    </div>
                     {sweepSources.length > 0 && (
                       <span className="text-[11px] text-slate-400">
                         Fontes: {sweepSources.join(' · ')}
@@ -961,8 +973,16 @@ export function CompetitiveSweepView({
                               <td className="py-2.5 pr-3 font-sans font-semibold text-sky-300">
                                 {item.vendedor}
                               </td>
-                              <td className="max-w-xs truncate px-3 py-2.5 font-sans text-slate-100">
-                                {item.titulo}
+                              <td className="max-w-xs px-3 py-2.5 font-sans text-slate-100">
+                                <div className="truncate">{item.titulo}</div>
+                                <div className="mt-0.5">
+                                  <DataOriginBadge
+                                    origin={
+                                      item.origemDados ??
+                                      inferListingDataOrigin(item.fonte)
+                                    }
+                                  />
+                                </div>
                               </td>
                               <td className="px-3 py-2.5 font-sans text-slate-300">
                                 {item.marketplace}
@@ -1029,7 +1049,7 @@ export function CompetitiveSweepView({
               {sweepGroundingUrls.length > 0 && (
                 <div className="glass-card rounded-2xl p-4 text-xs">
                   <div className="font-semibold text-slate-300">
-                    Fontes Grounding .com.br consultadas:
+                    Referências verificadas (.com.br):
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sky-300">
                     {sweepGroundingUrls.slice(0, 6).map((u) => (
@@ -1054,9 +1074,12 @@ export function CompetitiveSweepView({
             <div className="glass-card rounded-2xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-sm font-bold text-slate-100">
-                    Histórico Horário Auditado (Varredura_Mercado)
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-display text-sm font-bold text-slate-100">
+                      Histórico Horário Auditado (Varredura_Mercado)
+                    </h3>
+                    <DataOriginBadge origin="leitura_direta" detail="Varredura_Mercado" />
+                  </div>
                   <p className="text-xs text-slate-400">
                     Registros salvos por hora com Mín/Méd/Máx, vendas, Melhor
                     Concorrente, % Catálogo e lojas por faixa de preço.
@@ -1260,8 +1283,14 @@ export function CompetitiveSweepView({
             <>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="glass-card rounded-2xl p-5">
-                  <div className="text-xs font-medium text-slate-400">
-                    Ticket Médio da Categoria
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+                    <span>Ticket Médio da Categoria</span>
+                    <DataOriginBadge
+                      origin={
+                        categoryReport.origemDados ??
+                        inferSourcesDataOrigin(categoryReport.sourcesUsed)
+                      }
+                    />
                   </div>
                   <div className="font-tabular mt-2 text-2xl font-bold text-sky-300">
                     {formatBrl(categoryReport.ticketMedio)}

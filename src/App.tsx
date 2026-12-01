@@ -5,6 +5,7 @@ import {
   BadgeDollarSign,
   BarChart3,
   Bell,
+  Bot,
   Boxes,
   Calculator,
   Compass,
@@ -48,6 +49,7 @@ import {
   type RankingSeedCompetitor,
 } from './utils/ecommerceLogic';
 import { LoginView, type AuthUserSession } from './components/LoginView';
+import { DataOriginBadge } from './components/DataOriginBadge';
 import { MyStoreStatsBar } from './components/MyStoreStatsBar';
 import {
   ExecutiveSummaryView,
@@ -78,6 +80,7 @@ import {
 } from './components/InventoryProfitView';
 import { HelpMePriceView } from './components/HelpMePriceView';
 import { MarketTrendsView } from './components/MarketTrendsView';
+import { MasterConsultantView } from './components/MasterConsultantView';
 
 interface NavItem {
   id: ModuleId;
@@ -187,6 +190,13 @@ const NAV_ITEMS: NavItem[] = [
     subtitle:
       'Termos em alta, mais buscados da semana e nichos de baixa concorrência no Brasil',
     icon: Flame,
+  },
+  {
+    id: 'consultor',
+    label: '🤖 Consultor Mestre',
+    subtitle:
+      'IA Gratuita (Gemini) conectada em tempo real aos seus custos, concorrentes e memória na aba Chat_Historico',
+    icon: Bot,
   },
   {
     id: 'notificacoes',
@@ -900,6 +910,10 @@ export default function App() {
         >
           Escopo estrito: .com.br / MLB
         </div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#334155]/60 pt-2.5">
+          <DataOriginBadge origin="leitura_direta" />
+          <DataOriginBadge origin="estimativa" />
+        </div>
         <button
           type="button"
           onClick={handleLogout}
@@ -1298,6 +1312,21 @@ export default function App() {
                 }}
               />
             )}
+            {activeModule === 'consultor' && (
+              <MasterConsultantView
+                authToken={authSession.token}
+                usuario={authSession.user.usuario}
+                nomeExibicao={authSession.user.nomeExibicao}
+                listingsCount={listings.filter((l) => l.tipo === 'Meu Anuncio').length}
+                competitorsCount={
+                  listings.filter((l) => l.tipo === 'Concorrente').length +
+                  storeCompetitors.length
+                }
+                catalogsCount={catalogAudits.length}
+                sweepsCount={marketSweeps.length}
+                inventoryCount={inventoryItems.length}
+              />
+            )}
             {activeModule === 'notificacoes' && (
               <NotificationsView
                 authToken={authSession.token}
@@ -1561,10 +1590,13 @@ export default function App() {
               {catalogAuditResult && (
                 <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-emerald-300">
-                      Catálogo Importado: {catalogAuditResult.storeName} (
-                      {catalogAuditResult.totalItens} itens)
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-emerald-300">
+                        Catálogo Importado: {catalogAuditResult.storeName} (
+                        {catalogAuditResult.totalItens} itens)
+                      </span>
+                      <DataOriginBadge origin="leitura_direta" detail="Vitrine .com.br" />
+                    </div>
                     <span className="font-tabular font-bold text-slate-100">
                       Lucro Est.: {formatBrl(catalogAuditResult.lucroEstimadoTotal)}
                     </span>

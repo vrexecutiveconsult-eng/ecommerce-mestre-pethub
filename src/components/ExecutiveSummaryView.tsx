@@ -24,6 +24,7 @@ import {
   type MarketSweepSummaryRow,
   type WinningListingSummary,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 
 export interface RescuePrefillPayload {
   titulo: string;
@@ -295,17 +296,20 @@ export function ExecutiveSummaryView({
     <div className="space-y-6">
       {/* Barra de ações do Resumo Executivo */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-slate-400">
-          Conta: <strong className="text-slate-200">{usuario}</strong>
-          {lastUpdatedBr && (
-            <>
-              {' '}
-              · Última leitura (BRT):{' '}
-              <strong className="font-tabular text-slate-300">
-                {lastUpdatedBr}
-              </strong>
-            </>
-          )}
+        <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
+          <span>
+            Conta: <strong className="text-slate-200">{usuario}</strong>
+            {lastUpdatedBr && (
+              <>
+                {' '}
+                · Última leitura (BRT):{' '}
+                <strong className="font-tabular text-slate-300">
+                  {lastUpdatedBr}
+                </strong>
+              </>
+            )}
+          </span>
+          <DataOriginBadge origin="leitura_direta" detail="Planilha BR" />
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -452,9 +456,12 @@ export function ExecutiveSummaryView({
         <div className="glass-card rounded-2xl p-5 lg:col-span-6">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-base font-semibold text-slate-100">
-                Ranking Visual dos Top Concorrentes
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-base font-semibold text-slate-100">
+                  Ranking Visual dos Top Concorrentes
+                </h3>
+                <DataOriginBadge origin="estimativa" detail="Faturamento Est." />
+              </div>
               <p className="text-xs text-slate-400">
                 Vendas estimadas e faturamento bruto consolidado por loja
               </p>
@@ -467,9 +474,12 @@ export function ExecutiveSummaryView({
         <div className="glass-card rounded-2xl p-5 lg:col-span-6">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-base font-semibold text-slate-100">
-                Curva Histórica de Evolução
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-base font-semibold text-slate-100">
+                  Curva Histórica de Evolução
+                </h3>
+                <DataOriginBadge origin="leitura_direta" detail="Historico_Resumo" />
+              </div>
               <p className="text-xs text-slate-400">
                 Leitura contínua de Historico_Resumo (vendas e 100% conformes)
               </p>
@@ -702,11 +712,14 @@ export function ExecutiveSummaryView({
           aria-label="Varredura Horária de Mercado"
           className="glass-card rounded-2xl p-5"
         >
-          <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-base font-semibold text-slate-100">
-                Última Varredura Real de Mercado (.com.br)
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-base font-semibold text-slate-100">
+                  Última Varredura Real de Mercado (.com.br)
+                </h3>
+                <DataOriginBadge origin="leitura_direta" detail="Varredura_Mercado" />
+              </div>
               <p className="text-xs text-slate-400">
                 Faixas reais de preço e penetração de Catálogo registradas em{' '}
                 <code className="text-sky-300">Varredura_Mercado</code>

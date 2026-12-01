@@ -33,6 +33,7 @@ import {
   type MonitoredListing,
   type RankingSeedCompetitor,
 } from '../utils/ecommerceLogic';
+import { DataOriginBadge } from './DataOriginBadge';
 import type { ListingUpdatePayload } from './ListingsManagerView';
 
 interface CompetitorSummaryViewProps {
@@ -562,9 +563,12 @@ export function CompetitorSummaryView({
       <div className="glass-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-100">
-              Monitoramento &amp; Métricas de Concorrentes (.com.br)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-bold text-slate-100">
+                Monitoramento &amp; Métricas de Concorrentes (.com.br)
+              </h2>
+              <DataOriginBadge origin="leitura_direta" detail="Anúncio .com.br" />
+            </div>
             <p className="mt-0.5 text-xs text-slate-400">
               Cole o link de um anúncio concorrente para extrair preço atual,
               fotos reais, estoque, FULL/Normal, catálogo, taxas da categoria e
@@ -724,8 +728,9 @@ export function CompetitorSummaryView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="text-xs font-medium text-slate-400">
-            Quantidade Estimada Vendida ({periodLabel})
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+            <span>Quantidade Estimada Vendida ({periodLabel})</span>
+            <DataOriginBadge origin="estimativa" detail="Período & Taxas" />
           </div>
           <div className="font-tabular mt-1.5 text-2xl font-bold text-emerald-400">
             {globalTotals.totalVendasQtd.toLocaleString('pt-BR')} un.
@@ -934,7 +939,8 @@ export function CompetitorSummaryView({
                 </div>
 
                 {/* Sinais Extraídos (Fotos, Estoque, Conversão, Frete) */}
-                <div className="font-tabular mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+                <div className="font-tabular mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-300">
+                  <DataOriginBadge origin="leitura_direta" detail="Sinais .com.br" />
                   <span className="inline-flex items-center gap-1">
                     <Camera className="h-3.5 w-3.5 text-sky-400" />
                     {card.qtdFotos} fotos reais
