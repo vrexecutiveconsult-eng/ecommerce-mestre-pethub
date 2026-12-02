@@ -2590,6 +2590,198 @@ test('evaluateMultiChannelAdsFit and buildInventoryProfitInsights avoid 89.90 de
   assert.notEqual(unlinkedInsights[0].precoReferencia, 89.9);
 });
 
+test('parseMercadoLivrePerformanceMatrix skips 5 top info rows, parses BRL/percentages, and parseUpsellerSkuMapMatrix + buildStoreReportsExecutiveData compute all 5 reports', async () => {
+  const {
+    findMlPerformanceHeaderRowIndex,
+    parseMercadoLivrePerformanceMatrix,
+    parseUpsellerSkuMapMatrix,
+    buildStoreReportsExecutiveData,
+  } = await import('./ecommerceLogic.js');
+
+  // Simula exportação real do Mercado Livre com 5 linhas informativas no topo
+  const mlMatrix: unknown[][] = [
+    ['Relatório de Desempenho de Anúncios - Mercado Livre Brasil'],
+    ['Período: Últimos 30 dias'],
+    ['Conta: PlacePet Oficial'],
+    ['Moeda: BRL (R$)'],
+    [''],
+    [
+      'ID do anúncio',
+      'Anúncio',
+      'Status atual',
+      'Variação',
+      'SKU',
+      'Qualidade do anúncio',
+      'Visitas únicas',
+      'Quantidade de vendas',
+      'Unidades vendidas',
+      'Vendas brutas (BRL)',
+      '% de participação',
+      'Conversão de visitas em vendas',
+      'Total de opiniões',
+      'Opiniões ruins',
+      'Opiniões boas',
+      'Logística',
+    ],
+    [
+      'MLB-3910001122',
+      'Ração Golden Formula Cães Adultos 15kg Frango',
+      'Ativo',
+      '15kg',
+      'PET-RAC-15',
+      'Profissional',
+      '1.250',
+      '18',
+      '22',
+      'R$ 2.094,00',
+      '55,2%',
+      '1,44%',
+      '40',
+      '1',
+      '39',
+      'FULL',
+    ],
+    [
+      'MLB-3910003344',
+      'Kit 2 Tapete Higiênico Super Seco 30 Unidades',
+      'Inativo',
+      'Kit 2',
+      'PET-TAP-2',
+      'Profissional',
+      '320',
+      '14',
+      '14',
+      '1.699,00',
+      '44,8%',
+      '4,38%',
+      '18',
+      '0',
+      '18',
+      'FULL',
+    ],
+    [
+      'MLB-3910005566',
+      'Brinquedo Mordedor Corda Nylon Cães Pequenos',
+      'Ativo',
+      '-',
+      'PET-BRQ-1',
+      'Básica',
+      '210',
+      '0',
+      '0',
+      'R$ 0,00',
+      '0%',
+      '0%',
+      '5',
+      '3',
+      '2',
+      'Normal',
+    ],
+  ];
+
+  assert.equal(findMlPerformanceHeaderRowIndex(mlMatrix), 5);
+
+  const mlRows = parseMercadoLivrePerformanceMatrix(mlMatrix, 'PlacePet', '02/12/2026 09:00');
+  assert.equal(mlRows.length, 3);
+  assert.equal(mlRows[0].idAnuncio, 'MLB3910001122');
+  assert.equal(mlRows[0].vendasBrutasBrl, 2094);
+  assert.equal(mlRows[0].participacaoPct, 55.2);
+  assert.equal(mlRows[0].conversaoVisitasVendasPct, 1.44);
+  assert.equal(mlRows[0].visitasUnicas, 1250);
+  assert.equal(mlRows[0].logisticaTipo, 'FULL');
+
+  assert.equal(mlRows[1].vendasBrutasBrl, 1699);
+  assert.equal(mlRows[1].statusAtual, 'Inativo');
+
+  assert.equal(mlRows[2].qualidadeAnuncio, 'Básica');
+  assert.equal(mlRows[2].opinioesRuins, 3);
+  assert.equal(mlRows[2].visitasUnicas, 210);
+  assert.equal(mlRows[2].unidadesVendidas, 0);
+
+  // UpSeller SKU_Map_Relationship
+  const upsellerMatrix: unknown[][] = [
+    [
+      'SKU',
+      'Mapeado SKU do Anúncio',
+      'Variante',
+      'ID do Anúncio',
+      'ID da Variante',
+      'Nome da Loja',
+      'Atualizado',
+    ],
+    [
+      'PET-RAC-15',
+      'PET-RAC-15-ML',
+      '15kg Frango',
+      'MLB3910001122',
+      'VAR-1',
+      'PlacePet Mercado Livre',
+      '2026-12-01',
+    ],
+    [
+      'PET-RAC-15',
+      'PET-RAC-15-SHP',
+      '15kg Frango',
+      '2288991100',
+      'VAR-2',
+      'PlacePet Shopee Oficial',
+      '2026-12-01',
+    ],
+    [
+      'PET-TAP-2',
+      'PET-TAP-2-ML',
+      'Kit 2',
+      'MLB3910003344',
+      'VAR-3',
+      'PlacePet Mercado Livre',
+      '2026-12-01',
+    ],
+  ];
+
+  const upsellerRows = parseUpsellerSkuMapMatrix(upsellerMatrix, 'PlacePet', '02/12/2026 09:00');
+  assert.equal(upsellerRows.length, 3);
+  assert.equal(upsellerRows[0].marketplace, 'Mercado Livre');
+  assert.equal(upsellerRows[1].marketplace, 'Shopee');
+
+  const execReport = buildStoreReportsExecutiveData({
+    mlPerformance: mlRows,
+    upsellerSkuMap: upsellerRows,
+    inventoryItems: [],
+    listings: [],
+    catalogAudits: [],
+  });
+
+  // 1) Categorias
+  assert.ok(execReport.composicaoCategorias.length >= 2);
+  assert.equal(execReport.faturamentoBrutoTotalBrl, 3793);
+
+  // 2) Campeão Inativo detectado
+  assert.equal(execReport.campeoesInativosAlert.length, 1);
+  assert.equal(execReport.campeoesInativosAlert[0].idAnuncio, 'MLB3910003344');
+  assert.equal(execReport.maisVendidos[1].kitInfo.isKit, true);
+
+  // 3) Oportunidades Multicanal: PET-RAC-15 vende em ML + Shopee, falta Magalu; PET-TAP-2 só ML, falta Shopee + Magalu
+  const racOpp = execReport.oportunidadesMulticanal.find((o) => o.sku === 'PET-RAC-15');
+  assert.ok(racOpp);
+  assert.deepEqual(racOpp.canaisFaltantes, ['Magalu']);
+
+  const tapOpp = execReport.oportunidadesMulticanal.find((o) => o.sku === 'PET-TAP-2');
+  assert.ok(tapOpp);
+  assert.deepEqual(tapOpp.canaisFaltantes, ['Shopee', 'Magalu']);
+
+  // 4) Logística FULL vs Normal
+  assert.equal(execReport.desempenhoEnvios.full.qtdAnuncios, 2);
+  assert.equal(execReport.desempenhoEnvios.normal.qtdAnuncios, 1);
+  assert.ok(execReport.desempenhoEnvios.alertasAtrasoLogistica.length >= 1);
+
+  // 5) Anúncios com problemas & saúde
+  assert.equal(execReport.anunciosProblemasSaude.visitasSemVenda.length, 1);
+  assert.equal(execReport.anunciosProblemasSaude.qualidadeBasica.length, 1);
+  assert.equal(execReport.anunciosProblemasSaude.opinioesRuinsList.length, 2);
+  assert.equal(execReport.anunciosProblemasSaude.visitasDesperdicadas, 210);
+});
+
+
 
 
 

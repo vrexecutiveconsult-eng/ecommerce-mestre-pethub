@@ -9,6 +9,7 @@ import {
   Boxes,
   Calculator,
   Compass,
+  FileBarChart2,
   Flame,
   FolderKanban,
   GitCompareArrows,
@@ -48,11 +49,13 @@ import {
   type InventoryCostItem,
   type MarketSweepSummaryRow,
   type MarketplaceName,
+  type MercadoLivrePerformanceRow,
   type ModuleId,
   type MonitoredListing,
   type PriceBandRule,
   type RankingEntry,
   type RankingSeedCompetitor,
+  type UpsellerSkuMapRow,
 } from './utils/ecommerceLogic';
 import { LoginView, type AuthUserSession } from './components/LoginView';
 import { DataOriginBadge } from './components/DataOriginBadge';
@@ -87,6 +90,7 @@ import {
 import { HelpMePriceView } from './components/HelpMePriceView';
 import { MarketTrendsView } from './components/MarketTrendsView';
 import { MasterConsultantView } from './components/MasterConsultantView';
+import { StoreReportsView } from './components/StoreReportsView';
 
 type PillarId =
   | 'resumo_executivo'
@@ -149,6 +153,13 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         subtitle:
           'Importação/exportação Estoque_Custos, Lucro Real do Estoque e recomendação individual de Ads',
         icon: Boxes,
+      },
+      {
+        id: 'relatorios_loja',
+        label: '📑 Relatórios da Loja',
+        subtitle:
+          'Leitura nativa do Relatório ML + Mapa UpSeller, categorias, logística FULL vs Normal e saúde do catálogo',
+        icon: FileBarChart2,
       },
     ],
   },
@@ -304,6 +315,10 @@ export default function App() {
   const [favorites, setFavorites] = useState<FavoriteListingRecord[]>([]);
   const [catalogAudits, setCatalogAudits] = useState<CatalogAuditBreakdown[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryCostItem[]>([]);
+  const [mlPerformance, setMlPerformance] = useState<
+    MercadoLivrePerformanceRow[]
+  >([]);
+  const [upsellerSkuMap, setUpsellerSkuMap] = useState<UpsellerSkuMapRow[]>([]);
   const [lastUpdatedBr, setLastUpdatedBr] = useState('');
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState('');
@@ -354,6 +369,8 @@ export default function App() {
     setFavorites([]);
     setCatalogAudits([]);
     setInventoryItems([]);
+    setMlPerformance([]);
+    setUpsellerSkuMap([]);
     setLastUpdatedBr('');
     setWorkspaceError('');
     setCollectFeedback(null);
@@ -383,6 +400,8 @@ export default function App() {
           favorites?: FavoriteListingRecord[];
           catalogAudits?: CatalogAuditBreakdown[];
           inventoryItems?: InventoryCostItem[];
+          mlPerformance?: MercadoLivrePerformanceRow[];
+          upsellerSkuMap?: UpsellerSkuMapRow[];
           lastUpdatedBr?: string;
           error?: string;
         }>(endpoint, {
@@ -423,6 +442,12 @@ export default function App() {
         );
         setInventoryItems(
           Array.isArray(payload.inventoryItems) ? payload.inventoryItems : []
+        );
+        setMlPerformance(
+          Array.isArray(payload.mlPerformance) ? payload.mlPerformance : []
+        );
+        setUpsellerSkuMap(
+          Array.isArray(payload.upsellerSkuMap) ? payload.upsellerSkuMap : []
         );
         setLastUpdatedBr(payload.lastUpdatedBr || '');
       } catch {
@@ -1510,6 +1535,23 @@ export default function App() {
                 onSendToFactory={(payload) => {
                   setFactoryPrefill(payload);
                   setActiveModule('fabrica');
+                }}
+              />
+            )}
+            {activeModule === 'relatorios_loja' && (
+              <StoreReportsView
+                authToken={authSession.token}
+                usuario={authSession.user.usuario}
+                mlPerformance={mlPerformance}
+                upsellerSkuMap={upsellerSkuMap}
+                inventoryItems={inventoryItems}
+                listings={listings}
+                catalogAudits={catalogAudits}
+                onMlPerformanceUpdated={setMlPerformance}
+                onUpsellerSkuMapUpdated={setUpsellerSkuMap}
+                onOptimizeListing={(payload) => {
+                  setRescuePrefill(payload);
+                  setActiveModule('resgate');
                 }}
               />
             )}

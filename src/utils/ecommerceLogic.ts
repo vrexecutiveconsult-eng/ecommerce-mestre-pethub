@@ -16,7 +16,8 @@ export type ModuleId =
   | 'precificar'
   | 'tendencias'
   | 'consultor'
-  | 'notificacoes';
+  | 'notificacoes'
+  | 'relatorios_loja';
 
 export type TrendDirection = 'up' | 'stable' | 'down';
 
@@ -7977,6 +7978,1274 @@ export function buildConsultantFallbackReply(params: {
   );
   return lines.join('\n');
 }
+
+// =====================================================================
+// CENTRAL DE RELATÓRIOS EXECUTIVOS: ML DESEMPENHO + UPSELLER SKU MAP
+// =====================================================================
+
+export type StoreReportCategoryId =
+  | 'todos'
+  | 'negocio'
+  | 'envios'
+  | 'concorrencia'
+  | 'atendimento';
+
+export interface MercadoLivrePerformanceRow {
+  id: string;
+  sheetRow?: number;
+  usuario: string;
+  idAnuncio: string;
+  anuncio: string;
+  statusAtual: string;
+  variacao: string;
+  sku: string;
+  qualidadeAnuncio: string;
+  visitasUnicas: number;
+  quantidadeVendas: number;
+  unidadesVendidas: number;
+  vendasBrutasBrl: number;
+  participacaoPct: number;
+  conversaoVisitasVendasPct: number;
+  totalOpinioes: number;
+  opinioesRuins: number;
+  opinioesBoas: number;
+  categoria: string;
+  logisticaTipo: 'FULL' | 'Normal';
+  atualizadoEmBr: string;
+}
+
+export interface UpsellerSkuMapRow {
+  id: string;
+  sheetRow?: number;
+  usuario: string;
+  sku: string;
+  mapeadoSkuAnuncio: string;
+  variante: string;
+  idAnuncio: string;
+  idVariante: string;
+  nomeDaLoja: string;
+  marketplace: MarketplaceName;
+  atualizado: string;
+  atualizadoEmBr: string;
+}
+
+export interface CategoryCompositionEntry {
+  categoria: string;
+  vendasBrutasBrl: number;
+  unidadesVendidas: number;
+  quantidadeVendas: number;
+  visitasUnicas: number;
+  participacaoPct: number;
+  ticketMedioBrl: number;
+  conversaoMediaPct: number;
+  qtdAnuncios: number;
+  comportamentoCompra: string;
+}
+
+export interface ChampionPerformanceEntry {
+  idAnuncio: string;
+  sku: string;
+  anuncio: string;
+  variacao: string;
+  statusAtual: string;
+  qualidadeAnuncio: string;
+  unidadesVendidas: number;
+  quantidadeVendas: number;
+  vendasBrutasBrl: number;
+  visitasUnicas: number;
+  conversaoVisitasVendasPct: number;
+  participacaoPct: number;
+  logisticaTipo: 'FULL' | 'Normal';
+  isInativo: boolean;
+  kitInfo: OfferKitDetection;
+}
+
+export interface MultichannelOpportunityEntry {
+  sku: string;
+  mapeadoSkuAnuncio: string;
+  idAnuncio: string;
+  titulo: string;
+  categoria: string;
+  lojasPresentes: string[];
+  canaisPresentes: MarketplaceName[];
+  canaisFaltantes: MarketplaceName[];
+  unidadesVendidasRef: number;
+  vendasBrutasRefBrl: number;
+  estoqueAtualRef: number;
+  potencialMensalBrl: number;
+  prioridade: 'Alta' | 'Média' | 'Base';
+  motivo: string;
+}
+
+export interface LogisticsBucketSummary {
+  tipo: 'FULL' | 'Normal';
+  qtdAnuncios: number;
+  vendasBrutasBrl: number;
+  unidadesVendidas: number;
+  visitasUnicas: number;
+  conversaoMediaPct: number;
+  ticketMedioBrl: number;
+  participacaoReceitaPct: number;
+}
+
+export interface LogisticsDelayAlert {
+  idAnuncio: string;
+  sku: string;
+  anuncio: string;
+  visitasUnicas: number;
+  unidadesVendidas: number;
+  conversaoPct: number;
+  vendasBrutasBrl: number;
+  motivoAlerta: string;
+  acaoRecomendada: string;
+}
+
+export interface ProblemListingEntry {
+  idAnuncio: string;
+  sku: string;
+  anuncio: string;
+  statusAtual: string;
+  qualidadeAnuncio: string;
+  visitasUnicas: number;
+  unidadesVendidas: number;
+  vendasBrutasBrl: number;
+  conversaoPct: number;
+  totalOpinioes: number;
+  opinioesRuins: number;
+  opinioesBoas: number;
+  taxaReclamacaoPct: number;
+  problemas: Array<'visitas_sem_venda' | 'qualidade_basica' | 'opinioes_ruins'>;
+  acaoRecomendada: string;
+}
+
+export interface StoreReportsExecutiveData {
+  origemDados: DataOriginType;
+  totalAnunciosMl: number;
+  totalMapeamentosUpseller: number;
+  faturamentoBrutoTotalBrl: number;
+  unidadesVendidasTotais: number;
+  visitasTotais: number;
+  conversaoMediaGeralPct: number;
+  composicaoCategorias: CategoryCompositionEntry[];
+  maisVendidos: ChampionPerformanceEntry[];
+  campeoesConversao: ChampionPerformanceEntry[];
+  campeoesInativosAlert: ChampionPerformanceEntry[];
+  oportunidadesMulticanal: MultichannelOpportunityEntry[];
+  coberturaCanais: Array<{
+    marketplace: MarketplaceName;
+    skusMapeados: number;
+    lojasCount: number;
+  }>;
+  desempenhoEnvios: {
+    full: LogisticsBucketSummary;
+    normal: LogisticsBucketSummary;
+    diferencaConversaoPp: number;
+    alertasAtrasoLogistica: LogisticsDelayAlert[];
+  };
+  anunciosProblemasSaude: {
+    saudeGeralPct: number;
+    visitasDesperdicadas: number;
+    visitasSemVenda: ProblemListingEntry[];
+    qualidadeBasica: ProblemListingEntry[];
+    opinioesRuinsList: ProblemListingEntry[];
+    todosComProblemas: ProblemListingEntry[];
+  };
+}
+
+export function normalizeMlAdId(raw: unknown): string {
+  const clean = String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/^#/, '')
+    .replace(/\s+/g, '');
+  if (!clean) return '';
+  const mlbMatch = clean.match(/MLB[-_]?(\d{5,15})/);
+  if (mlbMatch) return `MLB${mlbMatch[1]}`;
+  return clean;
+}
+
+export function normalizeSkuKey(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+}
+
+function parseIntegerBr(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : fallback;
+  }
+  const clean = String(raw ?? '').trim().replace(/\s+/g, '');
+  if (!clean || clean === '-' || clean === '—') return fallback;
+  if (/^\d{1,3}(\.\d{3})+$/.test(clean)) {
+    const intVal = Number(clean.replace(/\./g, ''));
+    return Number.isFinite(intVal) ? Math.max(0, Math.round(intVal)) : fallback;
+  }
+  return Math.max(0, Math.round(parseNumeroBR(clean, fallback)));
+}
+
+function parseMlMoneyBr(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Number(Math.max(0, raw).toFixed(2)) : fallback;
+  }
+  const clean = String(raw ?? '').trim();
+  if (!clean || clean === '-' || clean === '—') return fallback;
+  if (/^\d{1,3}(\.\d{3})+$/.test(clean.replace(/\s+/g, ''))) {
+    const val = Number(clean.replace(/\./g, ''));
+    return Number.isFinite(val) ? Number(Math.max(0, val).toFixed(2)) : fallback;
+  }
+  return Number(Math.max(0, parseNumeroBR(clean, fallback)).toFixed(2));
+}
+
+function parsePercentBrCell(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return fallback;
+    if (raw > 0 && raw < 1) {
+      // Caso venha decimal puro de planilha sem símbolo '%'
+      return Number((raw * 100).toFixed(2));
+    }
+    return Number(raw.toFixed(2));
+  }
+  const str = String(raw ?? '').trim();
+  if (!str || str === '-' || str === '—') return fallback;
+  const n = parseNumeroBR(str, fallback);
+  if (!Number.isFinite(n)) return fallback;
+  return Number(Math.max(0, n).toFixed(2));
+}
+
+function inferMarketplaceFromUpsellerRow(
+  idAnuncio: string,
+  nomeDaLoja: string
+): MarketplaceName {
+  const idNorm = String(idAnuncio || '').trim().toUpperCase();
+  const lojaNorm = normalizeHeaderKey(nomeDaLoja);
+  if (
+    idNorm.startsWith('MLB') ||
+    lojaNorm.includes('mercado') ||
+    lojaNorm.includes('_ml') ||
+    lojaNorm === 'ml'
+  ) {
+    return 'Mercado Livre';
+  }
+  if (lojaNorm.includes('shopee') || lojaNorm.includes('shp')) {
+    return 'Shopee';
+  }
+  if (
+    lojaNorm.includes('magalu') ||
+    lojaNorm.includes('magazine') ||
+    lojaNorm.includes('luiza')
+  ) {
+    return 'Magalu';
+  }
+  if (/^\d{8,14}$/.test(idNorm)) {
+    return 'Shopee';
+  }
+  return 'Mercado Livre';
+}
+
+export function findMlPerformanceHeaderRowIndex(matrix: unknown[][]): number {
+  let bestRow = -1;
+  let bestScore = 0;
+
+  const limit = Math.min(matrix.length, 25);
+  for (let r = 0; r < limit; r += 1) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const normCells = row.map((c) => normalizeHeaderKey(c));
+    if (normCells.filter(Boolean).length < 4) continue;
+
+    let score = 0;
+    if (normCells.some((c) => c === 'id_do_anuncio' || c === 'id_anuncio')) score += 3;
+    if (normCells.some((c) => c === 'anuncio' || c === 'titulo_do_anuncio' || c === 'titulo')) score += 2;
+    if (normCells.some((c) => c.includes('status_atual') || c === 'status')) score += 2;
+    if (normCells.some((c) => c.includes('qualidade_do_anuncio') || c.includes('qualidade'))) score += 2;
+    if (normCells.some((c) => c.includes('visitas_unicas') || c === 'visitas')) score += 2;
+    if (normCells.some((c) => c.includes('unidades_vendidas'))) score += 2;
+    if (normCells.some((c) => c.includes('vendas_brutas'))) score += 3;
+    if (normCells.some((c) => c.includes('participacao'))) score += 2;
+    if (normCells.some((c) => c.includes('conversao_de_visitas') || c.includes('conversao'))) score += 2;
+    if (normCells.some((c) => c.includes('opinioes_ruins') || c.includes('total_de_opinioes'))) score += 2;
+    if (normCells.some((c) => c === 'sku')) score += 1;
+    if (normCells.some((c) => c === 'variacao')) score += 1;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestRow = r;
+    }
+  }
+
+  return bestScore >= 6 ? bestRow : -1;
+}
+
+export function parseMercadoLivrePerformanceMatrix(
+  matrix: unknown[][],
+  usuario: string,
+  atualizadoEmBr = ''
+): MercadoLivrePerformanceRow[] {
+  if (!Array.isArray(matrix) || matrix.length < 2) return [];
+
+  const detectedHeaderRow = findMlPerformanceHeaderRowIndex(matrix);
+  const headerIdx = detectedHeaderRow >= 0 ? detectedHeaderRow : 0;
+  const rawHeaders = (matrix[headerIdx] || []).map((c) => String(c ?? '').trim());
+  const normHeaders = rawHeaders.map((h) => normalizeHeaderKey(h));
+
+  const idCol = findColumnIndexByAliases(normHeaders, [
+    'id_do_anuncio',
+    'id_anuncio',
+    'mlb',
+    'codigo_anuncio',
+  ]);
+  const anuncioCol = findColumnIndexByAliases(
+    normHeaders,
+    ['anuncio', 'titulo_do_anuncio', 'titulo', 'nome_do_anuncio', 'produto'],
+    ['id', 'qualidade', 'status', 'sku']
+  );
+  const statusCol = findColumnIndexByAliases(normHeaders, ['status_atual', 'status', 'situacao']);
+  const variacaoCol = findColumnIndexByAliases(
+    normHeaders,
+    ['variacao', 'variante', 'atributos'],
+    ['id']
+  );
+  const skuCol = findColumnIndexByAliases(normHeaders, ['sku', 'codigo_sku']);
+  const qualidadeCol = findColumnIndexByAliases(normHeaders, [
+    'qualidade_do_anuncio',
+    'qualidade_anuncio',
+    'qualidade',
+  ]);
+  const visitasCol = findColumnIndexByAliases(
+    normHeaders,
+    ['visitas_unicas', 'visitas', 'visualizacoes'],
+    ['conversao']
+  );
+  const qtdVendasCol = findColumnIndexByAliases(normHeaders, [
+    'quantidade_de_vendas',
+    'qtd_vendas',
+    'vendas',
+    'pedidos',
+  ], ['unidades', 'brutas', 'conversao']);
+  const unidadesCol = findColumnIndexByAliases(normHeaders, [
+    'unidades_vendidas',
+    'unidades',
+    'itens_vendidos',
+  ]);
+  const vendasBrutasCol = findColumnIndexByAliases(normHeaders, [
+    'vendas_brutas_brl',
+    'vendas_brutas',
+    'faturamento_bruto',
+    'receita_bruta',
+    'valor_bruto',
+  ]);
+  const participacaoCol = findColumnIndexByAliases(normHeaders, [
+    'de_participacao',
+    'participacao',
+    'participacao_pct',
+    'share',
+  ]);
+  const conversaoCol = findColumnIndexByAliases(normHeaders, [
+    'conversao_de_visitas_em_vendas',
+    'conversao_visitas_vendas',
+    'taxa_de_conversao',
+    'conversao',
+  ]);
+  const totalOpCol = findColumnIndexByAliases(normHeaders, [
+    'total_de_opinioes',
+    'total_opinioes',
+    'opinioes',
+    'avaliacoes',
+  ]);
+  const ruinsOpCol = findColumnIndexByAliases(normHeaders, [
+    'opinioes_ruins',
+    'avaliacoes_ruins',
+    'negativas',
+  ]);
+  const boasOpCol = findColumnIndexByAliases(normHeaders, [
+    'opinioes_boas',
+    'avaliacoes_boas',
+    'positivas',
+  ]);
+  const logisticaCol = findColumnIndexByAliases(normHeaders, [
+    'tipo_de_logistica',
+    'logistica',
+    'forma_de_envio',
+    'envio',
+    'full',
+  ]);
+  const categoriaCol = findColumnIndexByAliases(normHeaders, ['categoria', 'departamento']);
+
+  if (idCol < 0 && anuncioCol < 0) return [];
+
+  const results: MercadoLivrePerformanceRow[] = [];
+  const dataRows = matrix.slice(headerIdx + 1);
+
+  dataRows.forEach((row, idx) => {
+    if (!Array.isArray(row)) return;
+    const cells = row.map((c) => String(c ?? '').trim());
+    if (!cells.some(Boolean)) return;
+
+    const idAnuncioRaw = idCol >= 0 ? cells[idCol] : '';
+    const anuncioRaw = anuncioCol >= 0 ? cells[anuncioCol] : '';
+    const skuRaw = skuCol >= 0 ? cells[skuCol] : '';
+
+    const idAnuncio = normalizeMlAdId(idAnuncioRaw);
+    const anuncio = anuncioRaw.replace(/\s+/g, ' ').trim();
+    const firstNonEmptyNorm = normalizeHeaderKey(idAnuncio || anuncio);
+    if (
+      !anuncio &&
+      !idAnuncio
+    ) {
+      return;
+    }
+    if (
+      firstNonEmptyNorm === 'total' ||
+      firstNonEmptyNorm === 'totais' ||
+      firstNonEmptyNorm === 'subtotal' ||
+      firstNonEmptyNorm === 'resumo'
+    ) {
+      return;
+    }
+    // Ignorar linhas de rodapé/aviso sem ID e sem título significativo
+    if (!idAnuncio && anuncio.length < 4) return;
+
+    const statusAtual = (statusCol >= 0 ? cells[statusCol] : '') || 'Ativo';
+    const variacao = variacaoCol >= 0 ? cells[variacaoCol] : '';
+    const sku = normalizeSkuKey(skuRaw);
+    const qualidadeAnuncio = (qualidadeCol >= 0 ? cells[qualidadeCol] : '') || 'Satisfatória';
+
+    const visitasUnicas = parseIntegerBr(
+      visitasCol >= 0 ? row[visitasCol] : 0,
+      0
+    );
+    const quantidadeVendas = parseIntegerBr(
+      qtdVendasCol >= 0 ? row[qtdVendasCol] : 0,
+      0
+    );
+    const unidadesVendidas = parseIntegerBr(
+      unidadesCol >= 0 ? row[unidadesCol] : qtdVendasCol >= 0 ? row[qtdVendasCol] : 0,
+      0
+    );
+    const vendasBrutasBrl = parseMlMoneyBr(
+      vendasBrutasCol >= 0 ? row[vendasBrutasCol] : 0,
+      0
+    );
+    const participacaoPct = parsePercentBrCell(
+      participacaoCol >= 0 ? row[participacaoCol] : 0,
+      0
+    );
+    let conversaoVisitasVendasPct = parsePercentBrCell(
+      conversaoCol >= 0 ? row[conversaoCol] : 0,
+      0
+    );
+    if (conversaoVisitasVendasPct === 0 && visitasUnicas > 0 && quantidadeVendas > 0) {
+      conversaoVisitasVendasPct = Number(((quantidadeVendas / visitasUnicas) * 100).toFixed(2));
+    }
+
+    const totalOpinioes = parseIntegerBr(
+      totalOpCol >= 0 ? row[totalOpCol] : 0,
+      0
+    );
+    const opinioesRuins = parseIntegerBr(
+      ruinsOpCol >= 0 ? row[ruinsOpCol] : 0,
+      0
+    );
+    const opinioesBoas = parseIntegerBr(
+      boasOpCol >= 0 ? row[boasOpCol] : 0,
+      0
+    );
+
+    const logCell = logisticaCol >= 0 ? cells[logisticaCol].toLowerCase() : '';
+    const isFull =
+      logCell.includes('full') ||
+      logCell === 'sim' ||
+      logCell === 'true' ||
+      /\bfull\b/i.test(anuncio);
+
+    const catExplicit = categoriaCol >= 0 ? cells[categoriaCol] : '';
+    const inferredCat = identifyBrazilProductCategoryAndWeight(anuncio || sku, '').categoria;
+    const categoria = catExplicit || inferredCat;
+
+    const titleFinal = anuncio || (sku ? `SKU ${sku}` : idAnuncio);
+    const uniqueKey = `${idAnuncio || 'NOID'}-${sku || 'NOSKU'}-${idx + 1}`;
+
+    results.push({
+      id: `mlperf-${uniqueKey}`,
+      usuario,
+      idAnuncio: idAnuncio || `ML-${idx + 1}`,
+      anuncio: titleFinal,
+      statusAtual,
+      variacao,
+      sku,
+      qualidadeAnuncio,
+      visitasUnicas,
+      quantidadeVendas,
+      unidadesVendidas,
+      vendasBrutasBrl,
+      participacaoPct,
+      conversaoVisitasVendasPct,
+      totalOpinioes: Math.max(totalOpinioes, opinioesRuins + opinioesBoas),
+      opinioesRuins,
+      opinioesBoas,
+      categoria,
+      logisticaTipo: isFull ? 'FULL' : 'Normal',
+      atualizadoEmBr,
+    });
+  });
+
+  return results;
+}
+
+export function parseMercadoLivrePerformanceCsvText(
+  rawText: string,
+  usuario: string,
+  atualizadoEmBr = ''
+): MercadoLivrePerformanceRow[] {
+  const matrix = splitDelimitedTextToMatrix(rawText);
+  return parseMercadoLivrePerformanceMatrix(matrix, usuario, atualizadoEmBr);
+}
+
+export function findUpsellerHeaderRowIndex(matrix: unknown[][]): number {
+  let bestRow = -1;
+  let bestScore = 0;
+
+  const limit = Math.min(matrix.length, 15);
+  for (let r = 0; r < limit; r += 1) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const normCells = row.map((c) => normalizeHeaderKey(c));
+    if (normCells.filter(Boolean).length < 3) continue;
+
+    let score = 0;
+    if (normCells.some((c) => c === 'sku')) score += 3;
+    if (normCells.some((c) => c.includes('mapeado_sku'))) score += 3;
+    if (normCells.some((c) => c === 'variante' || c === 'variacao')) score += 2;
+    if (normCells.some((c) => c === 'id_do_anuncio' || c === 'id_anuncio')) score += 3;
+    if (normCells.some((c) => c === 'id_da_variante' || c === 'id_variante')) score += 2;
+    if (normCells.some((c) => c.includes('nome_da_loja') || c === 'loja')) score += 2;
+    if (normCells.some((c) => c === 'atualizado' || c === 'data_atualizacao')) score += 1;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestRow = r;
+    }
+  }
+
+  return bestScore >= 6 ? bestRow : -1;
+}
+
+export function parseUpsellerSkuMapMatrix(
+  matrix: unknown[][],
+  usuario: string,
+  atualizadoEmBr = ''
+): UpsellerSkuMapRow[] {
+  if (!Array.isArray(matrix) || matrix.length < 2) return [];
+
+  const detectedIdx = findUpsellerHeaderRowIndex(matrix);
+  const headerIdx = detectedIdx >= 0 ? detectedIdx : 0;
+  const rawHeaders = (matrix[headerIdx] || []).map((c) => String(c ?? '').trim());
+  const normHeaders = rawHeaders.map((h) => normalizeHeaderKey(h));
+
+  const skuCol = findColumnIndexByAliases(
+    normHeaders,
+    ['sku', 'sku_mestre', 'sku_interno'],
+    ['mapeado', 'anuncio']
+  );
+  const mappedSkuCol = findColumnIndexByAliases(normHeaders, [
+    'mapeado_sku_do_anuncio',
+    'mapeado_sku',
+    'sku_do_anuncio',
+    'sku_anuncio',
+  ]);
+  const varianteCol = findColumnIndexByAliases(
+    normHeaders,
+    ['variante', 'variacao'],
+    ['id']
+  );
+  const idAnuncioCol = findColumnIndexByAliases(normHeaders, [
+    'id_do_anuncio',
+    'id_anuncio',
+    'item_id',
+  ]);
+  const idVarianteCol = findColumnIndexByAliases(normHeaders, [
+    'id_da_variante',
+    'id_variante',
+    'variation_id',
+  ]);
+  const lojaCol = findColumnIndexByAliases(normHeaders, [
+    'nome_da_loja',
+    'loja',
+    'conta',
+  ]);
+  const atualizadoCol = findColumnIndexByAliases(normHeaders, [
+    'atualizado',
+    'atualizado_em',
+    'ultima_atualizacao',
+  ]);
+
+  if (skuCol < 0 && mappedSkuCol < 0 && idAnuncioCol < 0) return [];
+
+  const rows: UpsellerSkuMapRow[] = [];
+  matrix.slice(headerIdx + 1).forEach((row, idx) => {
+    if (!Array.isArray(row)) return;
+    const cells = row.map((c) => String(c ?? '').trim());
+    if (!cells.some(Boolean)) return;
+
+    const sku = normalizeSkuKey(skuCol >= 0 ? cells[skuCol] : '');
+    const mapeadoSkuAnuncio = normalizeSkuKey(
+      mappedSkuCol >= 0 ? cells[mappedSkuCol] : ''
+    );
+    const idAnuncio = normalizeMlAdId(idAnuncioCol >= 0 ? cells[idAnuncioCol] : '');
+    const variante = varianteCol >= 0 ? cells[varianteCol] : '';
+    const idVariante = idVarianteCol >= 0 ? cells[idVarianteCol] : '';
+    const nomeDaLoja = (lojaCol >= 0 ? cells[lojaCol] : '') || 'Loja Principal';
+    const atualizado = atualizadoCol >= 0 ? cells[atualizadoCol] : '';
+
+    if (!sku && !mapeadoSkuAnuncio && !idAnuncio) return;
+
+    const marketplace = inferMarketplaceFromUpsellerRow(idAnuncio, nomeDaLoja);
+
+    rows.push({
+      id: `upmap-${sku || mapeadoSkuAnuncio || 'SKU'}-${idAnuncio || idx + 1}-${idx + 1}`,
+      usuario,
+      sku: sku || mapeadoSkuAnuncio,
+      mapeadoSkuAnuncio: mapeadoSkuAnuncio || sku,
+      variante,
+      idAnuncio,
+      idVariante,
+      nomeDaLoja,
+      marketplace,
+      atualizado,
+      atualizadoEmBr,
+    });
+  });
+
+  return rows;
+}
+
+export function parseUpsellerSkuMapCsvText(
+  rawText: string,
+  usuario: string,
+  atualizadoEmBr = ''
+): UpsellerSkuMapRow[] {
+  const matrix = splitDelimitedTextToMatrix(rawText);
+  return parseUpsellerSkuMapMatrix(matrix, usuario, atualizadoEmBr);
+}
+
+export function buildStoreReportsExecutiveData(params: {
+  mlPerformance: MercadoLivrePerformanceRow[];
+  upsellerSkuMap: UpsellerSkuMapRow[];
+  inventoryItems: InventoryCostItem[];
+  listings: MonitoredListing[];
+  catalogAudits: CatalogAuditBreakdown[];
+}): StoreReportsExecutiveData {
+  const {
+    mlPerformance,
+    upsellerSkuMap,
+    inventoryItems,
+    listings,
+    catalogAudits,
+  } = params;
+
+  const myListings = listings.filter((l) => l.tipo === 'Meu Anuncio');
+  const fullListingIds = new Set<string>();
+  for (const l of listings) {
+    if (l.full) {
+      const mlb = extractMlbItemIdFromUrl(l.url);
+      if (mlb) fullListingIds.add(mlb);
+    }
+  }
+  for (const cat of catalogAudits) {
+    for (const it of cat.itens) {
+      if (it.full) {
+        const mlb = normalizeMlAdId(it.idAnuncio) || extractMlbItemIdFromUrl(it.url);
+        if (mlb) fullListingIds.add(mlb);
+      }
+    }
+  }
+
+  const upsellerByAdId = new Map<string, UpsellerSkuMapRow[]>();
+  const upsellerBySku = new Map<string, UpsellerSkuMapRow[]>();
+  for (const mapRow of upsellerSkuMap) {
+    const adId = normalizeMlAdId(mapRow.idAnuncio);
+    if (adId) {
+      const arr = upsellerByAdId.get(adId) || [];
+      arr.push(mapRow);
+      upsellerByAdId.set(adId, arr);
+    }
+    const skuKey = normalizeSkuKey(mapRow.sku);
+    if (skuKey) {
+      const arr = upsellerBySku.get(skuKey) || [];
+      arr.push(mapRow);
+      upsellerBySku.set(skuKey, arr);
+    }
+    const mappedKey = normalizeSkuKey(mapRow.mapeadoSkuAnuncio);
+    if (mappedKey && mappedKey !== skuKey) {
+      const arr = upsellerBySku.get(mappedKey) || [];
+      arr.push(mapRow);
+      upsellerBySku.set(mappedKey, arr);
+    }
+  }
+
+  // Enriquecer linhas do ML com SKU do UpSeller (quando faltante) e status FULL de anúncios monitorados
+  const enrichedMlRows: MercadoLivrePerformanceRow[] =
+    mlPerformance.length > 0
+      ? mlPerformance.map((row) => {
+          const adNorm = normalizeMlAdId(row.idAnuncio);
+          const upMatches = adNorm ? upsellerByAdId.get(adNorm) : undefined;
+          const resolvedSku =
+            row.sku || upMatches?.[0]?.sku || upMatches?.[0]?.mapeadoSkuAnuncio || '';
+          const resolvedLogistica: 'FULL' | 'Normal' =
+            row.logisticaTipo === 'FULL' || (adNorm && fullListingIds.has(adNorm))
+              ? 'FULL'
+              : 'Normal';
+          const resolvedCat =
+            row.categoria ||
+            identifyBrazilProductCategoryAndWeight(row.anuncio, '').categoria;
+          return {
+            ...row,
+            sku: resolvedSku,
+            logisticaTipo: resolvedLogistica,
+            categoria: resolvedCat,
+          };
+        })
+      : myListings.map((l, idx) => {
+          const mlb = extractMlbItemIdFromUrl(l.url) || `MON-${idx + 1}`;
+          const unidades30 = Math.max(0, l.vendas30d || l.vendasHoje * 30);
+          const fat = Number((unidades30 * Math.max(0, l.preco)).toFixed(2));
+          const visitasEst = Math.max(unidades30 * 18, l.vendasHoje > 0 ? 120 : 40);
+          const conv = visitasEst > 0 ? Number(((unidades30 / visitasEst) * 100).toFixed(2)) : 0;
+          const cat = l.categoria || identifyBrazilProductCategoryAndWeight(l.titulo, l.url).categoria;
+          return {
+            id: `monperf-${l.id}`,
+            usuario: '',
+            idAnuncio: mlb,
+            anuncio: l.titulo,
+            statusAtual: l.estoqueAtual > 0 ? 'Ativo' : 'Inativo',
+            variacao: '',
+            sku: '',
+            qualidadeAnuncio: (l.qtdFotos ?? 0) >= 6 ? 'Profissional' : 'Satisfatória',
+            visitasUnicas: visitasEst,
+            quantidadeVendas: unidades30,
+            unidadesVendidas: unidades30,
+            vendasBrutasBrl: fat,
+            participacaoPct: 0,
+            conversaoVisitasVendasPct: conv,
+            totalOpinioes: l.nota > 0 ? 10 : 0,
+            opinioesRuins: l.nota > 0 && l.nota < 4.2 ? 2 : 0,
+            opinioesBoas: l.nota >= 4.2 ? 8 : 5,
+            categoria: cat,
+            logisticaTipo: l.full ? 'FULL' : 'Normal',
+            atualizadoEmBr: '',
+          };
+        });
+
+  const faturamentoBrutoTotalBrl = Number(
+    enrichedMlRows.reduce((acc, r) => acc + r.vendasBrutasBrl, 0).toFixed(2)
+  );
+  const unidadesVendidasTotais = enrichedMlRows.reduce(
+    (acc, r) => acc + r.unidadesVendidas,
+    0
+  );
+  const visitasTotais = enrichedMlRows.reduce((acc, r) => acc + r.visitasUnicas, 0);
+  const pedidosTotais = enrichedMlRows.reduce(
+    (acc, r) => acc + Math.max(r.quantidadeVendas, r.unidadesVendidas),
+    0
+  );
+  const conversaoMediaGeralPct =
+    visitasTotais > 0 ? Number(((pedidosTotais / visitasTotais) * 100).toFixed(2)) : 0;
+
+  // 1) Composição de Vendas por Categorias
+  const catMap = new Map<
+    string,
+    {
+      vendasBrutasBrl: number;
+      unidadesVendidas: number;
+      quantidadeVendas: number;
+      visitasUnicas: number;
+      qtdAnuncios: number;
+    }
+  >();
+  for (const row of enrichedMlRows) {
+    const cat = row.categoria || 'Geral & Variedades';
+    const cur = catMap.get(cat) || {
+      vendasBrutasBrl: 0,
+      unidadesVendidas: 0,
+      quantidadeVendas: 0,
+      visitasUnicas: 0,
+      qtdAnuncios: 0,
+    };
+    cur.vendasBrutasBrl += row.vendasBrutasBrl;
+    cur.unidadesVendidas += row.unidadesVendidas;
+    cur.quantidadeVendas += row.quantidadeVendas;
+    cur.visitasUnicas += row.visitasUnicas;
+    cur.qtdAnuncios += 1;
+    catMap.set(cat, cur);
+  }
+
+  const composicaoCategorias: CategoryCompositionEntry[] = Array.from(catMap.entries())
+    .map(([categoria, agg]) => {
+      const share =
+        faturamentoBrutoTotalBrl > 0
+          ? Number(((agg.vendasBrutasBrl / faturamentoBrutoTotalBrl) * 100).toFixed(1))
+          : 0;
+      const ticket =
+        agg.unidadesVendidas > 0
+          ? Number((agg.vendasBrutasBrl / agg.unidadesVendidas).toFixed(2))
+          : 0;
+      const conv =
+        agg.visitasUnicas > 0
+          ? Number(((Math.max(agg.quantidadeVendas, agg.unidadesVendidas) / agg.visitasUnicas) * 100).toFixed(2))
+          : 0;
+
+      let comportamentoCompra = 'Demanda equilibrada';
+      if (conv >= 4 && agg.unidadesVendidas >= 10) {
+        comportamentoCompra = 'Compra rápida e recorrente — escala imediata em Ads/FULL';
+      } else if (ticket >= 250 && conv < 2.5) {
+        comportamentoCompra = 'Compra comparativa de ticket alto — exige prova visual e frete rápido';
+      } else if (agg.visitasUnicas >= 100 && conv < 1.5) {
+        comportamentoCompra = 'Alto tráfego com baixa conversão — revisar preço e kit';
+      } else if (agg.unidadesVendidas > 0) {
+        comportamentoCompra = 'Giro constante — ideal para combos de 2+ unidades';
+      }
+
+      return {
+        categoria,
+        vendasBrutasBrl: Number(agg.vendasBrutasBrl.toFixed(2)),
+        unidadesVendidas: agg.unidadesVendidas,
+        quantidadeVendas: agg.quantidadeVendas,
+        visitasUnicas: agg.visitasUnicas,
+        participacaoPct: share,
+        ticketMedioBrl: ticket,
+        conversaoMediaPct: conv,
+        qtdAnuncios: agg.qtdAnuncios,
+        comportamentoCompra,
+      };
+    })
+    .sort((a, b) => b.vendasBrutasBrl - a.vendasBrutasBrl || b.unidadesVendidas - a.unidadesVendidas);
+
+  // 2) Mais Vendidos & Campeões de Conversão (+ alerta se Inativo)
+  const championEntries: ChampionPerformanceEntry[] = enrichedMlRows.map((row) => {
+    const unitPrice =
+      row.unidadesVendidas > 0 ? row.vendasBrutasBrl / row.unidadesVendidas : 0;
+    const isInativo = /inativ|pausad|sem estoque|finalizad|suspens/i.test(
+      row.statusAtual
+    );
+    const shareComputed =
+      row.participacaoPct > 0
+        ? row.participacaoPct
+        : faturamentoBrutoTotalBrl > 0
+          ? Number(((row.vendasBrutasBrl / faturamentoBrutoTotalBrl) * 100).toFixed(1))
+          : 0;
+
+    return {
+      idAnuncio: row.idAnuncio,
+      sku: row.sku,
+      anuncio: row.anuncio,
+      variacao: row.variacao,
+      statusAtual: row.statusAtual,
+      qualidadeAnuncio: row.qualidadeAnuncio,
+      unidadesVendidas: row.unidadesVendidas,
+      quantidadeVendas: row.quantidadeVendas,
+      vendasBrutasBrl: row.vendasBrutasBrl,
+      visitasUnicas: row.visitasUnicas,
+      conversaoVisitasVendasPct: row.conversaoVisitasVendasPct,
+      participacaoPct: shareComputed,
+      logisticaTipo: row.logisticaTipo,
+      isInativo,
+      kitInfo: detectOfferKitVsUnit(row.anuncio, row.variacao, unitPrice),
+    };
+  });
+
+  const maisVendidos = [...championEntries]
+    .filter((c) => c.unidadesVendidas > 0 || c.vendasBrutasBrl > 0)
+    .sort((a, b) => b.vendasBrutasBrl - a.vendasBrutasBrl || b.unidadesVendidas - a.unidadesVendidas)
+    .slice(0, 12);
+
+  const campeoesConversao = [...championEntries]
+    .filter((c) => c.visitasUnicas >= 5 && c.unidadesVendidas > 0)
+    .sort(
+      (a, b) =>
+        b.conversaoVisitasVendasPct - a.conversaoVisitasVendasPct ||
+        b.unidadesVendidas - a.unidadesVendidas
+    )
+    .slice(0, 12);
+
+  const campeoesInativosAlert = championEntries
+    .filter(
+      (c) =>
+        c.isInativo &&
+        (c.unidadesVendidas > 0 ||
+          c.vendasBrutasBrl > 0 ||
+          c.participacaoPct >= 2 ||
+          c.conversaoVisitasVendasPct >= 2.5)
+    )
+    .sort((a, b) => b.vendasBrutasBrl - a.vendasBrutasBrl || b.conversaoVisitasVendasPct - a.conversaoVisitasVendasPct);
+
+  // 3) Oportunidades Multicanal (Cruzando UpSeller + ML Desempenho + Estoque_Custos + Anúncios Monitorados)
+  const ALL_TARGET_CHANNELS: MarketplaceName[] = [
+    'Mercado Livre',
+    'Shopee',
+    'Magalu',
+  ];
+
+  interface MultiSkuAccumulator {
+    sku: string;
+    mapeadoSkuAnuncio: string;
+    idAnuncio: string;
+    titulo: string;
+    categoria: string;
+    lojas: Set<string>;
+    canais: Set<MarketplaceName>;
+    unidadesVendidasRef: number;
+    vendasBrutasRefBrl: number;
+    estoqueAtualRef: number;
+  }
+
+  const skuGroupMap = new Map<string, MultiSkuAccumulator>();
+  const ensureSkuAcc = (key: string, init: Partial<MultiSkuAccumulator>): MultiSkuAccumulator => {
+    const existing = skuGroupMap.get(key);
+    if (existing) return existing;
+    const created: MultiSkuAccumulator = {
+      sku: init.sku || key,
+      mapeadoSkuAnuncio: init.mapeadoSkuAnuncio || init.sku || key,
+      idAnuncio: init.idAnuncio || '',
+      titulo: init.titulo || `SKU ${key}`,
+      categoria: init.categoria || 'Geral & Variedades',
+      lojas: new Set<string>(),
+      canais: new Set<MarketplaceName>(),
+      unidadesVendidasRef: 0,
+      vendasBrutasRefBrl: 0,
+      estoqueAtualRef: 0,
+    };
+    skuGroupMap.set(key, created);
+    return created;
+  };
+
+  for (const up of upsellerSkuMap) {
+    const skuKey = normalizeSkuKey(up.sku || up.mapeadoSkuAnuncio || up.idAnuncio);
+    if (!skuKey) continue;
+    const acc = ensureSkuAcc(skuKey, {
+      sku: up.sku || skuKey,
+      mapeadoSkuAnuncio: up.mapeadoSkuAnuncio || up.sku,
+      idAnuncio: up.idAnuncio,
+      titulo: up.variante ? `${up.sku} (${up.variante})` : `SKU ${up.sku}`,
+    });
+    if (!acc.idAnuncio && up.idAnuncio) acc.idAnuncio = up.idAnuncio;
+    if (up.nomeDaLoja) acc.lojas.add(up.nomeDaLoja);
+    if (ALL_TARGET_CHANNELS.includes(up.marketplace)) {
+      acc.canais.add(up.marketplace);
+    }
+  }
+
+  for (const ml of enrichedMlRows) {
+    const adId = normalizeMlAdId(ml.idAnuncio);
+    const matchedUpseller: UpsellerSkuMapRow | undefined =
+      (adId ? upsellerByAdId.get(adId)?.[0] : undefined) ||
+      (ml.sku ? upsellerBySku.get(normalizeSkuKey(ml.sku))?.[0] : undefined);
+    const key = normalizeSkuKey(
+      matchedUpseller?.sku || ml.sku || adId || ml.anuncio.slice(0, 32)
+    );
+    if (!key) continue;
+    const acc = ensureSkuAcc(key, {
+      sku: matchedUpseller?.sku || ml.sku || adId,
+      mapeadoSkuAnuncio: matchedUpseller?.mapeadoSkuAnuncio || ml.sku || adId,
+      idAnuncio: ml.idAnuncio,
+      titulo: ml.anuncio,
+      categoria: ml.categoria,
+    });
+    if (ml.anuncio && (acc.titulo.startsWith('SKU ') || ml.anuncio.length > acc.titulo.length)) {
+      acc.titulo = ml.anuncio;
+    }
+    if (ml.categoria) acc.categoria = ml.categoria;
+    if (!acc.idAnuncio) acc.idAnuncio = ml.idAnuncio;
+    acc.canais.add('Mercado Livre');
+    acc.unidadesVendidasRef += ml.unidadesVendidas;
+    acc.vendasBrutasRefBrl += ml.vendasBrutasBrl;
+  }
+
+  for (const inv of inventoryItems) {
+    const key = normalizeSkuKey(inv.sku || inv.titulo.slice(0, 32));
+    if (!key) continue;
+    const existing = skuGroupMap.get(key);
+    if (existing) {
+      if (existing.titulo.startsWith('SKU ') && inv.titulo) {
+        existing.titulo = inv.titulo;
+      }
+      existing.estoqueAtualRef = Math.max(existing.estoqueAtualRef, inv.estoqueAtual);
+      if (inv.precoVendaAtual > 0 && existing.vendasBrutasRefBrl === 0) {
+        existing.vendasBrutasRefBrl = Number(
+          (inv.precoVendaAtual * Math.min(inv.estoqueAtual, 10)).toFixed(2)
+        );
+      }
+    } else if (inv.estoqueAtual > 0) {
+      const acc = ensureSkuAcc(key, {
+        sku: inv.sku,
+        mapeadoSkuAnuncio: inv.sku,
+        titulo: inv.titulo,
+        categoria: inv.categoria,
+      });
+      acc.estoqueAtualRef = inv.estoqueAtual;
+      if (inv.marketplace && ALL_TARGET_CHANNELS.includes(inv.marketplace) && inv.url) {
+        acc.canais.add(inv.marketplace);
+      }
+      if (inv.precoVendaAtual > 0) {
+        acc.vendasBrutasRefBrl = Number(
+          (inv.precoVendaAtual * Math.min(inv.estoqueAtual, 8)).toFixed(2)
+        );
+      } else if (inv.custoCompra > 0) {
+        acc.vendasBrutasRefBrl = Number(
+          (inv.custoCompra * 2.1 * Math.min(inv.estoqueAtual, 8)).toFixed(2)
+        );
+      }
+    }
+  }
+
+  const oportunidadesMulticanal: MultichannelOpportunityEntry[] = Array.from(
+    skuGroupMap.values()
+  )
+    .map((acc) => {
+      const canaisPresentes = Array.from(acc.canais);
+      const canaisFaltantes = ALL_TARGET_CHANNELS.filter((c) => !acc.canais.has(c));
+      if (canaisFaltantes.length === 0) return null;
+
+      const baseMensal =
+        acc.vendasBrutasRefBrl > 0
+          ? acc.vendasBrutasRefBrl
+          : acc.estoqueAtualRef > 0
+            ? acc.estoqueAtualRef * 45
+            : 0;
+      const fatorPorCanal = canaisPresentes.length > 0 ? 0.38 : 0.65;
+      const potencialMensalBrl = Number(
+        (baseMensal * fatorPorCanal * canaisFaltantes.length).toFixed(2)
+      );
+
+      const prioridade: MultichannelOpportunityEntry['prioridade'] =
+        acc.unidadesVendidasRef >= 5 || acc.vendasBrutasRefBrl >= 400
+          ? 'Alta'
+          : acc.unidadesVendidasRef > 0 || acc.estoqueAtualRef >= 5
+            ? 'Média'
+            : 'Base';
+
+      const motivo =
+        canaisPresentes.length === 0
+          ? `SKU parado no estoque (${acc.estoqueAtualRef} un.) sem vínculo ativo nos canais BR.`
+          : `Já possui validação em ${canaisPresentes.join(' + ')} (${acc.unidadesVendidasRef} un. vendidas), mas ainda não opera em ${canaisFaltantes.join(' e ')}.`;
+
+      return {
+        sku: acc.sku,
+        mapeadoSkuAnuncio: acc.mapeadoSkuAnuncio,
+        idAnuncio: acc.idAnuncio,
+        titulo: acc.titulo,
+        categoria: acc.categoria,
+        lojasPresentes: Array.from(acc.lojas),
+        canaisPresentes,
+        canaisFaltantes,
+        unidadesVendidasRef: acc.unidadesVendidasRef,
+        vendasBrutasRefBrl: Number(acc.vendasBrutasRefBrl.toFixed(2)),
+        estoqueAtualRef: acc.estoqueAtualRef,
+        potencialMensalBrl,
+        prioridade,
+        motivo,
+      } satisfies MultichannelOpportunityEntry;
+    })
+    .filter((x): x is MultichannelOpportunityEntry => Boolean(x))
+    .sort(
+      (a, b) =>
+        b.vendasBrutasRefBrl - a.vendasBrutasRefBrl ||
+        b.unidadesVendidasRef - a.unidadesVendidasRef ||
+        b.potencialMensalBrl - a.potencialMensalBrl
+    )
+    .slice(0, 25);
+
+  const coberturaCanais = ALL_TARGET_CHANNELS.map((mkt) => {
+    const matchedUps = upsellerSkuMap.filter((u) => u.marketplace === mkt);
+    const skus = new Set<string>(matchedUps.map((u) => normalizeSkuKey(u.sku || u.idAnuncio)));
+    const lojas = new Set<string>(matchedUps.map((u) => u.nomeDaLoja).filter(Boolean));
+    if (mkt === 'Mercado Livre') {
+      for (const ml of enrichedMlRows) {
+        skus.add(normalizeSkuKey(ml.sku || ml.idAnuncio));
+      }
+    }
+    return {
+      marketplace: mkt,
+      skusMapeados: skus.size,
+      lojasCount: Math.max(lojas.size, mkt === 'Mercado Livre' && enrichedMlRows.length > 0 ? 1 : 0),
+    };
+  });
+
+  // 4) Desempenho em Envios & Logística (FULL vs Normal + Alertas de atraso)
+  const calcLogisticsBucket = (tipo: 'FULL' | 'Normal'): LogisticsBucketSummary => {
+    const rows = enrichedMlRows.filter((r) => r.logisticaTipo === tipo);
+    const vendasBrutasBrl = Number(
+      rows.reduce((acc, r) => acc + r.vendasBrutasBrl, 0).toFixed(2)
+    );
+    const unidadesVendidas = rows.reduce((acc, r) => acc + r.unidadesVendidas, 0);
+    const visitasUnicas = rows.reduce((acc, r) => acc + r.visitasUnicas, 0);
+    const pedidos = rows.reduce(
+      (acc, r) => acc + Math.max(r.quantidadeVendas, r.unidadesVendidas),
+      0
+    );
+    const conversaoMediaPct =
+      visitasUnicas > 0 ? Number(((pedidos / visitasUnicas) * 100).toFixed(2)) : 0;
+    const ticketMedioBrl =
+      unidadesVendidas > 0 ? Number((vendasBrutasBrl / unidadesVendidas).toFixed(2)) : 0;
+    const participacaoReceitaPct =
+      faturamentoBrutoTotalBrl > 0
+        ? Number(((vendasBrutasBrl / faturamentoBrutoTotalBrl) * 100).toFixed(1))
+        : 0;
+    return {
+      tipo,
+      qtdAnuncios: rows.length,
+      vendasBrutasBrl,
+      unidadesVendidas,
+      visitasUnicas,
+      conversaoMediaPct,
+      ticketMedioBrl,
+      participacaoReceitaPct,
+    };
+  };
+
+  const fullBucket = calcLogisticsBucket('FULL');
+  const normalBucket = calcLogisticsBucket('Normal');
+  const diferencaConversaoPp = Number(
+    (fullBucket.conversaoMediaPct - normalBucket.conversaoMediaPct).toFixed(2)
+  );
+
+  const alertasAtrasoLogistica: LogisticsDelayAlert[] = enrichedMlRows
+    .filter((r) => {
+      const isNormalHighTraffic =
+        r.logisticaTipo === 'Normal' &&
+        (r.visitasUnicas >= 40 || r.unidadesVendidas >= 5) &&
+        r.conversaoVisitasVendasPct < Math.max(1.8, fullBucket.conversaoMediaPct * 0.85);
+      const hasDeliveryNegative = r.opinioesRuins > 0;
+      return isNormalHighTraffic || hasDeliveryNegative;
+    })
+    .map((r) => {
+      const isNormalBottleneck = r.logisticaTipo === 'Normal';
+      return {
+        idAnuncio: r.idAnuncio,
+        sku: r.sku,
+        anuncio: r.anuncio,
+        visitasUnicas: r.visitasUnicas,
+        unidadesVendidas: r.unidadesVendidas,
+        conversaoPct: r.conversaoVisitasVendasPct,
+        vendasBrutasBrl: r.vendasBrutasBrl,
+        motivoAlerta: isNormalBottleneck
+          ? `Envio Normal com ${r.visitasUnicas} visitas e conversão de ${r.conversaoVisitasVendasPct.toFixed(1)}% (prazo de entrega menos competitivo frente ao FULL).`
+          : `Anúncio com ${r.opinioesRuins} opinião(ões) ruim(ns) — risco de atraso ou divergência na entrega afetando reputação.`,
+        acaoRecomendada: isNormalBottleneck
+          ? 'Enviar lote inicial para o FULL ou ativar Flex/Coleta no mesmo dia.'
+          : 'Auditar embalagem, prazo de postagem e descrição para eliminar reclamações pós-venda.',
+      };
+    })
+    .sort((a, b) => b.visitasUnicas - a.visitasUnicas)
+    .slice(0, 12);
+
+  // 5) Anúncios com Problemas & Saúde (Visitas sem venda, Qualidade Básica, Opiniões ruins)
+  const problemMap = new Map<string, ProblemListingEntry>();
+  let visitasDesperdicadas = 0;
+
+  for (const r of enrichedMlRows) {
+    const probs: ProblemListingEntry['problemas'] = [];
+    const hasZeroSaleVisits =
+      r.visitasUnicas > 0 && r.unidadesVendidas === 0 && r.quantidadeVendas === 0;
+    const isBasicQuality = /b[aá]sic|incomplet|ruim|baix/i.test(r.qualidadeAnuncio);
+    const hasBadReviews = r.opinioesRuins > 0;
+
+    if (hasZeroSaleVisits) {
+      probs.push('visitas_sem_venda');
+      visitasDesperdicadas += r.visitasUnicas;
+    }
+    if (isBasicQuality) probs.push('qualidade_basica');
+    if (hasBadReviews) probs.push('opinioes_ruins');
+
+    if (probs.length === 0) continue;
+
+    const taxaReclamacaoPct =
+      r.totalOpinioes > 0
+        ? Number(((r.opinioesRuins / r.totalOpinioes) * 100).toFixed(1))
+        : 0;
+
+    let acaoRecomendada = 'Revisar ficha técnica e fotos no Resgate por Link.';
+    if (probs.includes('opinioes_ruins') && probs.includes('visitas_sem_venda')) {
+      acaoRecomendada =
+        'Urgente: corrigir motivo das opiniões ruins na descrição e reestruturar preço/fotos antes de perder mais tráfego.';
+    } else if (probs.includes('visitas_sem_venda')) {
+      acaoRecomendada = `Atraiu ${r.visitasUnicas} visitas sem converter — auditar preço vs concorrentes e melhorar 3 primeiras fotos.`;
+    } else if (probs.includes('qualidade_basica')) {
+      acaoRecomendada =
+        'Preencher 100% da ficha técnica, EAN e subir para 7+ imagens para sair da qualidade Básica.';
+    } else if (probs.includes('opinioes_ruins')) {
+      acaoRecomendada = `Responder/tratar causas das ${r.opinioesRuins} avaliações negativas para proteger conversão.`;
+    }
+
+    problemMap.set(r.id, {
+      idAnuncio: r.idAnuncio,
+      sku: r.sku,
+      anuncio: r.anuncio,
+      statusAtual: r.statusAtual,
+      qualidadeAnuncio: r.qualidadeAnuncio,
+      visitasUnicas: r.visitasUnicas,
+      unidadesVendidas: r.unidadesVendidas,
+      vendasBrutasBrl: r.vendasBrutasBrl,
+      conversaoPct: r.conversaoVisitasVendasPct,
+      totalOpinioes: r.totalOpinioes,
+      opinioesRuins: r.opinioesRuins,
+      opinioesBoas: r.opinioesBoas,
+      taxaReclamacaoPct,
+      problemas: probs,
+      acaoRecomendada,
+    });
+  }
+
+  const todosComProblemas = Array.from(problemMap.values());
+  const visitasSemVenda = todosComProblemas
+    .filter((p) => p.problemas.includes('visitas_sem_venda'))
+    .sort((a, b) => b.visitasUnicas - a.visitasUnicas);
+  const qualidadeBasica = todosComProblemas
+    .filter((p) => p.problemas.includes('qualidade_basica'))
+    .sort((a, b) => b.visitasUnicas - a.visitasUnicas);
+  const opinioesRuinsList = todosComProblemas
+    .filter((p) => p.problemas.includes('opinioes_ruins'))
+    .sort((a, b) => b.opinioesRuins - a.opinioesRuins || b.taxaReclamacaoPct - a.taxaReclamacaoPct);
+
+  const saudeGeralPct =
+    enrichedMlRows.length > 0
+      ? Number(
+          Math.max(
+            0,
+            ((enrichedMlRows.length - todosComProblemas.length) / enrichedMlRows.length) * 100
+          ).toFixed(1)
+        )
+      : 100;
+
+  return {
+    origemDados: mlPerformance.length > 0 ? 'leitura_direta' : 'estimativa',
+    totalAnunciosMl: mlPerformance.length,
+    totalMapeamentosUpseller: upsellerSkuMap.length,
+    faturamentoBrutoTotalBrl,
+    unidadesVendidasTotais,
+    visitasTotais,
+    conversaoMediaGeralPct,
+    composicaoCategorias,
+    maisVendidos,
+    campeoesConversao,
+    campeoesInativosAlert,
+    oportunidadesMulticanal,
+    coberturaCanais,
+    desempenhoEnvios: {
+      full: fullBucket,
+      normal: normalBucket,
+      diferencaConversaoPp,
+      alertasAtrasoLogistica,
+    },
+    anunciosProblemasSaude: {
+      saudeGeralPct,
+      visitasDesperdicadas,
+      visitasSemVenda,
+      qualidadeBasica,
+      opinioesRuinsList,
+      todosComProblemas,
+    },
+  };
+}
+
 
 
 

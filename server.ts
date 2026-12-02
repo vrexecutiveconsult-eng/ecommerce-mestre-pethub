@@ -55,13 +55,19 @@ import {
   matchesSearchQueryStrictly,
   normalizeFavoriteListingUrl,
   normalizeMarketTrendsReport,
+  normalizeMlAdId,
   normalizeRadarSentimentPayload,
+  normalizeSkuKey,
   parseChatHistoryRows,
   parseFlexibleNumberBr,
   parseInventoryCsvText,
   parseInventoryRowsMatrix,
   parseInventoryWeightToKg,
+  parseMercadoLivrePerformanceCsvText,
+  parseMercadoLivrePerformanceMatrix,
   parseNumeroBR,
+  parseUpsellerSkuMapCsvText,
+  parseUpsellerSkuMapMatrix,
   prepareInventoryImportTable,
   RADAR_PLATFORM_TABS,
   scaleCompetitorSalesForPeriod,
@@ -88,6 +94,7 @@ import {
   type MarketSweepSummaryRow,
   type MarketTrendsReport,
   type MarketplaceName,
+  type MercadoLivrePerformanceRow,
   type MonitoredListing,
   type NotificationConfigRecord,
   type NotificationHistoryRow,
@@ -96,6 +103,7 @@ import {
   type RadarListing,
   type RadarPlatformTab,
   type RankingSeedCompetitor,
+  type UpsellerSkuMapRow,
 } from './src/utils/ecommerceLogic.ts';
 
 const isProdRuntime = process.env.NODE_ENV === 'production';
@@ -120,6 +128,8 @@ const TAB_CONFIG_NOTIFICACOES = 'Config_Notificacoes';
 const TAB_HISTORICO_NOTIFICACOES = 'Historico_Notificacoes';
 const TAB_ESTOQUE_CUSTOS = 'Estoque_Custos';
 const TAB_CHAT_HISTORICO = 'Chat_Historico';
+const TAB_DESEMPENHO_ML = 'Desempenho_ML';
+const TAB_MAPA_SKUS_UPSELLER = 'Mapa_SKUs_UpSeller';
 
 const HEADERS_HISTORICO_HORA = [
   'Usuario',
@@ -253,6 +263,41 @@ const HEADERS_ESTOQUE_CUSTOS = [
 ];
 
 const HEADERS_CHAT_HISTORICO = ['Usuario', 'Data_Hora', 'Autor', 'Mensagem'];
+
+const HEADERS_DESEMPENHO_ML = [
+  'Usuario',
+  'ID_Anuncio',
+  'Anuncio',
+  'Status_Atual',
+  'Variacao',
+  'SKU',
+  'Qualidade_Anuncio',
+  'Visitas_Unicas',
+  'Quantidade_Vendas',
+  'Unidades_Vendidas',
+  'Vendas_Brutas_BRL',
+  'Participacao_Pct',
+  'Conversao_Pct',
+  'Total_Opinioes',
+  'Opinioes_Ruins',
+  'Opinioes_Boas',
+  'Categoria',
+  'Logistica',
+  'Atualizado_Em',
+];
+
+const HEADERS_MAPA_SKUS_UPSELLER = [
+  'Usuario',
+  'SKU',
+  'Mapeado_SKU_Anuncio',
+  'Variante',
+  'ID_Anuncio',
+  'ID_Variante',
+  'Nome_da_Loja',
+  'Marketplace',
+  'Atualizado',
+  'Atualizado_Em',
+];
 
 interface AuthenticatedUser {
   usuario: string;
@@ -1904,6 +1949,8 @@ async function handleGetWorkspace(
       resumoRows,
       varreduraRows,
       estoqueRows,
+      mlPerfRows,
+      upsellerMapRows,
     ] = await Promise.all([
       readSheetTabRecords(accessToken, spreadsheetId, TAB_CONFIGURACAO),
       readSheetTabRecords(accessToken, spreadsheetId, TAB_HISTORICO_HORA),
@@ -1925,6 +1972,18 @@ async function handleGetWorkspace(
         spreadsheetId,
         TAB_ESTOQUE_CUSTOS,
         HEADERS_ESTOQUE_CUSTOS
+      ),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_DESEMPENHO_ML,
+        HEADERS_DESEMPENHO_ML
+      ),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_MAPA_SKUS_UPSELLER,
+        HEADERS_MAPA_SKUS_UPSELLER
       ),
     ]);
 
@@ -2014,6 +2073,8 @@ async function handleGetWorkspace(
       }));
 
     const inventoryItems = mapInventorySheetRowsForUser(estoqueRows, user.usuario);
+    const mlPerformance = mapMlPerformanceSheetRowsForUser(mlPerfRows, user.usuario);
+    const upsellerSkuMap = mapUpsellerSheetRowsForUser(upsellerMapRows, user.usuario);
 
     res.status(200).json({
       user,
@@ -2022,6 +2083,8 @@ async function handleGetWorkspace(
       favorites,
       catalogAudits,
       inventoryItems,
+      mlPerformance,
+      upsellerSkuMap,
       summary,
       summaryHistory,
       marketSweeps,
@@ -10612,10 +10675,485 @@ DIRETRIZES DA RESPOSTA (100% PT-BR, MOEDA R$, MARKETPLACES BRASIL):
   }
 }
 
+function mapMlPerformanceSheetRowsForUser(
+  sheetRows: Array<Record<string, string>>,
+  usuario: string
+): MercadoLivrePerformanceRow[] {
+  const userNorm = usuario.trim().toLowerCase();
+  return sheetRows
+    .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+    .map((r, idx) => {
+      const sheetRowNum = Number(r.__sheetRow);
+      const idAnuncio = normalizeMlAdId(r.ID_Anuncio || '');
+      const anuncio = String(r.Anuncio || '').trim();
+      const logistica =
+        String(r.Logistica || '').trim().toUpperCase() === 'FULL' ? 'FULL' : 'Normal';
+      return {
+        id: `mlperf-${sheetRowNum || idx + 1}-${idAnuncio || idx + 1}`,
+        sheetRow:
+          Number.isFinite(sheetRowNum) && sheetRowNum >= 2 ? sheetRowNum : undefined,
+        usuario: String(r.Usuario || usuario).trim() || usuario,
+        idAnuncio,
+        anuncio,
+        statusAtual: String(r.Status_Atual || 'Ativo').trim() || 'Ativo',
+        variacao: String(r.Variacao || '').trim(),
+        sku: normalizeSkuKey(r.SKU || ''),
+        qualidadeAnuncio:
+          String(r.Qualidade_Anuncio || 'Satisfatória').trim() || 'Satisfatória',
+        visitasUnicas: Math.max(0, Math.round(parseNumeroBR(r.Visitas_Unicas, 0))),
+        quantidadeVendas: Math.max(0, Math.round(parseNumeroBR(r.Quantidade_Vendas, 0))),
+        unidadesVendidas: Math.max(0, Math.round(parseNumeroBR(r.Unidades_Vendidas, 0))),
+        vendasBrutasBrl: Number(
+          Math.max(0, parseNumeroBR(r.Vendas_Brutas_BRL, 0)).toFixed(2)
+        ),
+        participacaoPct: Number(
+          Math.max(0, parseNumeroBR(r.Participacao_Pct, 0)).toFixed(2)
+        ),
+        conversaoVisitasVendasPct: Number(
+          Math.max(0, parseNumeroBR(r.Conversao_Pct, 0)).toFixed(2)
+        ),
+        totalOpinioes: Math.max(0, Math.round(parseNumeroBR(r.Total_Opinioes, 0))),
+        opinioesRuins: Math.max(0, Math.round(parseNumeroBR(r.Opinioes_Ruins, 0))),
+        opinioesBoas: Math.max(0, Math.round(parseNumeroBR(r.Opinioes_Boas, 0))),
+        categoria: String(r.Categoria || 'Geral & Variedades').trim(),
+        logisticaTipo: logistica,
+        atualizadoEmBr: String(r.Atualizado_Em || '').trim(),
+      } satisfies MercadoLivrePerformanceRow;
+    })
+    .filter((item) => item.anuncio.length > 0 || item.idAnuncio.length > 0);
+}
+
+function mapUpsellerSheetRowsForUser(
+  sheetRows: Array<Record<string, string>>,
+  usuario: string
+): UpsellerSkuMapRow[] {
+  const userNorm = usuario.trim().toLowerCase();
+  return sheetRows
+    .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+    .map((r, idx) => {
+      const sheetRowNum = Number(r.__sheetRow);
+      const sku = normalizeSkuKey(r.SKU || '');
+      const mapeadoSkuAnuncio = normalizeSkuKey(r.Mapeado_SKU_Anuncio || '');
+      const idAnuncio = normalizeMlAdId(r.ID_Anuncio || '');
+      const rawMkt = String(r.Marketplace || '').trim();
+      const marketplace: MarketplaceName =
+        rawMkt === 'Shopee' || rawMkt === 'Magalu' || rawMkt === 'Mercado Livre'
+          ? rawMkt
+          : idAnuncio.startsWith('MLB')
+            ? 'Mercado Livre'
+            : String(r.Nome_da_Loja || '').toLowerCase().includes('shopee')
+              ? 'Shopee'
+              : String(r.Nome_da_Loja || '').toLowerCase().includes('magalu')
+                ? 'Magalu'
+                : 'Mercado Livre';
+      return {
+        id: `upmap-${sheetRowNum || idx + 1}-${sku || idAnuncio || idx + 1}`,
+        sheetRow:
+          Number.isFinite(sheetRowNum) && sheetRowNum >= 2 ? sheetRowNum : undefined,
+        usuario: String(r.Usuario || usuario).trim() || usuario,
+        sku,
+        mapeadoSkuAnuncio,
+        variante: String(r.Variante || '').trim(),
+        idAnuncio,
+        idVariante: String(r.ID_Variante || '').trim(),
+        nomeDaLoja: String(r.Nome_da_Loja || '').trim() || 'Loja Principal',
+        marketplace,
+        atualizado: String(r.Atualizado || '').trim(),
+        atualizadoEmBr: String(r.Atualizado_Em || '').trim(),
+      } satisfies UpsellerSkuMapRow;
+    })
+    .filter((item) => item.sku.length > 0 || item.idAnuncio.length > 0);
+}
+
+async function handleImportMlPerformance(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    matrix?: unknown;
+    csvText?: unknown;
+    rows?: unknown;
+    replaceExisting?: unknown;
+  };
+  const nowBr = getBrasiliaDateParts().dateTimeBr;
+
+  let parsedRows: MercadoLivrePerformanceRow[] = [];
+  if (Array.isArray(body.matrix)) {
+    parsedRows = parseMercadoLivrePerformanceMatrix(
+      body.matrix as unknown[][],
+      user.usuario,
+      nowBr
+    );
+  } else if (typeof body.csvText === 'string' && body.csvText.trim().length > 0) {
+    parsedRows = parseMercadoLivrePerformanceCsvText(
+      body.csvText,
+      user.usuario,
+      nowBr
+    );
+  } else if (Array.isArray(body.rows)) {
+    parsedRows = body.rows
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      .map((r, idx) => {
+        const idAnuncio = normalizeMlAdId(r.idAnuncio);
+        const anuncio = String(r.anuncio || '').trim();
+        return {
+          id: `mlperf-${idAnuncio || idx + 1}-${idx + 1}`,
+          usuario: user.usuario,
+          idAnuncio: idAnuncio || `ML-${idx + 1}`,
+          anuncio,
+          statusAtual: String(r.statusAtual || 'Ativo').trim() || 'Ativo',
+          variacao: String(r.variacao || '').trim(),
+          sku: normalizeSkuKey(r.sku),
+          qualidadeAnuncio:
+            String(r.qualidadeAnuncio || 'Satisfatória').trim() || 'Satisfatória',
+          visitasUnicas: Math.max(0, Math.round(parseNumeroBR(r.visitasUnicas, 0))),
+          quantidadeVendas: Math.max(0, Math.round(parseNumeroBR(r.quantidadeVendas, 0))),
+          unidadesVendidas: Math.max(0, Math.round(parseNumeroBR(r.unidadesVendidas, 0))),
+          vendasBrutasBrl: Number(
+            Math.max(0, parseNumeroBR(r.vendasBrutasBrl, 0)).toFixed(2)
+          ),
+          participacaoPct: Number(
+            Math.max(0, parseNumeroBR(r.participacaoPct, 0)).toFixed(2)
+          ),
+          conversaoVisitasVendasPct: Number(
+            Math.max(0, parseNumeroBR(r.conversaoVisitasVendasPct, 0)).toFixed(2)
+          ),
+          totalOpinioes: Math.max(0, Math.round(parseNumeroBR(r.totalOpinioes, 0))),
+          opinioesRuins: Math.max(0, Math.round(parseNumeroBR(r.opinioesRuins, 0))),
+          opinioesBoas: Math.max(0, Math.round(parseNumeroBR(r.opinioesBoas, 0))),
+          categoria: String(r.categoria || '').trim() || 'Geral & Variedades',
+          logisticaTipo:
+            String(r.logisticaTipo || '').toUpperCase() === 'FULL' ? 'FULL' : 'Normal',
+          atualizadoEmBr: nowBr,
+        } satisfies MercadoLivrePerformanceRow;
+      })
+      .filter((item) => item.anuncio.length > 0 || item.idAnuncio.length > 0);
+  }
+
+  if (parsedRows.length === 0) {
+    res.status(400).json({
+      error:
+        'Nenhum registro válido encontrado no Relatório de Desempenho do Mercado Livre. Verifique se o arquivo possui as colunas ID do anúncio, Anúncio e Vendas brutas (BRL).',
+    });
+    return;
+  }
+
+  const cappedRows = parsedRows.slice(0, 1000);
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_DESEMPENHO_ML,
+      HEADERS_DESEMPENHO_ML
+    );
+    const userNorm = user.usuario.toLowerCase();
+    const replaceExisting = body.replaceExisting !== false;
+
+    if (replaceExisting) {
+      const userRowNumbers = existingRows
+        .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+        .map((r) => Number(r.__sheetRow))
+        .filter((n) => Number.isInteger(n) && n >= 2);
+      if (userRowNumbers.length > 0) {
+        await deleteSheetRowsDescending(
+          accessToken,
+          spreadsheetId,
+          TAB_DESEMPENHO_ML,
+          userRowNumbers
+        );
+      }
+    }
+
+    const sheetValues: Array<Array<string | number>> = cappedRows.map((item) => [
+      user.usuario,
+      item.idAnuncio,
+      item.anuncio,
+      item.statusAtual,
+      item.variacao,
+      item.sku,
+      item.qualidadeAnuncio,
+      item.visitasUnicas,
+      item.quantidadeVendas,
+      item.unidadesVendidas,
+      item.vendasBrutasBrl,
+      item.participacaoPct,
+      item.conversaoVisitasVendasPct,
+      item.totalOpinioes,
+      item.opinioesRuins,
+      item.opinioesBoas,
+      item.categoria,
+      item.logisticaTipo,
+      item.atualizadoEmBr || nowBr,
+    ]);
+
+    for (let i = 0; i < sheetValues.length; i += 250) {
+      await appendSheetRows(
+        accessToken,
+        spreadsheetId,
+        TAB_DESEMPENHO_ML,
+        sheetValues.slice(i, i + 250)
+      );
+    }
+
+    const latestRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_DESEMPENHO_ML,
+      HEADERS_DESEMPENHO_ML
+    );
+    const mlPerformance = mapMlPerformanceSheetRowsForUser(latestRows, user.usuario);
+
+    res.status(200).json({
+      ok: true,
+      importedCount: cappedRows.length,
+      mlPerformance,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao importar Relatório de Desempenho ML para o Google Sheets.',
+    });
+  }
+}
+
+async function handleClearMlPerformance(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_DESEMPENHO_ML,
+      HEADERS_DESEMPENHO_ML
+    );
+    const userNorm = user.usuario.toLowerCase();
+    const userRowNumbers = existingRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .map((r) => Number(r.__sheetRow))
+      .filter((n) => Number.isInteger(n) && n >= 2);
+    const deletedCount = await deleteSheetRowsDescending(
+      accessToken,
+      spreadsheetId,
+      TAB_DESEMPENHO_ML,
+      userRowNumbers
+    );
+    res.status(200).json({ ok: true, deletedCount, mlPerformance: [] });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao limpar registros de Desempenho_ML.',
+    });
+  }
+}
+
+async function handleImportUpsellerMap(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    matrix?: unknown;
+    csvText?: unknown;
+    rows?: unknown;
+    replaceExisting?: unknown;
+  };
+  const nowBr = getBrasiliaDateParts().dateTimeBr;
+
+  let parsedRows: UpsellerSkuMapRow[] = [];
+  if (Array.isArray(body.matrix)) {
+    parsedRows = parseUpsellerSkuMapMatrix(
+      body.matrix as unknown[][],
+      user.usuario,
+      nowBr
+    );
+  } else if (typeof body.csvText === 'string' && body.csvText.trim().length > 0) {
+    parsedRows = parseUpsellerSkuMapCsvText(body.csvText, user.usuario, nowBr);
+  } else if (Array.isArray(body.rows)) {
+    parsedRows = body.rows
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      .map((r, idx) => {
+        const sku = normalizeSkuKey(r.sku);
+        const mapeadoSkuAnuncio = normalizeSkuKey(r.mapeadoSkuAnuncio);
+        const idAnuncio = normalizeMlAdId(r.idAnuncio);
+        const rawMkt = String(r.marketplace || '').trim();
+        const marketplace: MarketplaceName =
+          rawMkt === 'Shopee' || rawMkt === 'Magalu' || rawMkt === 'Mercado Livre'
+            ? rawMkt
+            : idAnuncio.startsWith('MLB')
+              ? 'Mercado Livre'
+              : 'Mercado Livre';
+        return {
+          id: `upmap-${sku || idAnuncio || idx + 1}-${idx + 1}`,
+          usuario: user.usuario,
+          sku: sku || mapeadoSkuAnuncio,
+          mapeadoSkuAnuncio: mapeadoSkuAnuncio || sku,
+          variante: String(r.variante || '').trim(),
+          idAnuncio,
+          idVariante: String(r.idVariante || '').trim(),
+          nomeDaLoja: String(r.nomeDaLoja || '').trim() || 'Loja Principal',
+          marketplace,
+          atualizado: String(r.atualizado || '').trim(),
+          atualizadoEmBr: nowBr,
+        } satisfies UpsellerSkuMapRow;
+      })
+      .filter((item) => item.sku.length > 0 || item.idAnuncio.length > 0);
+  }
+
+  if (parsedRows.length === 0) {
+    res.status(400).json({
+      error:
+        'Nenhum vínculo encontrado no arquivo UpSeller (SKU_Map_Relationship). Verifique as colunas SKU, Mapeado SKU do Anúncio, ID do Anúncio e Nome da Loja.',
+    });
+    return;
+  }
+
+  const cappedRows = parsedRows.slice(0, 1200);
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_MAPA_SKUS_UPSELLER,
+      HEADERS_MAPA_SKUS_UPSELLER
+    );
+    const userNorm = user.usuario.toLowerCase();
+    const replaceExisting = body.replaceExisting !== false;
+
+    if (replaceExisting) {
+      const userRowNumbers = existingRows
+        .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+        .map((r) => Number(r.__sheetRow))
+        .filter((n) => Number.isInteger(n) && n >= 2);
+      if (userRowNumbers.length > 0) {
+        await deleteSheetRowsDescending(
+          accessToken,
+          spreadsheetId,
+          TAB_MAPA_SKUS_UPSELLER,
+          userRowNumbers
+        );
+      }
+    }
+
+    const sheetValues: Array<Array<string | number>> = cappedRows.map((item) => [
+      user.usuario,
+      item.sku,
+      item.mapeadoSkuAnuncio,
+      item.variante,
+      item.idAnuncio,
+      item.idVariante,
+      item.nomeDaLoja,
+      item.marketplace,
+      item.atualizado,
+      item.atualizadoEmBr || nowBr,
+    ]);
+
+    for (let i = 0; i < sheetValues.length; i += 250) {
+      await appendSheetRows(
+        accessToken,
+        spreadsheetId,
+        TAB_MAPA_SKUS_UPSELLER,
+        sheetValues.slice(i, i + 250)
+      );
+    }
+
+    const latestRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_MAPA_SKUS_UPSELLER,
+      HEADERS_MAPA_SKUS_UPSELLER
+    );
+    const upsellerSkuMap = mapUpsellerSheetRowsForUser(latestRows, user.usuario);
+
+    res.status(200).json({
+      ok: true,
+      importedCount: cappedRows.length,
+      upsellerSkuMap,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao importar Mapa de SKUs UpSeller para o Google Sheets.',
+    });
+  }
+}
+
+async function handleClearUpsellerMap(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_MAPA_SKUS_UPSELLER,
+      HEADERS_MAPA_SKUS_UPSELLER
+    );
+    const userNorm = user.usuario.toLowerCase();
+    const userRowNumbers = existingRows
+      .filter((r) => String(r.Usuario || '').trim().toLowerCase() === userNorm)
+      .map((r) => Number(r.__sheetRow))
+      .filter((n) => Number.isInteger(n) && n >= 2);
+    const deletedCount = await deleteSheetRowsDescending(
+      accessToken,
+      spreadsheetId,
+      TAB_MAPA_SKUS_UPSELLER,
+      userRowNumbers
+    );
+    res.status(200).json({ ok: true, deletedCount, upsellerSkuMap: [] });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao limpar registros de Mapa_SKUs_UpSeller.',
+    });
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
   app.use('/api/inventory/parse-pdf', express.json({ limit: '15mb' }));
+  app.use('/api/reports', express.json({ limit: '6mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -10672,6 +11210,18 @@ async function startServer(): Promise<void> {
   app.put('/api/notifications/config', requireAuth, handlePutNotificationsConfig);
   app.post('/api/notifications/test-webhook', requireAuth, handleTestWebhook);
   app.post('/api/notifications/mark-read', requireAuth, handleMarkNotificationsRead);
+  app.post(
+    '/api/reports/import-ml-performance',
+    requireAuth,
+    handleImportMlPerformance
+  );
+  app.delete(
+    '/api/reports/ml-performance',
+    requireAuth,
+    handleClearMlPerformance
+  );
+  app.post('/api/reports/import-upseller-map', requireAuth, handleImportUpsellerMap);
+  app.delete('/api/reports/upseller-map', requireAuth, handleClearUpsellerMap);
 
   // Garante que qualquer rota /api/* inexistente retorne JSON (nunca HTML <!doctype)
   app.use('/api', (_req: Request, res: Response) => {
