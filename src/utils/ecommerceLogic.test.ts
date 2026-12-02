@@ -2242,3 +2242,225 @@ test('buildConsultantOperationContextSummary and buildConsultantFallbackReply in
   assert.ok(fallback.includes('R$'));
 });
 
+test('parseInventoryRowsMatrix & SheetJS xlsx round-trip map Portuguese headers, R$ currency, and grams-to-kg accurately', async () => {
+  const XLSX = await import('xlsx');
+  const {
+    parseInventoryCsvText,
+    parseInventoryRowsMatrix,
+    parseInventoryWeightToKg,
+    buildInventoryProfitInsights,
+  } = await import('./ecommerceLogic.js');
+
+  assert.equal(parseInventoryWeightToKg('850', 'Peso_volumetria_g', 1), 0.85);
+  assert.equal(parseInventoryWeightToKg(15000, 'Peso (g)', 1), 15);
+  assert.equal(parseInventoryWeightToKg('15', 'Peso_Kg', 1), 15);
+  assert.equal(parseInventoryWeightToKg('350g', 'Peso Bruto', 1), 0.35);
+
+  const csvSemicolon = [
+    'Código;Descrição;Preço de Custo;Peso (g);Saldo;Preço Atual ML',
+    'PET-VIT-1;Suplemento Vitamínico Cães 120ml;R$ 12,50;350;40;R$ 49,90',
+    'PET-RAC-15;Ração Premier Golden 15kg Frango;R$ 95,00;15000;12;R$ 169,90',
+  ].join('\n');
+
+  const parsedCsv = parseInventoryCsvText(csvSemicolon, 'PlacePet');
+  assert.equal(parsedCsv.length, 2);
+  assert.equal(parsedCsv[0].sku, 'PET-VIT-1');
+  assert.equal(parsedCsv[0].custoCompra, 12.5);
+  assert.equal(parsedCsv[0].pesoKg, 0.35);
+  assert.equal(parsedCsv[0].estoqueAtual, 40);
+  assert.equal(parsedCsv[0].precoVendaAtual, 49.9);
+  assert.equal(parsedCsv[1].custoCompra, 95);
+  assert.equal(parsedCsv[1].pesoKg, 15);
+  assert.equal(parsedCsv[1].estoqueAtual, 12);
+  assert.equal(parsedCsv[1].precoVendaAtual, 169.9);
+
+  // SheetJS .xlsx buffer round-trip with banner title row before headers
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Relatório de Estoque Real - PlacePet'],
+    ['ID', 'Nome', 'Valor Unitário', 'Peso Líquido', 'Disponível', 'Ref. Venda'],
+    ['BRQ-01', 'Mordedor Corda Dental Pet', 'R$ 8,40', 220, 30, 'R$ 34,90'],
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Estoque');
+  const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const wbRead = XLSX.read(xlsxBuf, { type: 'buffer' });
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(
+    wbRead.Sheets[wbRead.SheetNames[0]],
+    { header: 1, raw: true, defval: '' }
+  );
+  const parsedXlsx = parseInventoryRowsMatrix(matrix, 'PlacePet');
+  assert.equal(parsedXlsx.length, 1);
+  assert.equal(parsedXlsx[0].sku, 'BRQ-01');
+  assert.equal(parsedXlsx[0].custoCompra, 8.4);
+  assert.equal(parsedXlsx[0].pesoKg, 0.22);
+  assert.equal(parsedXlsx[0].estoqueAtual, 30);
+  assert.equal(parsedXlsx[0].precoVendaAtual, 34.9);
+
+  // Real capital & individualized per-SKU recommendations (no repeated boilerplate)
+  const itemsWithIds = parsedCsv.map((p, idx) => ({
+    ...p,
+    id: `inv-${idx}`,
+    sheetRow: idx + 2,
+  }));
+  const insights = buildInventoryProfitInsights({
+    inventoryItems: itemsWithIds,
+    listings: [],
+    catalogAudits: [],
+  });
+  assert.equal(insights.length, 2);
+  const capitalTotal = insights.reduce((s, r) => s + r.valorEstoqueCusto, 0);
+  const unitsTotal = insights.reduce((s, r) => s + r.item.estoqueAtual, 0);
+  assert.equal(capitalTotal, Number((12.5 * 40 + 95 * 12).toFixed(2)));
+  assert.equal(unitsTotal, 52);
+  assert.notEqual(insights[0].motivoCanalAds, insights[1].motivoCanalAds);
+  assert.notDeepEqual(insights[0].ideiasInovacao, insights[1].ideiasInovacao);
+});
+
+test('detectOfferKitVsUnit distinguishes KIT offers vs single weights/dimensions and populates summary models', async () => {
+  const {
+    detectOfferKitVsUnit,
+    buildCompetitorSummaries,
+    buildCompetitiveSweepAudit,
+  } = await import('./ecommerceLogic.js');
+
+  const kit3 = detectOfferKitVsUnit('Kit 3 Areia Sílica Micro Cristais Gatos 1,8kg', '', 94.9);
+  assert.equal(kit3.isKit, true);
+  assert.equal(kit3.kitQuantidade, 3);
+  assert.equal(kit3.tipoOferta, 'KIT');
+  assert.equal(kit3.precoPorUnidade, 31.63);
+  assert.equal(kit3.badgeLabel, '📦 KIT - 3 un.');
+
+  const pack2 = detectOfferKitVsUnit('Tapete Higiênico Super Seco c/ 2 pacotes', '', 140);
+  assert.equal(pack2.isKit, true);
+  assert.equal(pack2.kitQuantidade, 2);
+  assert.equal(pack2.precoPorUnidade, 70);
+
+  const sache10 = detectOfferKitVsUnit('Sachê Pedigree Carne ao Molho 10 unidades', '', 39.9);
+  assert.equal(sache10.isKit, true);
+  assert.equal(sache10.kitQuantidade, 10);
+  assert.equal(sache10.precoPorUnidade, 3.99);
+
+  // Should NOT falsely mark weights/dimensions/ml as kits
+  const unitRacao = detectOfferKitVsUnit('Ração Golden Fórmula Cães Adultos 15kg', '', 164.9);
+  assert.equal(unitRacao.isKit, false);
+  assert.equal(unitRacao.kitQuantidade, 1);
+  assert.equal(unitRacao.tipoOferta, 'Unitário');
+  assert.equal(unitRacao.precoPorUnidade, 164.9);
+
+  const unitTapete = detectOfferKitVsUnit('Tapete Higiênico 80x60cm Slim Gel', '', 79.9);
+  assert.equal(unitTapete.isKit, false);
+  assert.equal(unitTapete.kitQuantidade, 1);
+
+  const unitShampoo = detectOfferKitVsUnit('Shampoo Antipulgas Pet Clean 500ml', '', 34.9);
+  assert.equal(unitShampoo.isKit, false);
+  assert.equal(unitShampoo.kitQuantidade, 1);
+
+  // Propagates into CompetitorSummaryCardModel and CompetitiveSweepAudit
+  const summaries = buildCompetitorSummaries({
+    listings: INITIAL_LISTINGS,
+    storeCompetitors: [],
+    catalogAudits: [],
+    period: '30d',
+  });
+  const shpComp = summaries.find((s) => s.urlPrincipal.includes('654321'));
+  assert.ok(shpComp);
+  assert.equal(shpComp.isKit, true);
+  assert.equal(shpComp.kitQuantidade, 3);
+  assert.equal(shpComp.precoPorUnidade, Number((96.5 / 3).toFixed(2)));
+
+  const audit = buildCompetitiveSweepAudit([
+    {
+      id: 'sw-1',
+      posicao: 1,
+      titulo: 'Kit 4 Antipulgas Simparic 10 a 20kg',
+      vendedor: 'PetSul BR',
+      marketplace: 'Mercado Livre',
+      url: 'https://www.mercadolivre.com.br/',
+      preco: 360,
+      nota: 4.9,
+      avaliacoes: 120,
+      vendasEstimadas: 310,
+      full: true,
+      catalogo: true,
+      temperatura: 92,
+      temperaturaNivel: 'muito_quente',
+      temperaturaLabel: '🔥 Muito Quente',
+      fonte: 'HTML Direto',
+    },
+  ]);
+  assert.ok(audit.melhorConcorrente);
+  assert.equal(audit.melhorConcorrente.isKit, true);
+  assert.equal(audit.melhorConcorrente.kitQuantidade, 4);
+  assert.equal(audit.melhorConcorrente.precoPorUnidade, 90);
+});
+
+test('Ad Rescue fallback never leaves price, photos, or category average zeroed', async () => {
+  const {
+    buildFallbackAdRescueDiagnosis,
+    estimateBrazilFallbackPriceFromTitle,
+  } = await import('./ecommerceLogic.js');
+
+  assert.ok(estimateBrazilFallbackPriceFromTitle('Ração Premier Golden 15kg') >= 150);
+  const diag = buildFallbackAdRescueDiagnosis({
+    url: 'https://produto.mercadolivre.com.br/MLB-5011229901-racao-golden-15kg',
+    titulo: 'Ração Golden Fórmula Cães Adultos 15kg',
+    preco: 0,
+    fotos: 0,
+    visitas30d: 0,
+    vendas30d: 0,
+  });
+  assert.ok(diag.listing.preco > 0, 'Preço nunca deve ficar zerado');
+  assert.ok(diag.listing.fotos >= 1, 'Quantidade de fotos nunca deve ficar zerada');
+  assert.ok(diag.listing.precoMedioConcorrencia > 0, 'Média de categoria deve ser > 0');
+  assert.ok(diag.listing.precoMinConcorrencia > 0);
+  assert.equal(diag.listing.origemDados, 'estimativa');
+  assert.equal(diag.listing.precoOrigem, 'estimativa');
+  assert.equal(diag.listing.fotosOrigem, 'estimativa');
+});
+
+test('parseFlexibleNumberBr and TSV/banner inventory import preserve exact sums for units, capital, and ref sales', async () => {
+  const {
+    parseFlexibleNumberBr,
+    parseInventoryCsvText,
+    buildInventoryProfitInsights,
+  } = await import('./ecommerceLogic.js');
+
+  assert.equal(parseFlexibleNumberBr('R$ 1.250,50'), 1250.5);
+  assert.equal(parseFlexibleNumberBr('1.250.000'), 1250000);
+  assert.equal(parseFlexibleNumberBr('R$ 1.250'), 1250);
+  assert.equal(parseFlexibleNumberBr('1,250.50'), 1250.5);
+  assert.equal(parseFlexibleNumberBr('89,90'), 89.9);
+
+  // TSV with leading banner title line (no delimiter on line 1)
+  const tsvWithBanner = [
+    'RELATORIO DE ESTOQUE CONTABIL PLACEPET',
+    'SKU\tProduto\tQuantidade\tCusto Unitário\tPeso (g)\tPreço Venda\tTotal Custo',
+    'SKU-10\tRação Golden 15kg\t10\tR$ 100,00\t15000\tR$ 165,00\tR$ 1.000,00',
+    'SKU-20\tKit 2 Tapete Higiênico 30un\t5\tR$ 1.250,50\t2400\tR$ 1.800,00\tR$ 6.252,50',
+  ].join('\n');
+
+  const parsed = parseInventoryCsvText(tsvWithBanner, 'PlacePet');
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].estoqueAtual, 10);
+  assert.equal(parsed[0].custoCompra, 100);
+  assert.equal(parsed[0].precoVendaAtual, 165);
+  assert.equal(parsed[1].estoqueAtual, 5);
+  assert.equal(parsed[1].custoCompra, 1250.5);
+  assert.equal(parsed[1].precoVendaAtual, 1800);
+
+  const insights = buildInventoryProfitInsights({
+    inventoryItems: parsed.map((p, i) => ({ ...p, id: `t-${i}`, sheetRow: i + 2 })),
+    listings: [],
+    catalogAudits: [],
+  });
+  const totalUnidades = insights.reduce((s, r) => s + r.item.estoqueAtual, 0);
+  const capitalInvestido = insights.reduce((s, r) => s + r.valorEstoqueCusto, 0);
+  const valorTotalRefVenda = insights.reduce((s, r) => s + r.faturamentoPotencialEstoque, 0);
+
+  assert.equal(totalUnidades, 15);
+  assert.equal(capitalInvestido, Number((10 * 100 + 5 * 1250.5).toFixed(2)));
+  assert.equal(valorTotalRefVenda, Number((10 * 165 + 5 * 1800).toFixed(2)));
+});
+
+
+

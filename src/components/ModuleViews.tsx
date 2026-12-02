@@ -32,6 +32,7 @@ import {
   computePlatformDefaults2026,
   DataOriginType,
   detectBrazilMarketplaceFromUrl,
+  detectOfferKitVsUnit,
   estimateCompetitorApproxRoas,
   estimateListingMonthlyVisits,
   evaluatePriceAlerts,
@@ -1093,6 +1094,10 @@ export function PetRadarView({
                   const isFavBusy = Boolean(
                     normUrl && favoriteBusyUrl && favoriteBusyUrl === normUrl
                   );
+                  const kitFallback = detectOfferKitVsUnit(item.titulo, '', item.preco);
+                  const isKit = item.isKit ?? kitFallback.isKit;
+                  const kitQty = item.kitQuantidade ?? kitFallback.kitQuantidade;
+                  const precoPorUn = item.precoPorUnidade ?? kitFallback.precoPorUnidade;
                   return (
                     <tr
                       key={item.id}
@@ -1110,7 +1115,16 @@ export function PetRadarView({
                         >
                           {item.titulo}
                         </a>
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-bold whitespace-nowrap ${
+                              isKit
+                                ? 'border-violet-400/50 bg-violet-500/20 text-violet-200'
+                                : 'border-slate-600/70 bg-slate-800/80 text-slate-200'
+                            }`}
+                          >
+                            {isKit ? `📦 KIT - ${kitQty} un.` : '1️⃣ Unitário'}
+                          </span>
                           <span>{item.vendedor}</span>
                           <span>·</span>
                           <span className="text-slate-300">
@@ -1124,8 +1138,15 @@ export function PetRadarView({
                           />
                         </div>
                       </td>
-                      <td className="font-tabular px-3 py-3.5 text-right font-semibold text-slate-100 whitespace-nowrap">
-                        {formatBrl(item.preco)}
+                      <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
+                        <div className="font-semibold text-slate-100">
+                          {formatBrl(item.preco)}
+                        </div>
+                        {precoPorUn > 0 && (
+                          <div className="text-[11px] font-medium text-sky-300">
+                            Preço/un.: {formatBrl(precoPorUn)}
+                          </div>
+                        )}
                       </td>
                       <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
                         <div className="font-bold text-amber-300">
@@ -2704,7 +2725,19 @@ export function AdRescueView({
         return;
       }
 
-      setDiagnosis(payload.diagnosis);
+      const analyzed = payload.diagnosis;
+      setDiagnosis(analyzed);
+      if (analyzed.listing.titulo && !cleanTitle) {
+        setTituloAtual(analyzed.listing.titulo);
+      }
+      if (analyzed.listing.preco > 0 && preco <= 0) {
+        setPreco(analyzed.listing.preco);
+      }
+      if (analyzed.listing.fotos > 0) {
+        setFotos(analyzed.listing.fotos);
+      }
+      setFullAtivo(Boolean(analyzed.listing.full));
+      setCatalogoAtivo(Boolean(analyzed.listing.catalogo));
     } catch {
       setErrorMsg(
         'Falha de conexão ao analisar o anúncio. Verifique o link e tente novamente.'
@@ -2968,7 +3001,10 @@ export function AdRescueView({
                       {diagnosis.listing.marketplace} · {diagnosis.listing.fonteDados}
                     </span>
                     <DataOriginBadge
-                      origin={inferListingDataOrigin(diagnosis.listing.fonteDados)}
+                      origin={
+                        diagnosis.listing.origemDados ??
+                        inferListingDataOrigin(diagnosis.listing.fonteDados)
+                      }
                     />
                   </div>
                   <h3 className="font-display mt-1 text-base font-bold text-slate-100">
@@ -2982,25 +3018,51 @@ export function AdRescueView({
 
               <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
                 <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="text-[11px] text-slate-400">Preço Atual</div>
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
+                    <span>Preço Atual</span>
+                    <DataOriginBadge
+                      origin={
+                        diagnosis.listing.precoOrigem ??
+                        diagnosis.listing.origemDados ??
+                        inferListingDataOrigin(diagnosis.listing.fonteDados)
+                      }
+                    />
+                  </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
-                    {diagnosis.listing.preco > 0
-                      ? formatBrl(diagnosis.listing.preco)
-                      : '—'}
+                    {formatBrl(
+                      diagnosis.listing.preco > 0
+                        ? diagnosis.listing.preco
+                        : diagnosis.alteracoesProntas.precoSugerido || 79.9
+                    )}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="text-[11px] text-slate-400">Média Direta</div>
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
+                    <span>Média Categoria</span>
+                  </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-emerald-300">
-                    {diagnosis.listing.precoMedioConcorrencia > 0
-                      ? formatBrl(diagnosis.listing.precoMedioConcorrencia)
-                      : '—'}
+                    {formatBrl(
+                      diagnosis.listing.precoMedioConcorrencia > 0
+                        ? diagnosis.listing.precoMedioConcorrencia
+                        : diagnosis.listing.preco > 0
+                          ? diagnosis.listing.preco
+                          : diagnosis.alteracoesProntas.precoSugerido || 79.9
+                    )}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="text-[11px] text-slate-400">Fotos</div>
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
+                    <span>Fotos Reais</span>
+                    <DataOriginBadge
+                      origin={
+                        diagnosis.listing.fotosOrigem ??
+                        diagnosis.listing.origemDados ??
+                        inferListingDataOrigin(diagnosis.listing.fonteDados)
+                      }
+                    />
+                  </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
-                    {diagnosis.listing.fotos} un.
+                    {Math.max(1, diagnosis.listing.fotos)} un.
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">

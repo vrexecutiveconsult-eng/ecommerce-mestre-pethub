@@ -15,10 +15,16 @@ import {
   LifeBuoy,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
+  Rocket,
   SearchCheck,
   Sparkles,
+  Store,
+  Swords,
   Target,
+  TrendingUp,
   Trophy,
   X,
 } from 'lucide-react';
@@ -82,134 +88,208 @@ import { HelpMePriceView } from './components/HelpMePriceView';
 import { MarketTrendsView } from './components/MarketTrendsView';
 import { MasterConsultantView } from './components/MasterConsultantView';
 
-interface NavItem {
+type PillarId =
+  | 'resumo_executivo'
+  | 'minha_loja'
+  | 'mercado_tendencias'
+  | 'concorrentes_pillar'
+  | 'otimizacao_ads'
+  | 'alertas_webhooks';
+
+interface SubTabDef {
   id: ModuleId;
   label: string;
   subtitle: string;
   icon: typeof Activity;
 }
 
-const NAV_ITEMS: NavItem[] = [
+interface PillarDef {
+  id: PillarId;
+  label: string;
+  sidebarLabel: string;
+  defaultModule: ModuleId;
+  icon: typeof Activity;
+  tabs: SubTabDef[];
+}
+
+const SIDEBAR_PILLARS: PillarDef[] = [
   {
-    id: 'resumo',
-    label: '📊 Resumo Executivo',
-    subtitle: 'Anúncio vencedor, evolução histórica e auditoria 100% conformes',
+    id: 'resumo_executivo',
+    label: 'Resumo Executivo',
+    sidebarLabel: '📊 Resumo Executivo',
+    defaultModule: 'resumo',
     icon: BarChart3,
+    tabs: [
+      {
+        id: 'resumo',
+        label: 'Resumo Executivo',
+        subtitle:
+          'Anúncio vencedor, evolução histórica e auditoria geral da operação',
+        icon: BarChart3,
+      },
+    ],
   },
   {
-    id: 'concorrentes',
-    label: '🏆 Resumo de Concorrentes',
-    subtitle:
-      'Leitura real (.com.br), taxas por categoria, lucro líquido estimado e termômetro de competitividade',
-    icon: Award,
+    id: 'minha_loja',
+    label: 'Minha Loja',
+    sidebarLabel: '🏪 Minha Loja',
+    defaultModule: 'gestao',
+    icon: Store,
+    tabs: [
+      {
+        id: 'gestao',
+        label: 'Meus Anúncios & Catálogo',
+        subtitle:
+          'Edição, exclusão em tempo real, importação por _CustId_ e catálogos da loja',
+        icon: FolderKanban,
+      },
+      {
+        id: 'estoque_lucro',
+        label: 'Estoque, Lucro & Termômetro',
+        subtitle:
+          'Importação/exportação Estoque_Custos, Lucro Real do Estoque e recomendação individual de Ads',
+        icon: Boxes,
+      },
+    ],
   },
   {
-    id: 'varredura',
-    label: '🔍 Varredura & Categoria',
-    subtitle: 'Raio-X de preços, Catálogo e Relatório Top Nicho no Brasil',
-    icon: SearchCheck,
-  },
-  {
-    id: 'gestao',
-    label: '🗂️ Meus Anúncios',
-    subtitle: 'Edição, exclusão em tempo real e sugestões automáticas',
-    icon: FolderKanban,
-  },
-  {
-    id: 'ads',
-    label: '🎯 Minha Loja & Ads',
-    subtitle:
-      'Margem real pré-Ads, ACOS Ideal, ROAS Objetivo e ROAS aproximado dos concorrentes',
-    icon: Target,
-  },
-  {
-    id: 'batalha',
-    label: 'Batalha de Horário',
-    subtitle: 'Vendas horárias reais (Historico_Hora) e coleta imediata',
-    icon: Activity,
-  },
-  {
-    id: 'pico',
-    label: '📈 Pico de Compradores',
-    subtitle: 'Curva 00h–23h por plataforma BR (Historico_Hora + Busca Brasil)',
-    icon: Flame,
-  },
-  {
-    id: 'comparativo',
-    label: 'Comparativo & Alertas',
-    subtitle: 'Monitoramento lado a lado contra concorrentes',
-    icon: GitCompareArrows,
-  },
-  {
-    id: 'radar',
-    label: 'Radar de Mercado BR',
-    subtitle: 'Mapeamento Nicho Livre de ticket médio, Full, Catálogo e favoritos',
+    id: 'mercado_tendencias',
+    label: 'Mercado & Tendências',
+    sidebarLabel: '🔍 Mercado & Tendências',
+    defaultModule: 'radar',
     icon: Compass,
+    tabs: [
+      {
+        id: 'radar',
+        label: 'Radar de Mercado BR',
+        subtitle:
+          'Mapeamento Nicho Livre de ticket médio, Full, Catálogo, nuvem de sentimento e favoritos',
+        icon: Compass,
+      },
+      {
+        id: 'tendencias',
+        label: 'Tendências BR',
+        subtitle:
+          'Termos em alta, mais buscados da semana e nichos de baixa concorrência no Brasil',
+        icon: Flame,
+      },
+      {
+        id: 'pico',
+        label: 'Pico de Compradores',
+        subtitle:
+          'Curva horária 00h–23h por plataforma BR (Google Trends Brasil + Historico_Hora)',
+        icon: TrendingUp,
+      },
+    ],
   },
   {
-    id: 'calculadora',
-    label: 'Precificação 2026',
-    subtitle: 'Taxas editáveis por plataforma e margem líquida',
-    icon: Calculator,
+    id: 'concorrentes_pillar',
+    label: 'Concorrentes',
+    sidebarLabel: '⚔️ Concorrentes',
+    defaultModule: 'concorrentes',
+    icon: Swords,
+    tabs: [
+      {
+        id: 'concorrentes',
+        label: 'Resumo de Concorrentes',
+        subtitle:
+          'Leitura real (.com.br), taxas por categoria, lucro líquido estimado e competitividade',
+        icon: Award,
+      },
+      {
+        id: 'varredura',
+        label: 'Varredura de Preços',
+        subtitle:
+          'Raio-X de preços, Catálogo, múltiplos vencedores e histórico auditado no Brasil',
+        icon: SearchCheck,
+      },
+      {
+        id: 'batalha',
+        label: 'Batalha de Horário',
+        subtitle: 'Vendas horárias reais (Historico_Hora) e coleta imediata',
+        icon: Activity,
+      },
+      {
+        id: 'ranking',
+        label: 'Ranking Geral',
+        subtitle:
+          'Campanhas vencedoras por termo/plataforma e batalha direta contra concorrentes',
+        icon: Trophy,
+      },
+    ],
   },
   {
-    id: 'fabrica',
-    label: 'Fábrica de Anúncios',
-    subtitle: 'Geração de títulos SEO e estrutura de copy',
-    icon: Sparkles,
+    id: 'otimizacao_ads',
+    label: 'Otimização, Preço & Ads',
+    sidebarLabel: '🚀 Otimização, Preço & Ads',
+    defaultModule: 'fabrica',
+    icon: Rocket,
+    tabs: [
+      {
+        id: 'fabrica',
+        label: 'Fábrica de Anúncios SEO',
+        subtitle: 'Geração de títulos SEO e estrutura estratégica de alta conversão',
+        icon: Sparkles,
+      },
+      {
+        id: 'resgate',
+        label: 'Resgate por Link',
+        subtitle:
+          'Diagnóstico de tráfego e recuperação de conversão com texto limpo pronto para copiar',
+        icon: LifeBuoy,
+      },
+      {
+        id: 'ads',
+        label: 'Minha Loja & Ads (ROAS)',
+        subtitle:
+          'Margem real pré-Ads, ACOS Ideal, ROAS Objetivo e ROAS aproximado dos concorrentes',
+        icon: Target,
+      },
+      {
+        id: 'precificar',
+        label: 'Me Ajude a Precificar',
+        subtitle:
+          'Pesquisa real Brasil + cálculo de comissão e frete em Mercado Livre, Shopee e Magalu',
+        icon: BadgeDollarSign,
+      },
+      {
+        id: 'calculadora',
+        label: 'Precificação 2026',
+        subtitle: 'Taxas editáveis por plataforma e simulação manual de margem',
+        icon: Calculator,
+      },
+    ],
   },
   {
-    id: 'resgate',
-    label: 'Resgate de Anúncio',
-    subtitle: 'Diagnóstico de tráfego e recuperação de conversão',
-    icon: LifeBuoy,
-  },
-  {
-    id: 'ranking',
-    label: 'Ranking Geral',
-    subtitle: 'Campanhas vencedoras por termo/plataforma e batalha direta',
-    icon: Trophy,
-  },
-  {
-    id: 'estoque_lucro',
-    label: '📦 Estoque, Lucro & Termômetro',
-    subtitle:
-      'Importação/exportação Estoque_Custos, Lucro Real do Estoque, Potencial de Ranqueamento e recomendação de Ads',
-    icon: Boxes,
-  },
-  {
-    id: 'precificar',
-    label: '💰 Me Ajude a Precificar',
-    subtitle:
-      'Pesquisa real Brasil + cálculo automático de comissão e frete em Mercado Livre, Shopee e Magalu',
-    icon: BadgeDollarSign,
-  },
-  {
-    id: 'tendencias',
-    label: '🔥 Tendências de Mercado BR',
-    subtitle:
-      'Termos em alta, mais buscados da semana e nichos de baixa concorrência no Brasil',
-    icon: Flame,
-  },
-  {
-    id: 'consultor',
-    label: '🤖 Consultor Mestre',
-    subtitle:
-      'IA Gratuita (Gemini) conectada em tempo real aos seus custos, concorrentes e memória na aba Chat_Historico',
-    icon: Bot,
-  },
-  {
-    id: 'notificacoes',
-    label: '🔔 Notificações & Webhooks',
-    subtitle: 'Webhook_URL individual em tempo real para estoque e preço críticos',
+    id: 'alertas_webhooks',
+    label: 'Alertas & Webhooks',
+    sidebarLabel: '🔔 Alertas & Webhooks',
+    defaultModule: 'notificacoes',
     icon: Bell,
+    tabs: [
+      {
+        id: 'notificacoes',
+        label: 'Alertas & Webhooks',
+        subtitle:
+          'Webhook_URL individual em tempo real para estoque e preço críticos',
+        icon: Bell,
+      },
+      {
+        id: 'comparativo',
+        label: 'Comparativo & Faixas de Preço',
+        subtitle: 'Monitoramento lado a lado e regras de faixas de alerta',
+        icon: GitCompareArrows,
+      },
+    ],
   },
 ];
 
 export default function App() {
   const [authSession, setAuthSession] = useState<AuthUserSession | null>(null);
   const [activeModule, setActiveModule] = useState<ModuleId>('resumo');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [consultantDrawerOpen, setConsultantDrawerOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
 
   // Dados reais isolados do usuário autenticado (sem dados fictícios)
@@ -283,6 +363,7 @@ export default function App() {
     setPricePrefill(null);
     setActiveModule('resumo');
     setAlertsDrawerOpen(false);
+    setConsultantDrawerOpen(false);
     setMobileMenuOpen(false);
   }, []);
 
@@ -360,6 +441,17 @@ export default function App() {
     void loadWorkspace(authSession, false);
   }, [authSession, loadWorkspace]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setConsultantDrawerOpen(false);
+        setAlertsDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const favoriteUrls = useMemo(
     () =>
       new Set(
@@ -402,8 +494,22 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const currentNav =
-    NAV_ITEMS.find((item) => item.id === activeModule) ?? NAV_ITEMS[0];
+  const activePillar =
+    SIDEBAR_PILLARS.find((pillar) =>
+      pillar.tabs.some((tab) => tab.id === activeModule)
+    ) ?? SIDEBAR_PILLARS[0];
+
+  const currentSubTab =
+    activePillar.tabs.find((tab) => tab.id === activeModule) ??
+    activePillar.tabs[0];
+
+  const handleSelectPillar = (pillar: PillarDef) => {
+    if (activePillar.id !== pillar.id) {
+      setActiveModule(pillar.defaultModule);
+    }
+    setMobileMenuOpen(false);
+    setAlertsDrawerOpen(false);
+  };
 
   const handleSelectModule = (id: ModuleId) => {
     setActiveModule(id);
@@ -848,91 +954,152 @@ export default function App() {
     }
   };
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col justify-between p-4">
-      <div>
-        <div className="mb-6 flex items-center justify-between px-2 pt-1">
-          <span className="font-display text-lg font-extrabold tracking-tight text-slate-50 whitespace-nowrap">
-            E-Commerce Mestre
-          </span>
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-label="Fechar menu lateral"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:hidden"
+  const renderSidebarContent = (isMobileDrawer: boolean) => {
+    const isCollapsed = !isMobileDrawer && sidebarCollapsed;
+    return (
+      <div
+        className={`flex h-full flex-col justify-between ${
+          isCollapsed ? 'px-2.5 py-4' : 'p-4'
+        }`}
+      >
+        <div>
+          <div
+            className={`mb-6 flex items-center pt-1 ${
+              isCollapsed ? 'justify-center' : 'justify-between px-1.5'
+            }`}
           >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <nav aria-label="Navegação principal" className="space-y-1.5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = item.id === activeModule;
-            return (
+            {!isCollapsed && (
+              <span className="font-display text-[17px] font-extrabold tracking-tight text-slate-50 whitespace-nowrap">
+                E-Commerce Mestre
+              </span>
+            )}
+            {isMobileDrawer ? (
               <button
-                key={item.id}
                 type="button"
-                onClick={() => handleSelectModule(item.id)}
-                aria-current={isActive ? 'page' : undefined}
-                className={`flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition whitespace-nowrap ${
-                  isActive
-                    ? 'border border-[#334155] bg-slate-800/80 text-sky-300 shadow-sm'
-                    : 'border border-transparent text-slate-300 hover:bg-slate-800/45 hover:text-slate-100'
-                }`}
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Fechar menu lateral"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:hidden"
               >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    isActive ? 'text-sky-400' : 'text-slate-400'
-                  }`}
-                />
-                <span className="truncate">{item.label}</span>
+                <X className="h-5 w-5" />
               </button>
-            );
-          })}
-        </nav>
-      </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((prev) => !prev)}
+                aria-label={
+                  isCollapsed
+                    ? 'Expandir menu lateral'
+                    : 'Recolher menu lateral'
+                }
+                title={isCollapsed ? 'Expandir menu' : 'Recolher menu'}
+                data-testid="toggle-sidebar-collapse-btn"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#334155]/80 bg-slate-900/70 text-slate-400 transition hover:border-sky-400/60 hover:text-slate-100"
+              >
+                {isCollapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
+              </button>
+            )}
+          </div>
 
-      <div className="glass-card rounded-xl p-4">
-        <div className="text-xs font-medium text-slate-400">
-          Sessão Isolada · Brasil (BRL R$)
+          <nav aria-label="Navegação principal" className="space-y-1.5">
+            {SIDEBAR_PILLARS.map((pillar) => {
+              const Icon = pillar.icon;
+              const isActive = pillar.id === activePillar.id;
+              return (
+                <button
+                  key={pillar.id}
+                  type="button"
+                  onClick={() => handleSelectPillar(pillar)}
+                  aria-current={isActive ? 'page' : undefined}
+                  aria-label={pillar.label}
+                  title={isCollapsed ? pillar.sidebarLabel : undefined}
+                  data-testid={`pillar-nav-${pillar.id}`}
+                  className={`flex min-h-[44px] w-full items-center rounded-xl text-sm font-medium transition whitespace-nowrap ${
+                    isCollapsed
+                      ? 'justify-center px-2 py-2.5'
+                      : 'gap-3 px-3.5 py-2.5 text-left'
+                  } ${
+                    isActive
+                      ? 'border border-[#334155] bg-slate-800/85 text-sky-300 shadow-sm'
+                      : 'border border-transparent text-slate-300 hover:bg-slate-800/45 hover:text-slate-100'
+                  }`}
+                >
+                  <Icon
+                    className={`h-[18px] w-[18px] shrink-0 ${
+                      isActive ? 'text-sky-400' : 'text-slate-400'
+                    }`}
+                  />
+                  {!isCollapsed && (
+                    <span className="truncate">{pillar.sidebarLabel}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
-        <div className="mt-1 text-sm font-semibold text-slate-100">
-          {authSession.user.nomeExibicao}
-        </div>
-        <div className="font-tabular mt-0.5 text-xs text-sky-300">
-          @{authSession.user.usuario} · {listings.length} anúncios
-        </div>
-        <div
-          className="mt-1.5 text-[11px] text-slate-400"
-          data-locale-headers={`${BRAZIL_HTTP_HEADERS['Accept-Language']} | ${BRAZIL_HTTP_HEADERS['X-Country']}`}
-          title={BRAZIL_AI_SYSTEM_INSTRUCTION}
-        >
-          Escopo estrito: .com.br / MLB
-        </div>
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#334155]/60 pt-2.5">
-          <DataOriginBadge origin="leitura_direta" />
-          <DataOriginBadge origin="estimativa" />
-        </div>
-        <button
-          type="button"
-          onClick={handleLogout}
-          data-testid="logout-sidebar-btn"
-          className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          Sair
-        </button>
+
+        {isCollapsed ? (
+          <div className="flex flex-col items-center gap-2 border-t border-[#334155]/70 pt-3">
+            <div
+              title={`${authSession.user.nomeExibicao} (@${authSession.user.usuario}) · ${listings.length} anúncios`}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#334155] bg-slate-900/90 text-xs font-bold text-sky-300"
+            >
+              {authSession.user.usuario.slice(0, 2).toUpperCase()}
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Sair"
+              title="Sair da sessão"
+              data-testid="logout-sidebar-btn"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 transition hover:bg-rose-500/20"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3.5">
+            <div className="text-[11px] font-medium text-slate-400">
+              Sessão Isolada · Brasil (BRL R$)
+            </div>
+            <div className="mt-1 truncate text-sm font-semibold text-slate-100">
+              {authSession.user.nomeExibicao}
+            </div>
+            <div
+              className="font-tabular mt-0.5 text-xs text-sky-300"
+              data-locale-headers={`${BRAZIL_HTTP_HEADERS['Accept-Language']} | ${BRAZIL_HTTP_HEADERS['X-Country']}`}
+              title={BRAZIL_AI_SYSTEM_INSTRUCTION}
+            >
+              @{authSession.user.usuario} · {listings.length} anúncios
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              data-testid="logout-sidebar-btn"
+              className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sair
+            </button>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="app-canvas min-h-screen bg-[#0B0F19] text-slate-200">
       <div className="flex min-h-screen">
-        {/* Sidebar Desktop Fixa */}
-        <aside className="glass-sidebar hidden w-[264px] shrink-0 md:sticky md:top-0 md:block md:h-screen">
-          {sidebarContent}
+        {/* Sidebar Desktop Fixa Recolhível (6 Pilares) */}
+        <aside
+          className={`glass-sidebar hidden shrink-0 transition-[width] duration-200 md:sticky md:top-0 md:block md:h-screen ${
+            sidebarCollapsed ? 'w-[76px]' : 'w-[260px]'
+          }`}
+        >
+          {renderSidebarContent(false)}
         </aside>
 
         {/* Drawer Mobile */}
@@ -944,7 +1111,7 @@ export default function App() {
               aria-hidden="true"
             />
             <aside className="glass-sidebar relative z-50 h-full w-[264px]">
-              {sidebarContent}
+              {renderSidebarContent(true)}
             </aside>
           </div>
         )}
@@ -973,9 +1140,19 @@ export default function App() {
                 >
                   /
                 </span>
-                <span className="truncate font-semibold text-slate-100">
-                  {currentNav.label}
+                <span className="truncate font-medium text-slate-300 whitespace-nowrap">
+                  {activePillar.label}
                 </span>
+                {activePillar.tabs.length > 1 && (
+                  <>
+                    <span className="text-slate-600" aria-hidden="true">
+                      /
+                    </span>
+                    <span className="truncate font-semibold text-slate-50">
+                      {currentSubTab.label}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1117,12 +1294,48 @@ export default function App() {
 
           {/* Conteúdo do Módulo */}
           <main className="mx-auto w-full max-w-[1200px] flex-1 px-5 py-6 lg:px-8">
+            {/* Barra Horizontal de Sub-Abas do Pilar Atual */}
+            {activePillar.tabs.length > 1 && (
+              <div
+                role="tablist"
+                aria-label={`Navegação de ${activePillar.label}`}
+                className="mb-5 flex items-center gap-1 overflow-x-auto border-b border-[#334155]/80"
+              >
+                {activePillar.tabs.map((tab) => {
+                  const TabIcon = tab.icon;
+                  const isTabActive = tab.id === currentSubTab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isTabActive}
+                      onClick={() => handleSelectModule(tab.id)}
+                      data-testid={`subtab-${tab.id}`}
+                      className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-semibold transition whitespace-nowrap ${
+                        isTabActive
+                          ? 'border-sky-400 text-sky-300'
+                          : 'border-transparent text-slate-400 hover:border-slate-600 hover:text-slate-100'
+                      }`}
+                    >
+                      <TabIcon
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isTabActive ? 'text-sky-400' : 'text-slate-500'
+                        }`}
+                      />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="mb-5">
               <h1 className="font-display text-2xl font-bold tracking-tight text-slate-50 text-balance">
-                {currentNav.label}
+                {currentSubTab.label}
               </h1>
               <p className="mt-1 text-sm text-slate-400">
-                {currentNav.subtitle}
+                {currentSubTab.subtitle}
               </p>
             </div>
 
@@ -1294,6 +1507,10 @@ export default function App() {
                   setPricePrefill(prefill);
                   setActiveModule('precificar');
                 }}
+                onSendToFactory={(payload) => {
+                  setFactoryPrefill(payload);
+                  setActiveModule('fabrica');
+                }}
               />
             )}
             {activeModule === 'precificar' && (
@@ -1310,21 +1527,6 @@ export default function App() {
                   setFactoryPrefill(payload);
                   setActiveModule('fabrica');
                 }}
-              />
-            )}
-            {activeModule === 'consultor' && (
-              <MasterConsultantView
-                authToken={authSession.token}
-                usuario={authSession.user.usuario}
-                nomeExibicao={authSession.user.nomeExibicao}
-                listingsCount={listings.filter((l) => l.tipo === 'Meu Anuncio').length}
-                competitorsCount={
-                  listings.filter((l) => l.tipo === 'Concorrente').length +
-                  storeCompetitors.length
-                }
-                catalogsCount={catalogAudits.length}
-                sweepsCount={marketSweeps.length}
-                inventoryCount={inventoryItems.length}
               />
             )}
             {activeModule === 'notificacoes' && (
@@ -1670,6 +1872,56 @@ export default function App() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Botão Flutuante Discreto: Consultor IA */}
+      {!consultantDrawerOpen && (
+        <button
+          type="button"
+          onClick={() => setConsultantDrawerOpen(true)}
+          data-testid="floating-consultant-btn"
+          aria-label="Abrir Consultor IA"
+          className="fixed bottom-5 right-5 z-40 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#334155] bg-[#0F172A]/95 px-4 py-2.5 text-xs font-semibold text-slate-100 shadow-2xl backdrop-blur-md transition hover:border-sky-400/70 hover:text-sky-300 whitespace-nowrap"
+        >
+          <Bot className="h-4 w-4 shrink-0 text-sky-400" />
+          <span>🤖 Consultor IA</span>
+        </button>
+      )}
+
+      {/* Gaveta Lateral (Drawer) do Consultor IA */}
+      {consultantDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+            onClick={() => setConsultantDrawerOpen(false)}
+            aria-hidden="true"
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Consultor IA"
+            data-testid="consultant-drawer"
+            className="relative z-10 flex h-full w-full max-w-[540px] flex-col border-l border-[#334155] bg-[#0B0F19] shadow-2xl"
+          >
+            <MasterConsultantView
+              authToken={authSession.token}
+              usuario={authSession.user.usuario}
+              nomeExibicao={authSession.user.nomeExibicao}
+              listingsCount={
+                listings.filter((l) => l.tipo === 'Meu Anuncio').length
+              }
+              competitorsCount={
+                listings.filter((l) => l.tipo === 'Concorrente').length +
+                storeCompetitors.length
+              }
+              catalogsCount={catalogAudits.length}
+              sweepsCount={marketSweeps.length}
+              inventoryCount={inventoryItems.length}
+              drawerMode
+              onCloseDrawer={() => setConsultantDrawerOpen(false)}
+            />
+          </aside>
         </div>
       )}
     </div>

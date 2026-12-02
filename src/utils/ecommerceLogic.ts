@@ -1538,6 +1538,112 @@ export function summarizeHourlyCurveStats(indicesBusca24h: number[]): {
   };
 }
 
+export interface OfferKitDetection {
+  isKit: boolean;
+  kitQuantidade: number;
+  tipoOferta: 'KIT' | 'Unitário';
+  precoPorUnidade: number;
+  badgeLabel: string;
+}
+
+export function detectOfferKitVsUnit(
+  titulo: string,
+  descricao = '',
+  preco = 0
+): OfferKitDetection {
+  const normalizeForKit = (raw: string): string =>
+    String(raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const extractQtyFromText = (norm: string): { hasKitKeyword: boolean; qty: number } => {
+    if (!norm) return { hasKitKeyword: false, qty: 1 };
+    const unitBlockLookahead =
+      '(?!(?:\\s*(?:kg|g|gr|mg|ml|l|lt|litro|litros|cm|mm|m|w|v|mah|gb|tb|hz|polegadas|anos|meses|dias)\\b))';
+
+    // 1. "leve 3 pague 2" / "levando 2" / "caixa com 12" / "c/ 3" / "com 4" / "kit 3" / "pack 6"
+    const explicitPrefixRegex = new RegExp(
+      `(?:kit|combo|pack|lote|fardo|caixa|cx|multipack|leve|levando|contem|c\\/|com)\\s*(?:com\\s+|de\\s+|c\\/\\s+)?(\\d{1,3})${unitBlockLookahead}\\b`,
+      'gi'
+    );
+    let bestQty = 1;
+    let m: RegExpExecArray | null;
+    while ((m = explicitPrefixRegex.exec(norm)) !== null) {
+      const q = Number(m[1]);
+      if (Number.isFinite(q) && q >= 2 && q <= 500) {
+        bestQty = Math.max(bestQty, q);
+      }
+    }
+
+    // 2. "10 unidades" / "6 saches" / "12 latas" / "4 potes" / "2 pecas" / "30 un."
+    const suffixUnitsRegex =
+      /\b(\d{1,3})\s*(?:unidades|unid|un\.?|pecas|pcs|itens|saches|latas|frascos|potes|pacotes|pcts|rolos|pares|capsulas|comprimidos)\b/gi;
+    while ((m = suffixUnitsRegex.exec(norm)) !== null) {
+      const q = Number(m[1]);
+      if (Number.isFinite(q) && q >= 2 && q <= 500) {
+        bestQty = Math.max(bestQty, q);
+      }
+    }
+
+    // 3. "x2", "x3", "2x", "3x" (excluindo medidas como 80x60cm ou 4x4)
+    const cleanDims = norm
+      .replace(/\b\d+\s*x\s*\d+(?:\s*(?:cm|mm|m))?\b/gi, ' ')
+      .replace(/\b\d+\s*(?:cm|mm|kg|g|ml|l)\b/gi, ' ');
+    const multRegex = /(?:^|\s)(?:x(\d{1,2})|(\d{1,2})x)(?=\s|$)/gi;
+    while ((m = multRegex.exec(cleanDims)) !== null) {
+      const q = Number(m[1] || m[2]);
+      if (Number.isFinite(q) && q >= 2 && q <= 50) {
+        bestQty = Math.max(bestQty, q);
+      }
+    }
+
+    // 4. Palavras-chave coletivas sem número explícito
+    const hasWordKit = /\b(?:kit|combo|pack|multipack|fardo|lote|caixa com|levando)\b/i.test(
+      norm
+    );
+    if (bestQty < 2) {
+      if (/\b(?:dupla|par de)\b/i.test(norm)) {
+        bestQty = 2;
+      } else if (/\btrio\b/i.test(norm)) {
+        bestQty = 3;
+      } else if (/\bquarteto\b/i.test(norm)) {
+        bestQty = 4;
+      } else if (hasWordKit) {
+        // Se listar itens com "+" (ex: "Kit Shampoo + Condicionador + Escova")
+        const plusSegments = norm.split('+').filter((s) => s.trim().length >= 2).length;
+        bestQty = plusSegments >= 2 ? Math.min(12, plusSegments) : 2;
+      }
+    }
+
+    return { hasKitKeyword: hasWordKit || bestQty >= 2, qty: bestQty };
+  };
+
+  const titleRes = extractQtyFromText(normalizeForKit(titulo));
+  const finalRes =
+    titleRes.hasKitKeyword || !descricao
+      ? titleRes
+      : extractQtyFromText(normalizeForKit(descricao));
+
+  const isKit = finalRes.hasKitKeyword && finalRes.qty >= 2;
+  const kitQuantidade = isKit ? Math.min(500, Math.max(2, finalRes.qty)) : 1;
+  const tipoOferta: 'KIT' | 'Unitário' = isKit ? 'KIT' : 'Unitário';
+  const cleanPreco = Number.isFinite(preco) && preco > 0 ? preco : 0;
+  const precoPorUnidade =
+    cleanPreco > 0 ? Number((cleanPreco / kitQuantidade).toFixed(2)) : 0;
+  const badgeLabel = isKit ? `📦 KIT - ${kitQuantidade} un.` : '1️⃣ Unitário';
+
+  return {
+    isKit,
+    kitQuantidade,
+    tipoOferta,
+    precoPorUnidade,
+    badgeLabel,
+  };
+}
+
 export interface RadarListing {
   id: string;
   posicao: number;
@@ -1558,6 +1664,10 @@ export interface RadarListing {
   qtdFotos?: number;
   fonte: string;
   origemDados?: DataOriginType;
+  isKit?: boolean;
+  kitQuantidade?: number;
+  tipoOferta?: 'KIT' | 'Unitário';
+  precoPorUnidade?: number;
 }
 
 export interface RadarKpis {
@@ -2293,6 +2403,10 @@ export interface BestCompetitorProfile {
   relevanciaScore: number;
   escalaScore: number;
   justificativa: string;
+  isKit?: boolean;
+  kitQuantidade?: number;
+  tipoOferta?: 'KIT' | 'Unitário';
+  precoPorUnidade?: number;
 }
 
 export interface CompetitiveSweepAudit {
@@ -2509,6 +2623,7 @@ export function buildCompetitiveSweepAudit(
       (scoreCruzado === melhorConcorrente.scoreCruzado &&
         it.vendasEstimadas > melhorConcorrente.vendasEstimadas)
     ) {
+      const kitInfo = detectOfferKitVsUnit(it.titulo, '', it.preco);
       melhorConcorrente = {
         titulo: it.titulo,
         vendedor: it.vendedor,
@@ -2523,6 +2638,10 @@ export function buildCompetitiveSweepAudit(
         precificacaoScore,
         relevanciaScore,
         escalaScore,
+        isKit: it.isKit ?? kitInfo.isKit,
+        kitQuantidade: it.kitQuantidade ?? kitInfo.kitQuantidade,
+        tipoOferta: it.tipoOferta ?? kitInfo.tipoOferta,
+        precoPorUnidade: it.precoPorUnidade ?? kitInfo.precoPorUnidade,
         justificativa: `Combina preço ${
           it.preco <= precoMediano ? 'abaixo/na mediana' : 'competitivo'
         } (${formatBrl(it.preco)}), ${
@@ -3160,6 +3279,9 @@ export interface AdRescueAnalyzedListing {
     url: string;
   }>;
   fonteDados: string;
+  origemDados?: DataOriginType;
+  precoOrigem?: DataOriginType;
+  fotosOrigem?: DataOriginType;
 }
 
 export interface AdRescueDiagnosisResult {
@@ -3176,6 +3298,43 @@ export interface AdRescueDiagnosisResult {
     justificativaPreco: string;
     checklistMelhoria: string[];
   };
+}
+
+export function estimateBrazilFallbackPriceFromTitle(titulo: string): number {
+  const norm = String(titulo || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!norm) return 79.9;
+  const kgMatch = norm.match(/\b(\d+(?:[.,]\d+)?)\s*kg\b/);
+  if (kgMatch) {
+    const kg = Number(kgMatch[1].replace(',', '.')) || 1;
+    if (kg >= 14) return 164.9;
+    if (kg >= 9) return 124.9;
+    if (kg >= 3) return 79.9;
+    return 44.9;
+  }
+  const kitInfo = detectOfferKitVsUnit(titulo, '', 0);
+  if (/tapete\s+higienic/i.test(norm)) {
+    return kitInfo.kitQuantidade >= 30 ? 84.9 : 59.9;
+  }
+  if (/sache|lata|pouch/i.test(norm)) {
+    return kitInfo.isKit ? Number((kitInfo.kitQuantidade * 4.5 + 9.9).toFixed(2)) : 32.9;
+  }
+  if (/antipulga|simparic|nexgard|bravecto|coleira/i.test(norm)) {
+    return 119.9;
+  }
+  if (/arranhador|casinha|cama|caminha|caixa\s+transporte/i.test(norm)) {
+    return 139.9;
+  }
+  if (kitInfo.isKit) {
+    return Number(Math.max(49.9, kitInfo.kitQuantidade * 24.9).toFixed(2));
+  }
+  let hash = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    hash = (hash * 31 + norm.charCodeAt(i)) % 997;
+  }
+  return Number((49.9 + (hash % 8) * 10).toFixed(2));
 }
 
 export function cleanAdRescueCopyText(rawText: string): string {
@@ -3222,17 +3381,31 @@ export function buildFallbackAdRescueDiagnosis(params: {
   precoMinConcorrencia?: number;
   concorrentesDiretos?: AdRescueAnalyzedListing['concorrentesDiretos'];
   fonteDados?: string;
+  origemDados?: DataOriginType;
+  precoOrigem?: DataOriginType;
+  fotosOrigem?: DataOriginType;
   palavrasChaveReais?: string[];
 }): AdRescueDiagnosisResult {
   const titulo = params.titulo.trim() || 'Produto Técnico Pronta Entrega';
-  const preco = Math.max(0, Number(params.preco) || 0);
-  const fotos = Math.max(0, Math.round(Number(params.fotos) || 0));
+  const precoMedioRaw = Math.max(0, Number(params.precoMedioConcorrencia) || 0);
+  const rawPreco = Math.max(0, Number(params.preco) || 0);
+  const preco =
+    rawPreco > 0
+      ? rawPreco
+      : precoMedioRaw > 0
+        ? Number((precoMedioRaw * 1.04).toFixed(2))
+        : estimateBrazilFallbackPriceFromTitle(titulo);
+  const rawFotos = Math.max(0, Math.round(Number(params.fotos) || 0));
+  const fotos = rawFotos > 0 ? rawFotos : 4;
   const visitas30d = Math.max(0, Math.round(Number(params.visitas30d) || 0));
   const vendas30d = Math.max(0, Math.round(Number(params.vendas30d) || 0));
   const full = Boolean(params.full);
   const catalogo = Boolean(params.catalogo);
-  const precoMedio = Math.max(0, Number(params.precoMedioConcorrencia) || 0);
-  const precoMin = Math.max(0, Number(params.precoMinConcorrencia) || 0);
+  const precoMedio =
+    precoMedioRaw > 0 ? precoMedioRaw : Number((preco * 0.94).toFixed(2));
+  const rawPrecoMin = Math.max(0, Number(params.precoMinConcorrencia) || 0);
+  const precoMin =
+    rawPrecoMin > 0 ? rawPrecoMin : Number((precoMedio * 0.85).toFixed(2));
   const taxaConversaoPct =
     visitas30d > 0 ? Number(((vendas30d / visitas30d) * 100).toFixed(2)) : 0;
 
@@ -3264,7 +3437,7 @@ export function buildFallbackAdRescueDiagnosis(params: {
       ? Number(
           Math.max(precoMin > 0 ? precoMin : precoMedio * 0.92, precoMedio * 0.97).toFixed(2)
         )
-      : Number((preco > 0 ? preco * 0.95 : 0).toFixed(2));
+      : Number((preco * 0.95).toFixed(2));
 
   const novosTitulosSeo = generateSeoTitles(titulo, '', 'Original NF').slice(0, 4);
   const novaAbertura = [
@@ -3322,6 +3495,11 @@ export function buildFallbackAdRescueDiagnosis(params: {
       : 'Aplique o plano abaixo para elevar cliques e taxa de conversão.'
   }`;
 
+  const resolvedFonte = params.fonteDados || 'Calibração Brasil (.com.br)';
+  const resolvedOrigem =
+    params.origemDados ??
+    (rawPreco > 0 && rawFotos > 0 ? inferListingDataOrigin(resolvedFonte) : 'estimativa');
+
   return {
     listing: {
       url: params.url || '',
@@ -3339,7 +3517,10 @@ export function buildFallbackAdRescueDiagnosis(params: {
       precoMedioConcorrencia: precoMedio,
       precoMinConcorrencia: precoMin,
       concorrentesDiretos: params.concorrentesDiretos || [],
-      fonteDados: params.fonteDados || 'Análise Local',
+      fonteDados: resolvedFonte,
+      origemDados: resolvedOrigem,
+      precoOrigem: params.precoOrigem ?? (rawPreco > 0 ? resolvedOrigem : 'estimativa'),
+      fotosOrigem: params.fotosOrigem ?? (rawFotos > 0 ? resolvedOrigem : 'estimativa'),
     },
     gargalosDetectados: gargalos,
     gargaloPrincipal,
@@ -4724,6 +4905,10 @@ export interface CompetitorDetailedItem {
   marketplace: MarketplaceName;
   precoAtual: number;
   ticketMedio: number;
+  isKit: boolean;
+  kitQuantidade: number;
+  tipoOferta: 'KIT' | 'Unitário';
+  precoPorUnidade: number;
   catalogo: boolean;
   full: boolean;
   qtdFotos: number;
@@ -4760,6 +4945,10 @@ export interface CompetitorSummaryCardModel {
   totalItens: number;
   precoAtual: number;
   ticketMedio: number;
+  isKit: boolean;
+  kitQuantidade: number;
+  tipoOferta: 'KIT' | 'Unitário';
+  precoPorUnidade: number;
   catalogo: boolean;
   full: boolean;
   qtdFotos: number;
@@ -4911,6 +5100,11 @@ export function buildCompetitorSummaries(params: {
       freteGratis: econ.freteGratis,
     });
 
+    const kitDet = detectOfferKitVsUnit(
+      item.titulo || item.grupoProduto,
+      '',
+      preco
+    );
     const detailItem: CompetitorDetailedItem = {
       id: item.id,
       titulo: item.titulo || `${item.grupoProduto} — ${item.marketplace}`,
@@ -4918,6 +5112,10 @@ export function buildCompetitorSummaries(params: {
       marketplace: item.marketplace,
       precoAtual: Number(preco.toFixed(2)),
       ticketMedio: Number(preco.toFixed(2)),
+      isKit: kitDet.isKit,
+      kitQuantidade: kitDet.kitQuantidade,
+      tipoOferta: kitDet.tipoOferta,
+      precoPorUnidade: kitDet.precoPorUnidade,
       catalogo: item.catalogo,
       full: item.full,
       qtdFotos,
@@ -4954,6 +5152,10 @@ export function buildCompetitorSummaries(params: {
       totalItens: 1,
       precoAtual: detailItem.precoAtual,
       ticketMedio: detailItem.ticketMedio,
+      isKit: detailItem.isKit,
+      kitQuantidade: detailItem.kitQuantidade,
+      tipoOferta: detailItem.tipoOferta,
+      precoPorUnidade: detailItem.precoPorUnidade,
       catalogo: detailItem.catalogo,
       full: detailItem.full,
       qtdFotos: detailItem.qtdFotos,
@@ -5054,6 +5256,7 @@ export function buildCompetitorSummaries(params: {
         freteGratis: econ.freteGratis,
       });
 
+      const kitDet = detectOfferKitVsUnit(sc.titulo, '', preco);
       return {
         id: sc.id,
         titulo: sc.titulo,
@@ -5061,6 +5264,10 @@ export function buildCompetitorSummaries(params: {
         marketplace: sc.marketplace,
         precoAtual: Number(preco.toFixed(2)),
         ticketMedio: Number(preco.toFixed(2)),
+        isKit: kitDet.isKit,
+        kitQuantidade: kitDet.kitQuantidade,
+        tipoOferta: kitDet.tipoOferta,
+        precoPorUnidade: kitDet.precoPorUnidade,
         catalogo: sc.catalogo,
         full: sc.full,
         qtdFotos,
@@ -5135,6 +5342,10 @@ export function buildCompetitorSummaries(params: {
       totalItens: detailedRaw.length,
       precoAtual: winningItem.precoAtual,
       ticketMedio: avgTicket,
+      isKit: winningItem.isKit,
+      kitQuantidade: winningItem.kitQuantidade,
+      tipoOferta: winningItem.tipoOferta,
+      precoPorUnidade: winningItem.precoPorUnidade,
       catalogo: detailedRaw.some((i) => i.catalogo),
       full: detailedRaw.some((i) => i.full),
       qtdFotos: Math.round(
@@ -5247,18 +5458,36 @@ export interface InventoryProfitInsight {
   ideiasInovacao: string[];
 }
 
-function parseFlexibleNumberBr(raw: string, fallback = 0): number {
-  const clean = String(raw || '')
+export function parseFlexibleNumberBr(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : fallback;
+  }
+  const rawStr = String(raw ?? '').replace(/\u00A0/g, ' ').trim();
+  if (!rawStr) return fallback;
+  const hasBrl = /R\$/i.test(rawStr);
+  const clean = rawStr
     .replace(/R\$/gi, '')
-    .replace(/kg|un\.?|%/gi, '')
+    .replace(/(\d)\s*(?:kg|un\.?|pcs?|pçs?|g)\b/gi, '$1')
+    .replace(/\b(?:kg|un\.?|pcs?|pçs?|g)\b/gi, '')
+    .replace(/%/g, '')
     .replace(/\s+/g, '')
     .trim();
   if (!clean) return fallback;
   let norm = clean;
   if (clean.includes(',') && clean.includes('.')) {
-    norm = clean.replace(/\./g, '').replace(',', '.');
+    const lastComma = clean.lastIndexOf(',');
+    const lastDot = clean.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      norm = clean.replace(/\./g, '').replace(',', '.');
+    } else {
+      norm = clean.replace(/,/g, '');
+    }
   } else if (clean.includes(',')) {
     norm = clean.replace(',', '.');
+  } else if ((clean.match(/\./g) || []).length > 1) {
+    norm = clean.replace(/\./g, '');
+  } else if (hasBrl && /^\d{1,3}\.\d{3}$/.test(clean)) {
+    norm = clean.replace(/\./g, '');
   }
   const n = Number(norm);
   return Number.isFinite(n) ? n : fallback;
@@ -5288,8 +5517,8 @@ function splitDelimitedRow(line: string, delimiter: string): string[] {
   return out;
 }
 
-function normalizeHeaderKey(h: string): string {
-  return String(h || '')
+function normalizeHeaderKey(h: unknown): string {
+  return String(h ?? '')
     .replace(/^\uFEFF/, '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -5298,60 +5527,255 @@ function normalizeHeaderKey(h: string): string {
     .replace(/^_|_$/g, '');
 }
 
-export function parseInventoryCsvText(
-  rawText: string,
+function headerMatchesAlias(
+  normHeader: string,
+  aliases: string[],
+  forbiddenParts: string[] = []
+): boolean {
+  if (!normHeader) return false;
+  if (forbiddenParts.some((f) => normHeader.includes(f))) return false;
+  const tokens = normHeader.split('_').filter(Boolean);
+  return aliases.some((alias) => {
+    if (normHeader === alias) return true;
+    if (tokens.includes(alias)) return true;
+    if (alias.length >= 4 && normHeader.includes(alias)) return true;
+    return false;
+  });
+}
+
+function findColumnIndexByAliases(
+  normalizedHeaders: string[],
+  aliases: string[],
+  forbiddenParts: string[] = []
+): number {
+  for (const alias of aliases) {
+    const exactIdx = normalizedHeaders.findIndex(
+      (h) =>
+        h === alias && !forbiddenParts.some((f) => h.includes(f))
+    );
+    if (exactIdx >= 0) return exactIdx;
+  }
+  for (const alias of aliases) {
+    const tokenIdx = normalizedHeaders.findIndex((h) => {
+      if (forbiddenParts.some((f) => h.includes(f))) return false;
+      return h.split('_').filter(Boolean).includes(alias);
+    });
+    if (tokenIdx >= 0) return tokenIdx;
+  }
+  return normalizedHeaders.findIndex((h) =>
+    headerMatchesAlias(h, aliases, forbiddenParts)
+  );
+}
+
+export function parseInventoryWeightToKg(
+  rawCell: unknown,
+  rawHeader: string,
+  fallbackKg: number
+): number {
+  const rawStr = String(rawCell ?? '').trim().toLowerCase();
+  const parsed = parseFlexibleNumberBr(rawCell, 0);
+  if (!(parsed > 0)) {
+    return Number(Math.max(0.05, fallbackKg).toFixed(2));
+  }
+
+  const normHeader = normalizeHeaderKey(rawHeader);
+  const rawHeaderLower = String(rawHeader || '').toLowerCase();
+  const cellSaysKg = /(?:\b|\d)\s*kg\b/i.test(rawStr);
+  const cellSaysGrams = !cellSaysKg && /(?:\b|\d)\s*g\b/i.test(rawStr);
+
+  const headerExplicitKg =
+    normHeader.includes('peso_kg') ||
+    normHeader.includes('_kg') ||
+    /\(kg\)/i.test(rawHeaderLower);
+  const headerExplicitGrams =
+    !headerExplicitKg &&
+    (normHeader === 'peso_g' ||
+      normHeader.endsWith('_g') ||
+      normHeader.includes('volumetria_g') ||
+      normHeader.includes('grama') ||
+      /\(g\)/i.test(rawHeaderLower));
+
+  let kgVal = parsed;
+  if (cellSaysGrams) {
+    kgVal = parsed / 1000;
+  } else if (cellSaysKg) {
+    kgVal = parsed;
+  } else if (headerExplicitGrams) {
+    kgVal = parsed / 1000;
+  } else if (headerExplicitKg) {
+    kgVal = parsed;
+  } else if (parsed >= 60) {
+    // Cabeçalho genérico ("Peso", "Peso Líquido", "Peso Bruto") com valores >= 60 indica gramas (ex: 350, 850, 1500, 15000)
+    kgVal = parsed / 1000;
+  }
+
+  return Number(Math.max(0.05, kgVal).toFixed(2));
+}
+
+export function parseInventoryRowsMatrix(
+  matrix: unknown[][],
   usuario: string
 ): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
-  const lines = String(rawText || '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
+  const nonEmptyRows = matrix
+    .map((row) =>
+      Array.isArray(row) ? row.map((cell) => cell ?? '') : []
+    )
+    .filter((row) => row.some((c) => String(c).trim() !== ''));
+  if (nonEmptyRows.length === 0) return [];
 
-  const headerLine = lines[0];
-  const semiCount = (headerLine.match(/;/g) || []).length;
-  const tabCount = (headerLine.match(/\t/g) || []).length;
-  const commaCount = (headerLine.match(/,/g) || []).length;
-  const delimiter =
-    tabCount >= semiCount && tabCount >= commaCount && tabCount > 0
-      ? '\t'
-      : semiCount >= commaCount && semiCount > 0
-        ? ';'
-        : ',';
+  const recognitionAliases = [
+    'sku',
+    'codigo',
+    'id',
+    'ref',
+    'titulo',
+    'produto',
+    'nome',
+    'descricao',
+    'item',
+    'custo',
+    'custo_compra',
+    'valor_unitario',
+    'preco_custo',
+    'custo_unitario',
+    'peso',
+    'peso_g',
+    'peso_volumetria_g',
+    'peso_liquido',
+    'peso_bruto',
+    'estoque',
+    'estoque_atual',
+    'saldo',
+    'quantidade',
+    'qtd',
+    'disponivel',
+    'preco',
+    'preco_venda',
+    'valor_venda',
+    'ref_venda',
+    'preco_atual_ml',
+  ];
 
-  const firstCells = splitDelimitedRow(headerLine, delimiter);
-  const normalizedHeaders = firstCells.map(normalizeHeaderKey);
-  const looksLikeHeader = normalizedHeaders.some(
-    (h) =>
-      h.includes('titulo') ||
-      h.includes('produto') ||
-      h.includes('sku') ||
-      h.includes('custo') ||
-      h.includes('estoque')
-  );
-
-  const dataLines = looksLikeHeader ? lines.slice(1) : lines;
-  const colIndex = (aliases: string[], fallbackIdx: number): number => {
-    if (!looksLikeHeader) return fallbackIdx;
-    const idx = normalizedHeaders.findIndex((h) =>
-      aliases.some((a) => h === a || h.includes(a))
+  let headerRowIdx = -1;
+  let bestScore = 0;
+  for (let r = 0; r < Math.min(10, nonEmptyRows.length); r += 1) {
+    const normRow = nonEmptyRows[r].map(normalizeHeaderKey);
+    const score = normRow.reduce(
+      (acc, h) =>
+        acc + (headerMatchesAlias(h, recognitionAliases) ? 1 : 0),
+      0
     );
-    return idx >= 0 ? idx : -1;
-  };
+    if (score >= 2 && score > bestScore) {
+      bestScore = score;
+      headerRowIdx = r;
+    }
+  }
 
-  const idxSku = colIndex(['sku', 'codigo', 'cod'], 0);
-  const idxTitulo = colIndex(['titulo', 'produto', 'nome', 'item', 'descricao'], 1);
-  const idxCategoria = colIndex(['categoria', 'nicho'], 2);
-  const idxMkt = colIndex(['marketplace', 'canal', 'plataforma'], 3);
-  const idxEstoque = colIndex(['estoque', 'qtd', 'quantidade', 'saldo'], 4);
-  const idxCusto = colIndex(['custo_compra', 'custo', 'preco_custo', 'valor_compra'], 5);
-  const idxPeso = colIndex(['peso', 'volumetria', 'peso_kg'], 6);
-  const idxImposto = colIndex(['imposto', 'aliquota', 'taxa_fiscal'], 7);
-  const idxPreco = colIndex(['preco_atual', 'preco_venda', 'preco'], 8);
-  const idxUrl = colIndex(['url', 'link'], 9);
+  const hasHeader = headerRowIdx >= 0;
+  const rawHeaders = hasHeader
+    ? nonEmptyRows[headerRowIdx].map((c) => String(c ?? '').trim())
+    : [];
+  const normalizedHeaders = rawHeaders.map(normalizeHeaderKey);
+  const dataRows = hasHeader
+    ? nonEmptyRows.slice(headerRowIdx + 1)
+    : nonEmptyRows;
 
+  const idxSku = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'sku',
+        'codigo',
+        'cod',
+        'ref',
+        'referencia',
+        'id',
+      ])
+    : 0;
+  const idxTitulo = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'titulo',
+        'produto',
+        'nome',
+        'nome_produto',
+        'descricao',
+        'item',
+      ])
+    : 1;
+  const idxCategoria = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, ['categoria', 'nicho', 'grupo'])
+    : 2;
+  const idxMkt = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'marketplace',
+        'canal',
+        'plataforma',
+        'loja',
+      ])
+    : 3;
+  const idxEstoque = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'estoque_atual',
+        'estoque',
+        'saldo',
+        'quantidade',
+        'qtd',
+        'disponivel',
+      ])
+    : 4;
+  const idxCusto = hasHeader
+    ? findColumnIndexByAliases(
+        normalizedHeaders,
+        [
+          'custo_compra',
+          'custo_unitario',
+          'valor_unitario',
+          'preco_custo',
+          'preco_de_custo',
+          'custo',
+          'valor_compra',
+        ],
+        ['total']
+      )
+    : 5;
+  const idxPeso = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'peso_volumetria_g',
+        'peso_g',
+        'peso_kg',
+        'peso_liquido',
+        'peso_bruto',
+        'peso',
+        'volumetria',
+      ])
+    : 6;
+  const idxImposto = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'imposto_pct',
+        'imposto',
+        'aliquota',
+        'taxa_fiscal',
+      ])
+    : 7;
+  const idxPreco = hasHeader
+    ? findColumnIndexByAliases(
+        normalizedHeaders,
+        [
+          'preco_atual_ml',
+          'preco_venda',
+          'valor_venda',
+          'ref_venda',
+          'preco_atual',
+          'preco_referencia',
+          'preco_unitario',
+          'preco',
+        ],
+        ['custo', 'total']
+      )
+    : 8;
+  const idxUrl = hasHeader
+    ? findColumnIndexByAliases(normalizedHeaders, ['url', 'link', 'url_anuncio'])
+    : 9;
+
+  const pesoHeaderRaw = idxPeso >= 0 ? rawHeaders[idxPeso] || '' : '';
   const nowBr = new Date().toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
     day: '2-digit',
@@ -5362,46 +5786,50 @@ export function parseInventoryCsvText(
   });
 
   const out: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
-  for (let i = 0; i < dataLines.length; i += 1) {
-    const cells = splitDelimitedRow(dataLines[i], delimiter);
-    const getCell = (idx: number): string =>
-      idx >= 0 && idx < cells.length ? String(cells[idx] || '').trim() : '';
+  for (let i = 0; i < dataRows.length; i += 1) {
+    const cells = dataRows[i];
+    const getCellRaw = (idx: number): unknown =>
+      idx >= 0 && idx < cells.length ? cells[idx] : '';
+    const getCellStr = (idx: number): string => String(getCellRaw(idx) ?? '').trim();
 
-    const titulo = getCell(idxTitulo) || getCell(idxSku);
+    const rawTitulo = getCellStr(idxTitulo);
+    const rawSku = getCellStr(idxSku);
+    const titulo = rawTitulo || rawSku;
     if (!titulo || titulo.length < 2) continue;
+    if (/^(total|subtotal|soma|resumo)$/i.test(titulo)) continue;
 
-    const sku =
-      getCell(idxSku) ||
-      `SKU-${String(i + 1).padStart(3, '0')}`;
-    const url = getCell(idxUrl);
-    const detectedMkt =
+    const sku = rawSku || `SKU-${String(i + 1).padStart(3, '0')}`;
+    const url = getCellStr(idxUrl);
+    const mktText = getCellStr(idxMkt).toLowerCase();
+    const detectedMkt: MarketplaceName =
       (url && detectBrazilMarketplaceFromUrl(url)) ||
-      (getCell(idxMkt).toLowerCase().includes('shopee')
+      (mktText.includes('shopee')
         ? 'Shopee'
-        : getCell(idxMkt).toLowerCase().includes('magalu')
+        : mktText.includes('magalu') || mktText.includes('magazine')
           ? 'Magalu'
           : 'Mercado Livre');
 
     const inferredCatWeight = identifyBrazilProductCategoryAndWeight(titulo, url);
-    const rawCat = getCell(idxCategoria);
+    const rawCat = getCellStr(idxCategoria);
     const categoria = (rawCat || inferredCatWeight.categoria) as CompetitorCategoryName;
-    const pesoParsed = parseFlexibleNumberBr(getCell(idxPeso), 0);
-    const pesoKg = Number(
-      Math.max(0.1, pesoParsed > 0 ? pesoParsed : inferredCatWeight.pesoVolumetricoKg).toFixed(2)
+    const pesoKg = parseInventoryWeightToKg(
+      getCellRaw(idxPeso),
+      pesoHeaderRaw,
+      inferredCatWeight.pesoVolumetricoKg
     );
     const estoqueAtual = Math.max(
       0,
-      Math.round(parseFlexibleNumberBr(getCell(idxEstoque), 0))
+      Math.round(parseFlexibleNumberBr(getCellRaw(idxEstoque), 0))
     );
     const custoCompra = Number(
-      Math.max(0, parseFlexibleNumberBr(getCell(idxCusto), 0)).toFixed(2)
+      Math.max(0, parseFlexibleNumberBr(getCellRaw(idxCusto), 0)).toFixed(2)
     );
-    const impostoRaw = parseFlexibleNumberBr(getCell(idxImposto), 6);
+    const impostoRaw = parseFlexibleNumberBr(getCellRaw(idxImposto), 6);
     const impostoPct = Number(
       Math.max(0, Math.min(35, impostoRaw > 0 ? impostoRaw : 6)).toFixed(1)
     );
     const precoVendaAtual = Number(
-      Math.max(0, parseFlexibleNumberBr(getCell(idxPreco), 0)).toFixed(2)
+      Math.max(0, parseFlexibleNumberBr(getCellRaw(idxPreco), 0)).toFixed(2)
     );
 
     out.push({
@@ -5420,6 +5848,40 @@ export function parseInventoryCsvText(
     });
   }
   return out;
+}
+
+export function parseInventoryCsvText(
+  rawText: string,
+  usuario: string
+): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
+  const lines = String(rawText || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const sampleLines = lines.slice(0, 8);
+  let semiCount = 0;
+  let tabCount = 0;
+  let commaCount = 0;
+  for (const ln of sampleLines) {
+    semiCount += (ln.match(/;/g) || []).length;
+    tabCount += (ln.match(/\t/g) || []).length;
+    commaCount += (ln.match(/,/g) || []).length;
+  }
+
+  const delimiter =
+    tabCount >= semiCount && tabCount >= commaCount && tabCount > 0
+      ? '\t'
+      : semiCount >= commaCount && semiCount > 0
+        ? ';'
+        : ',';
+
+  const matrix = lines.map((line) => splitDelimitedRow(line, delimiter));
+  return parseInventoryRowsMatrix(matrix, usuario);
 }
 
 export function buildInventoryCsvExport(items: InventoryCostItem[]): string {
@@ -5461,6 +5923,97 @@ export function buildInventoryCsvExport(items: InventoryCostItem[]): string {
   return `\uFEFF${[header, ...lines].join('\r\n')}`;
 }
 
+function buildShortProductHandle(titulo: string): string {
+  const words = titulo
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 1)
+    .slice(0, 4);
+  return words.join(' ') || titulo.slice(0, 28);
+}
+
+function buildIndividualChannelReason(params: {
+  item: InventoryCostItem;
+  canal: AdsBoostChannel;
+  precoReferencia: number;
+  margemPct: number;
+  lucroUnitario: number;
+  fullAtivo: boolean;
+}): string {
+  const { item, canal, precoReferencia, margemPct, lucroUnitario, fullAtivo } =
+    params;
+  const shortName = buildShortProductHandle(item.titulo);
+  const ticketTxt = formatBrl(precoReferencia);
+  const lucroTxt = formatBrl(lucroUnitario);
+
+  if (canal === 'Otimizar Oferta Antes') {
+    return `O item "${shortName}" (${item.categoria}) opera com margem líquida de ${margemPct.toFixed(1)}% (${lucroTxt}/un.) a ${ticketTxt}. Ajuste preço ou monte kit econômico antes de pagar CPC em Ads.`;
+  }
+  if (canal === 'Mercado Livre Ads') {
+    const campaignType =
+      precoReferencia >= 120 || fullAtivo
+        ? 'Product Ads (Lances em Busca Exata + Envio Full)'
+        : 'Product Ads (Campanha Rentabilidade c/ ACOS teto 12%)';
+    return `Para "${shortName}" (${ticketTxt}, ${item.pesoKg}kg, lucro ${lucroTxt}/un.), ative ${campaignType} no Mercado Livre Ads para capturar compradores de alta intenção em ${item.categoria}.`;
+  }
+  if (canal === 'Shopee Ads') {
+    const campaignType =
+      precoReferencia < 79
+        ? 'Ads de Busca + Cupom Seguidor/Combo'
+        : 'Ads de Descoberta + Palavra-Chave Longa';
+    return `Em "${shortName}" (${ticketTxt}, ${item.pesoKg}kg, margem ${margemPct.toFixed(1)}%), o ${campaignType} na Shopee Ads acelera o giro das ${item.estoqueAtual} un. em estoque com menor CPA.`;
+  }
+  return `Para "${shortName}" (${item.categoria}, ${item.pesoKg}kg a ${ticketTxt}), utilize Vitrine Patrocinada no Magalu Ads aproveitando frete competitivo do Magalu Entregas e lucro de ${lucroTxt}/un.`;
+}
+
+function buildIndividualInnovationIdeas(params: {
+  item: InventoryCostItem;
+  precoReferencia: number;
+  matchedInCatalog: boolean;
+  fullAtivo: boolean;
+}): string[] {
+  const { item, precoReferencia, matchedInCatalog, fullAtivo } = params;
+  const shortName = buildShortProductHandle(item.titulo);
+  const catLower = item.categoria.toLowerCase();
+  const ideas: string[] = [];
+
+  if (precoReferencia < 79) {
+    const kitUnits = precoReferencia < 35 ? 3 : 2;
+    ideas.push(
+      `Crie um Kit Econômico c/ ${kitUnits} unidades de "${shortName}" (~${formatBrl(precoReferencia * kitUnits * 0.94)}) para superar R$ 79, diluir taxa fixa e liberar frete competitivo.`
+    );
+  } else if (catLower.includes('ração') || catLower.includes('racao') || catLower.includes('tapete') || catLower.includes('areia')) {
+    ideas.push(
+      `Lance variação "Combo Recorrência" de "${shortName}" com brinde de baixo custo (ex: dosador/saquinho cata-caca) para elevar recompra e diferenciar na disputa de Buy Box.`
+    );
+  } else if (catLower.includes('vitamina') || catLower.includes('medicamento')) {
+    ideas.push(
+      `Adicione na 2ª foto de "${shortName}" tabela visual de dosagem por peso/porte, validade garantida e selo de produto original c/ Nota Fiscal.`
+    );
+  } else {
+    ideas.push(
+      `Crie variação de cor/tamanho ou kit complementar para "${shortName}" (SKU ${item.sku}) evitando guerra direta de centavos no mesmo anúncio.`
+    );
+  }
+
+  if (!matchedInCatalog) {
+    ideas.push(
+      `"${shortName}" (${item.estoqueAtual} un. paradas) ainda está fora do catálogo ativo: publique com título SEO de 60 caracteres focado em ${item.categoria}.`
+    );
+  } else if (!fullAtivo && item.estoqueAtual >= 10) {
+    ideas.push(
+      `Envie ${Math.max(5, Math.floor(item.estoqueAtual * 0.5))} un. de "${shortName}" para o Full para ganhar selo de entrega amanhã e elevar conversão.`
+    );
+  } else {
+    ideas.push(
+      `Inclua ficha comparativa de medidas e peso (${item.pesoKg}kg) nas imagens de "${shortName}" para reduzir dúvidas e devoluções.`
+    );
+  }
+
+  return ideas;
+}
+
 export function buildInventoryProfitInsights(params: {
   inventoryItems: InventoryCostItem[];
   listings: MonitoredListing[];
@@ -5487,7 +6040,7 @@ export function buildInventoryProfitInsights(params: {
       const skuLower = item.sku.trim().toLowerCase();
 
       // 1) Cruzamento automático com o catálogo ativo do usuário
-      let matchedListing = myListings.find((l) => {
+      const matchedListing = myListings.find((l) => {
         if (normUrl && normalizeFavoriteListingUrl(l.url) === normUrl) return true;
         if (itemMlb && extractMlbItemIdFromUrl(l.url) === itemMlb) return true;
         if (
@@ -5498,16 +6051,25 @@ export function buildInventoryProfitInsights(params: {
           return true;
         }
         return (
-          computeListingTitleSimilarity(item.titulo, l.titulo) >= 0.44 ||
-          computeListingTitleSimilarity(item.titulo, l.grupoProduto) >= 0.48
+          computeListingTitleSimilarity(item.titulo, l.titulo) >= 0.48 ||
+          computeListingTitleSimilarity(item.titulo, l.grupoProduto) >= 0.52
         );
       });
+
+      const exactListingMatch = Boolean(
+        matchedListing &&
+          ((normUrl && normalizeFavoriteListingUrl(matchedListing.url) === normUrl) ||
+            (itemMlb && extractMlbItemIdFromUrl(matchedListing.url) === itemMlb) ||
+            (skuLower &&
+              (matchedListing.grupoProduto.toLowerCase().includes(skuLower) ||
+                matchedListing.titulo.toLowerCase().includes(skuLower))))
+      );
 
       const matchedCat = !matchedListing
         ? myCatalogItems.find((c) => {
             if (normUrl && normalizeFavoriteListingUrl(c.url) === normUrl) return true;
             if (itemMlb && extractMlbItemIdFromUrl(c.url) === itemMlb) return true;
-            return computeListingTitleSimilarity(item.titulo, c.titulo) >= 0.46;
+            return computeListingTitleSimilarity(item.titulo, c.titulo) >= 0.5;
           })
         : undefined;
 
@@ -5523,12 +6085,17 @@ export function buildInventoryProfitInsights(params: {
         item.marketplace ||
         'Mercado Livre';
 
+      // Prioriza preço importado explícito quando não há match exato por URL/MLB/SKU, evitando distorcer cálculos da planilha
       const precoAtivo =
-        (matchedListing && matchedListing.preco > 0
+        exactListingMatch && matchedListing && matchedListing.preco > 0
           ? matchedListing.preco
-          : matchedCat && matchedCat.preco > 0
-            ? matchedCat.preco
-            : item.precoVendaAtual) || 0;
+          : item.precoVendaAtual > 0
+            ? item.precoVendaAtual
+            : (matchedListing && matchedListing.preco > 0
+                ? matchedListing.preco
+                : matchedCat && matchedCat.preco > 0
+                  ? matchedCat.preco
+                  : 0);
 
       const custoCompra = Math.max(0, item.custoCompra);
       const precoReferencia =
@@ -5598,10 +6165,10 @@ export function buildInventoryProfitInsights(params: {
         (ov) =>
           ov.skuOrTitle.toLowerCase() === item.sku.toLowerCase() ||
           ov.skuOrTitle.toLowerCase() === item.titulo.toLowerCase() ||
-          computeListingTitleSimilarity(ov.skuOrTitle, item.titulo) >= 0.65
+          computeListingTitleSimilarity(ov.skuOrTitle, item.titulo) >= 0.72
       );
 
-      // 3) Termômetro de Impulsionamento + Recomendação de Canal Ads
+      // 3) Termômetro de Impulsionamento + Recomendação de Canal Ads individualizada por SKU
       const mlCalc = estimateCompetitorCategoryAndEconomics({
         titulo: item.titulo,
         preco: precoReferencia,
@@ -5636,32 +6203,24 @@ export function buildInventoryProfitInsights(params: {
       const bestPlatformMargin = [
         {
           canal: 'Mercado Livre Ads' as AdsBoostChannel,
-          margem: mlCalc.margemLiquidaEstimadaPct,
-          lucro: mlCalc.lucroUnitarioEstimado,
-          reason:
-            precoReferencia >= 79
-              ? 'Ticket favorece entrega Full/Catálogo no Mercado Livre Ads com menor CAC.'
-              : 'Boa aderência em buscas de intenção direta no Mercado Livre Ads.',
+          score:
+            mlCalc.margemLiquidaEstimadaPct +
+            (precoReferencia >= 95 ? 4 : 0) +
+            (fullAtivo ? 5 : 0),
         },
         {
           canal: 'Shopee Ads' as AdsBoostChannel,
-          margem: shopeeCalc.margemLiquidaEstimadaPct,
-          lucro: shopeeCalc.lucroUnitarioEstimado,
-          reason:
-            precoReferencia < 95 && item.pesoKg <= 2.5
-              ? 'Ticket acessível e peso leve geram alta taxa de conversão via Shopee Ads.'
-              : 'Excelente giro de volume para descoberta no Shopee Ads.',
+          score:
+            shopeeCalc.margemLiquidaEstimadaPct +
+            (precoReferencia < 85 && item.pesoKg <= 2.5 ? 6 : 0),
         },
         {
           canal: 'Magalu Ads' as AdsBoostChannel,
-          margem: magaluCalc.margemLiquidaEstimadaPct,
-          lucro: magaluCalc.lucroUnitarioEstimado,
-          reason:
-            item.pesoKg >= 4 || precoReferencia >= 180
-              ? 'Frete competitivo do Magalu Entregas protege margem em itens pesados ou ticket alto.'
-              : 'Menor leilão de CPC na categoria dentro do Magalu Ads.',
+          score:
+            magaluCalc.margemLiquidaEstimadaPct +
+            (item.pesoKg >= 4 || precoReferencia >= 180 ? 5 : 0),
         },
-      ].sort((a, b) => b.margem - a.margem)[0];
+      ].sort((a, b) => b.score - a.score)[0];
 
       let thermScore = override
         ? override.intensidadeBusca
@@ -5678,30 +6237,22 @@ export function buildInventoryProfitInsights(params: {
           : override?.canalSugerido || bestPlatformMargin.canal;
 
       const motivoCanalAds =
-        breakdown.margemPct < 6
-          ? `Margem atual de ${breakdown.margemPct.toFixed(1)}% não absorve CPC pago; crie kit ou ajuste preço antes de anunciar.`
-          : override?.motivoBusca || bestPlatformMargin.reason;
+        override?.motivoBusca ||
+        buildIndividualChannelReason({
+          item,
+          canal: canalRecomendadoAds,
+          precoReferencia,
+          margemPct: breakdown.margemPct,
+          lucroUnitario: breakdown.lucroLiquido,
+          fullAtivo,
+        });
 
-      // 4) Ideias de Inovação de Anúncio
-      const defaultIdeas: string[] = [];
-      if (precoReferencia < 79) {
-        defaultIdeas.push(
-          'Monte Kit com 2 ou 3 unidades para superar R$ 79, diluir taxa fixa e ganhar exposição de frete.'
-        );
-      }
-      if (!matchedInCatalog) {
-        defaultIdeas.push(
-          'Item em estoque sem vínculo ativo: publique na Fábrica de Anúncios SEO com ficha técnica completa.'
-        );
-      }
-      if (!fullAtivo && item.estoqueAtual >= 12) {
-        defaultIdeas.push(
-          'Envie parte do saldo para o Full para elevar a conversão em até 35% e destravar Buy Box.'
-        );
-      }
-      defaultIdeas.push(
-        `Inclua na 2ª foto tabela comparativa de ${item.pesoKg >= 1 ? `${item.pesoKg}kg` : 'especificações técnicas'} + selo de Nota Fiscal e envio no Brasil.`
-      );
+      const defaultIdeas = buildIndividualInnovationIdeas({
+        item,
+        precoReferencia,
+        matchedInCatalog,
+        fullAtivo,
+      });
 
       const potencialRanqueamentoNivel: InventoryProfitInsight['potencialRanqueamentoNivel'] =
         rankScore >= 75 ? 'Alto' : rankScore >= 50 ? 'Médio' : 'Baixo';

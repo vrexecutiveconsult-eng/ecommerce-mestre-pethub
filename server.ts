@@ -7,6 +7,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import googleTrends from 'google-trends-api';
+import { PDFParse } from 'pdf-parse';
 import {
   BRAZIL_AI_SYSTEM_INSTRUCTION,
   BRAZIL_HTTP_HEADERS,
@@ -32,6 +33,8 @@ import {
   computePlatformDefaults2026,
   detectBrazilMarketplaceFromUrl,
   detectGenericSeoAdjectives,
+  detectOfferKitVsUnit,
+  estimateBrazilFallbackPriceFromTitle,
   estimateCompetitorApproxRoas,
   estimateCompetitorCategoryAndEconomics,
   estimateListingMonthlyVisits,
@@ -53,7 +56,10 @@ import {
   normalizeMarketTrendsReport,
   normalizeRadarSentimentPayload,
   parseChatHistoryRows,
+  parseFlexibleNumberBr,
   parseInventoryCsvText,
+  parseInventoryRowsMatrix,
+  parseInventoryWeightToKg,
   RADAR_PLATFORM_TABS,
   scaleCompetitorSalesForPeriod,
   summarizeHourlyCurveStats,
@@ -805,21 +811,7 @@ async function deleteSheetRowsDescending(
 }
 
 function parseSheetNum(value: unknown, fallback = 0): number {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : fallback;
-  }
-  const raw = String(value ?? '').trim();
-  if (!raw) return fallback;
-  const cleaned = raw.replace(/R\$/gi, '').replace(/[^\d.,-]/g, '');
-  if (!cleaned) return fallback;
-  let normalized = cleaned;
-  if (cleaned.includes(',') && cleaned.includes('.')) {
-    normalized = cleaned.replace(/\./g, '').replace(',', '.');
-  } else if (cleaned.includes(',')) {
-    normalized = cleaned.replace(',', '.');
-  }
-  const n = Number(normalized);
-  return Number.isFinite(n) ? n : fallback;
+  return parseFlexibleNumberBr(value, fallback);
 }
 
 function isFlagSim(value: unknown): boolean {
@@ -2646,6 +2638,7 @@ async function executeBrazilRadarQuery(
               item.full,
               item.catalogo
             );
+      const kitDet = detectOfferKitVsUnit(item.titulo, '', item.preco);
       return {
         id: `radar-${idx}-${Buffer.from(item.url).toString('base64url').slice(0, 10)}`,
         posicao: idx + 1,
@@ -2666,6 +2659,10 @@ async function executeBrazilRadarQuery(
         qtdFotos: item.qtdFotos,
         fonte: item.fonte,
         origemDados: inferListingDataOrigin(item.fonte),
+        isKit: kitDet.isKit,
+        kitQuantidade: kitDet.kitQuantidade,
+        tipoOferta: kitDet.tipoOferta,
+        precoPorUnidade: kitDet.precoPorUnidade,
       };
     })
     .sort((a, b) => {
@@ -3758,6 +3755,13 @@ interface ScrapedBrazilListing {
   margemLiquidaEstimadaPct: number;
   descricao: string;
   fonteDados: string;
+  origemDados?: DataOriginType;
+  precoOrigem?: DataOriginType;
+  fotosOrigem?: DataOriginType;
+  isKit?: boolean;
+  kitQuantidade?: number;
+  tipoOferta?: 'KIT' | 'Unitário';
+  precoPorUnidade?: number;
 }
 
 function extractHtmlMetaValue(html: string, keys: string[]): string {
@@ -3896,8 +3900,22 @@ async function scrapeBrazilListingDetails(
                   }
                 }
                 const imgs = rec.image;
-                if (Array.isArray(imgs) && imgs.length > fotos) {
-                  fotos = Math.min(20, imgs.length);
+                if (Array.isArray(imgs)) {
+                  const uniqueLdImgs = new Set(
+                    imgs
+                      .map((entry) => {
+                        if (typeof entry === 'string') return entry.trim();
+                        if (entry && typeof entry === 'object') {
+                          const imgRec = entry as Record<string, unknown>;
+                          return String(imgRec.url || imgRec.contentUrl || '').trim();
+                        }
+                        return '';
+                      })
+                      .filter(Boolean)
+                  );
+                  if (uniqueLdImgs.size > fotos) {
+                    fotos = Math.min(20, uniqueLdImgs.size);
+                  }
                 } else if (typeof imgs === 'string' && imgs.trim() && fotos === 0) {
                   fotos = 1;
                 }
@@ -3918,6 +3936,16 @@ async function scrapeBrazilListingDetails(
         html.match(/<script[^>]+id=["']__PRELOADED_STATE__["'][^>]*>([\s\S]*?)<\/script>/i);
       if (preMatch?.[1]) {
         const preText = preMatch[1];
+        if (preco <= 0) {
+          const prePriceMatch =
+            preText.match(/"price"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"currency_id"\s*:\s*"BRL"/i) ||
+            preText.match(/"sale_price"[\s\S]{0,160}?"amount"\s*:\s*(\d+(?:\.\d+)?)/i) ||
+            preText.match(/"price"\s*:\s*\{\s*"amount"\s*:\s*(\d+(?:\.\d+)?)/i);
+          if (prePriceMatch?.[1]) {
+            const parsedPrePrice = parsePriceNumber(prePriceMatch[1]);
+            if (parsedPrePrice > 0) preco = parsedPrePrice;
+          }
+        }
         if (estoqueEstimado === 0) {
           const avMatch = preText.match(/"available_quantity"\s*:\s*(\d+)/i);
           if (avMatch) estoqueEstimado = Math.max(0, Number(avMatch[1]) || 0);
@@ -3926,13 +3954,22 @@ async function scrapeBrazilListingDetails(
           const soldMatch = preText.match(/"sold_quantity"\s*:\s*(\d+)/i);
           if (soldMatch) vendasEstimadas = Math.max(0, Number(soldMatch[1]) || 0);
         }
-        if (fotos <= 1) {
-          const picBlock = preText.match(/"pictures"\s*:\s*\[([\s\S]{0,6000}?)\]/i);
-          if (picBlock) {
-            const picCount = (picBlock[1].match(/"id"\s*:|"url"\s*:/gi) || []).length;
-            if (picCount > fotos) {
-              fotos = Math.min(20, Math.max(1, Math.round(picCount / (picBlock[1].includes('"url"') && picBlock[1].includes('"id"') ? 2 : 1))));
-            }
+        const picBlock = preText.match(/"pictures"\s*:\s*\[([\s\S]{0,15000}?)\]/i);
+        if (picBlock) {
+          const picIds = new Set(
+            [...picBlock[1].matchAll(/"id"\s*:\s*"([^"]+)"/gi)].map((m) => m[1])
+          );
+          const picUrls = new Set(
+            [...picBlock[1].matchAll(/"(?:secure_)?url"\s*:\s*"([^"]+)"/gi)].map((m) => m[1])
+          );
+          const mlstaticIds = new Set(
+            [...picBlock[1].matchAll(/mlstatic\.com\/D_NQ_NP_(?:2X_)?([A-Z0-9_-]+?)-[A-Z]/gi)].map(
+              (m) => m[1]
+            )
+          );
+          const picCount = Math.max(picIds.size, picUrls.size, mlstaticIds.size);
+          if (picCount > fotos) {
+            fotos = Math.min(20, picCount);
           }
         }
         if (!vendedor) {
@@ -3983,23 +4020,43 @@ async function scrapeBrazilListingDetails(
         if (metaPriceRaw) preco = parsePriceNumber(metaPriceRaw);
       }
       if (preco <= 0) {
-        const fracMatch = html.match(
-          /ui-pdp-price__second-line[\s\S]{0,400}?andes-money-amount__fraction[^>]*>([\d.]+)</i
-        );
-        const centsMatch = html.match(
-          /ui-pdp-price__second-line[\s\S]{0,450}?andes-money-amount__cents[^>]*>(\d{2})</i
-        );
+        const fracMatch =
+          html.match(
+            /ui-pdp-price__second-line[\s\S]{0,400}?andes-money-amount__fraction[^>]*>([\d.]+)</i
+          ) ||
+          html.match(
+            /ui-pdp-price__main-container[\s\S]{0,500}?andes-money-amount__fraction[^>]*>([\d.]+)</i
+          );
+        const centsMatch =
+          html.match(
+            /ui-pdp-price__second-line[\s\S]{0,450}?andes-money-amount__cents[^>]*>(\d{2})</i
+          ) ||
+          html.match(
+            /ui-pdp-price__main-container[\s\S]{0,550}?andes-money-amount__cents[^>]*>(\d{2})</i
+          );
         if (fracMatch) {
           preco = parsePriceNumber(`${fracMatch[1]},${centsMatch?.[1] || '00'}`);
         }
       }
 
-      // 5) Contagem real de imagens (galeria PDP + thumbnails + og:image)
-      const galleryThumbs = html.match(
-        /ui-pdp-gallery__figure|ui-pdp-thumbnail__picture|product-gallery__item|carousel__item[^"]*image/gi
+      // 5) Contagem real de imagens (galeria PDP sem duplicar thumbnails + mlstatic + og:image)
+      const figureCount = (html.match(/ui-pdp-gallery__figure/gi) || []).length;
+      const thumbCount = (
+        html.match(/ui-pdp-thumbnail__picture|product-gallery__item/gi) || []
+      ).length;
+      const galleryAreaMatch = html.match(
+        /ui-pdp-gallery[\s\S]{0,20000}?(?:ui-pdp-buybox|ui-pdp-header)/i
       );
-      if (galleryThumbs && galleryThumbs.length > fotos) {
-        fotos = Math.min(20, galleryThumbs.length);
+      const mlstaticCodes = new Set(
+        [
+          ...(galleryAreaMatch?.[0] || '').matchAll(
+            /mlstatic\.com\/D_NQ_NP_(?:2X_)?([A-Z0-9_-]+?)-[A-Z]/gi
+          ),
+        ].map((m) => m[1])
+      );
+      const bestGalleryCount = Math.max(figureCount, thumbCount, mlstaticCodes.size);
+      if (bestGalleryCount > fotos) {
+        fotos = Math.min(20, bestGalleryCount);
       } else if (fotos === 0) {
         const ogImages = [
           ...html.matchAll(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/gi),
@@ -4130,15 +4187,21 @@ async function scrapeBrazilListingDetails(
     // Segue para inferência via Gemini Free Tier + slug da URL
   }
 
-  const hadDirectHtmlSignals = Boolean(
-    titulo && !isGenericMarketplaceTitle(titulo) && preco > 0
-  );
+  const directTitleOk = Boolean(titulo && !isGenericMarketplaceTitle(titulo));
+  const precoOrigem: DataOriginType = preco > 0 ? 'leitura_direta' : 'estimativa';
+  const fotosOrigem: DataOriginType = fotos > 0 ? 'leitura_direta' : 'estimativa';
+  const hadDirectHtmlSignals = Boolean(directTitleOk && preco > 0 && fotos > 0);
+  const extractedListingId =
+    extractMlbItemIdFromUrl(cleanUrl) ||
+    cleanUrl.match(/-i\.(\d+\.\d+)/i)?.[1] ||
+    cleanUrl.match(/\/p\/([a-z0-9]+)/i)?.[1] ||
+    '';
 
-  // Fallback via Gemini Free Tier (.com.br) usando exclusivamente palavras-chave da URL (proibido retornar apenas nome do marketplace)
+  // Fallback via Gemini Free Tier (.com.br) usando ID + palavras-chave da URL sempre que faltar título, preço ou fotos
   if (
-    !titulo ||
-    isGenericMarketplaceTitle(titulo) ||
+    !directTitleOk ||
     preco <= 0 ||
+    fotos <= 0 ||
     estoqueEstimado <= 0 ||
     vendasEstimadas <= 0
   ) {
@@ -4147,11 +4210,14 @@ async function scrapeBrazilListingDetails(
       try {
         const { response: gResp, modelUsed } = await generateGeminiContentWithCascade(ai, {
           contents: `Você é especialista em e-commerce Brasil (.com.br). Analise esta URL de anúncio brasileiro: "${cleanUrl}".
+ID extraído da URL: "${extractedListingId || 'Não identificado'}".
 Palavras-chave extraídas da própria URL (slug): "${slugKeywords || slugTitle}".
 Dados já coletados do HTML: titulo="${titulo}", preco=${preco}, fotos=${fotos}, full=${full}, catalogo=${catalogo}.
-Complete o que faltar com realismo para o mercado brasileiro (BRL R$) e retorne APENAS JSON válido:
-{ "titulo": "...", "vendedor": "Nome da Loja", "preco": 0.00, "fotos": 6, "estoqueEstimado": 35, "vendasEstimadas": 90, "nota": 4.8, "full": false, "catalogo": false, "freteGratis": true, "parcelamento": "12x sem juros", "resumo": "..." }
-PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magalu") como título.`,
+REGRAS OBRIGATÓRIAS:
+- Nunca retorne preco=0 ou fotos=0. Se o acesso direto foi bloqueado, estime preço realista no mercado brasileiro (BRL R$) e quantidade típica de fotos (4 a 8) para este produto específico.
+- Retorne APENAS JSON válido:
+{ "titulo": "...", "vendedor": "Nome da Loja", "preco": 79.90, "fotos": 6, "estoqueEstimado": 35, "vendasEstimadas": 90, "nota": 4.8, "full": false, "catalogo": false, "freteGratis": true, "parcelamento": "12x sem juros", "resumo": "..." }
+- PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magalu") como título.`,
           systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
         });
         const gObj = extractJsonObjectFromText(gResp.text || '');
@@ -4169,8 +4235,8 @@ PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magal
           if (preco <= 0) {
             preco = parsePriceNumber(gObj.preco);
           }
-          if (fotos === 0 && Number(gObj.fotos) > 0) {
-            fotos = Math.min(20, Math.round(Number(gObj.fotos)));
+          if (fotos <= 0 && Number(gObj.fotos) > 0) {
+            fotos = Math.min(20, Math.max(1, Math.round(Number(gObj.fotos))));
           }
           if (estoqueEstimado <= 0 && Number(gObj.estoqueEstimado) > 0) {
             estoqueEstimado = Math.max(1, Math.round(Number(gObj.estoqueEstimado)));
@@ -4195,14 +4261,17 @@ PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magal
           }
         }
       } catch {
-        // Segue com slug da URL sem retornar nome genérico
+        // Segue com fallback determinístico abaixo sem zerar dados
       }
     }
   }
 
   const finalTitle =
     titulo && !isGenericMarketplaceTitle(titulo) ? titulo : slugTitle;
-  const finalPreco = preco > 0 ? Number(preco.toFixed(2)) : 0;
+  const finalPreco =
+    preco > 0
+      ? Number(preco.toFixed(2))
+      : estimateBrazilFallbackPriceFromTitle(finalTitle);
   const finalFotos = fotos > 0 ? fotos : 4;
   const finalNota = nota > 0 ? nota : 4.7;
   const finalEstoque = estoqueEstimado > 0 ? estoqueEstimado : 18;
@@ -4227,7 +4296,11 @@ PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magal
     ? 'HTML/Meta Brasil (.com.br)'
     : /Gemini Free Tier/i.test(fonteDados)
       ? fonteDados
-      : 'Slug & Palavras-chave da URL (.com.br)';
+      : 'Calibração Brasil (Slug & Palavras-chave .com.br)';
+  const origemDados: DataOriginType = hadDirectHtmlSignals
+    ? 'leitura_direta'
+    : 'estimativa';
+  const kitDet = detectOfferKitVsUnit(finalTitle, descricao, finalPreco);
 
   return {
     url: cleanUrl,
@@ -4255,6 +4328,13 @@ PROIBIDO retornar apenas o nome da plataforma ("Mercado Livre", "Shopee", "Magal
     margemLiquidaEstimadaPct: econ.margemLiquidaEstimadaPct,
     descricao: descricao.slice(0, 2400),
     fonteDados: resolvedFonteDados,
+    origemDados,
+    precoOrigem,
+    fotosOrigem,
+    isKit: kitDet.isKit,
+    kitQuantidade: kitDet.kitQuantidade,
+    tipoOferta: kitDet.tipoOferta,
+    precoPorUnidade: kitDet.precoPorUnidade,
   };
 }
 
@@ -5007,6 +5087,9 @@ async function handleAdRescueAnalyze(
 
   let marketplace: AdRescueDiagnosisResult['listing']['marketplace'] = 'Manual';
   let fonteDados = 'Dados Manuais Informados';
+  let precoOrigem: DataOriginType = preco > 0 ? 'leitura_direta' : 'estimativa';
+  let fotosOrigem: DataOriginType = fotos > 0 ? 'leitura_direta' : 'estimativa';
+  let origemDados: DataOriginType = preco > 0 && fotos > 0 ? 'leitura_direta' : 'estimativa';
 
   if (url) {
     const scraped = await scrapeBrazilListingDetails(url);
@@ -5017,12 +5100,22 @@ async function handleAdRescueAnalyze(
           ? extractProductSlugTitleFromUrl(url)
           : scraped.titulo;
       }
-      if (preco <= 0 && scraped.preco > 0) preco = scraped.preco;
-      if (fotos <= 0 && scraped.fotos > 0) fotos = scraped.fotos;
+      if (preco <= 0 && scraped.preco > 0) {
+        preco = scraped.preco;
+        precoOrigem = scraped.precoOrigem || 'estimativa';
+      }
+      if (fotos <= 0 && scraped.fotos > 0) {
+        fotos = scraped.fotos;
+        fotosOrigem = scraped.fotosOrigem || 'estimativa';
+      }
       full = full || scraped.full;
       catalogo = catalogo || scraped.catalogo;
       if (!descricaoAtual && scraped.descricao) descricaoAtual = scraped.descricao;
       fonteDados = scraped.fonteDados;
+      origemDados =
+        precoOrigem === 'leitura_direta' && fotosOrigem === 'leitura_direta'
+          ? 'leitura_direta'
+          : scraped.origemDados || 'estimativa';
     }
   }
   if (url && (!titulo || isGenericMarketplaceTitle(titulo))) {
@@ -5086,6 +5179,27 @@ async function handleAdRescueAnalyze(
     }));
   }
 
+  // Garante que preço, fotos e média da categoria NUNCA fiquem zerados
+  if (preco <= 0) {
+    preco =
+      precoMedioConcorrencia > 0
+        ? Number((precoMedioConcorrencia * 1.04).toFixed(2))
+        : estimateBrazilFallbackPriceFromTitle(titulo);
+    precoOrigem = 'estimativa';
+    origemDados = 'estimativa';
+  }
+  if (fotos <= 0) {
+    fotos = 4;
+    fotosOrigem = 'estimativa';
+    origemDados = 'estimativa';
+  }
+  if (precoMedioConcorrencia <= 0) {
+    precoMedioConcorrencia = Number((preco * 0.94).toFixed(2));
+  }
+  if (precoMinConcorrencia <= 0) {
+    precoMinConcorrencia = Number((precoMedioConcorrencia * 0.85).toFixed(2));
+  }
+
   const ai = getServerGeminiClient();
   const keywordResearch = await researchBrazilProductKeywords(
     cleanSearchTerms || titulo,
@@ -5098,7 +5212,7 @@ async function handleAdRescueAnalyze(
     marketplace,
     titulo,
     preco,
-    fotos: fotos || 4,
+    fotos,
     posicaoEstimada,
     full,
     catalogo,
@@ -5108,6 +5222,9 @@ async function handleAdRescueAnalyze(
     precoMinConcorrencia,
     concorrentesDiretos,
     fonteDados,
+    origemDados,
+    precoOrigem,
+    fotosOrigem,
     palavrasChaveReais: keywordResearch.searchKeywordsList.slice(0, 10),
   });
 
@@ -8461,7 +8578,7 @@ function mapInventorySheetRowsForUser(
       const categoria = (rawCat || inferred.categoria) as CompetitorCategoryName;
       const pesoParsed = parseSheetNum(r.Peso_Kg, 0);
       const pesoKg = Number(
-        Math.max(0.1, pesoParsed > 0 ? pesoParsed : inferred.pesoVolumetricoKg).toFixed(2)
+        Math.max(0.05, pesoParsed > 0 ? pesoParsed : inferred.pesoVolumetricoKg).toFixed(2)
       );
       const marketplace = normalizeMarketplaceName(
         String(r.Marketplace || ''),
@@ -8566,7 +8683,7 @@ async function handleCreateInventoryItem(
   );
   const pesoRaw = parseSheetNum(body.pesoKg, 0);
   const pesoKg = Number(
-    Math.max(0.1, pesoRaw > 0 ? pesoRaw : inferred.pesoVolumetricoKg).toFixed(2)
+    Math.max(0.05, pesoRaw > 0 ? pesoRaw : inferred.pesoVolumetricoKg).toFixed(2)
   );
   const impostoPct = Number(
     Math.max(0, Math.min(35, parseSheetNum(body.impostoPct, 6))).toFixed(1)
@@ -8663,7 +8780,7 @@ async function handleImportInventory(
           ),
           pesoKg: Number(
             Math.max(
-              0.1,
+              0.05,
               parseSheetNum(x.pesoKg, 0) || inferred.pesoVolumetricoKg
             ).toFixed(2)
           ),
@@ -8768,9 +8885,201 @@ async function handleImportInventory(
       error:
         err instanceof Error
           ? err.message
-          : 'Erro ao importar planilha para Estoque_Custos.',
+          : 'Erro ao importar planilha em Estoque_Custos.',
     });
   }
+}
+
+async function handleParseInventoryPdf(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    fileName?: unknown;
+    base64Data?: unknown;
+  };
+  const rawBase64 = typeof body.base64Data === 'string' ? body.base64Data.trim() : '';
+  if (!rawBase64) {
+    res.status(400).json({ error: 'Envie o conteúdo do arquivo PDF em base64.' });
+    return;
+  }
+
+  const cleanBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  let pdfBuffer: Buffer;
+  try {
+    pdfBuffer = Buffer.from(cleanBase64, 'base64');
+  } catch {
+    res.status(400).json({ error: 'Arquivo PDF codificado de forma inválida.' });
+    return;
+  }
+
+  if (pdfBuffer.length < 16 || pdfBuffer.length > 10 * 1024 * 1024) {
+    res.status(400).json({
+      error: 'O PDF deve ter entre 16 bytes e 10 MB para importação segura.',
+    });
+    return;
+  }
+  if (pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    res.status(400).json({
+      error: 'Assinatura inválida: envie um arquivo PDF real (%PDF-).',
+    });
+    return;
+  }
+
+  let extractedText = '';
+  let tableExtractedItems: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
+
+  const parser = new PDFParse({ data: pdfBuffer });
+  try {
+    const [textResult, tableResult] = await Promise.all([
+      parser.getText().catch(() => null),
+      parser.getTable().catch(() => null),
+    ]);
+    extractedText = String(textResult?.text || '').trim();
+
+    if (tableResult && Array.isArray(tableResult.pages)) {
+      for (const page of tableResult.pages) {
+        if (!Array.isArray(page.tables)) continue;
+        for (const tbl of page.tables) {
+          if (!Array.isArray(tbl) || tbl.length < 2) continue;
+          const parsedFromTable = parseInventoryRowsMatrix(tbl, user.usuario);
+          if (parsedFromTable.length > tableExtractedItems.length) {
+            tableExtractedItems = parsedFromTable;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    res.status(422).json({
+      error:
+        err instanceof Error
+          ? `Falha ao ler texto do PDF: ${err.message}`
+          : 'Não foi possível extrair conteúdo tabular deste PDF.',
+    });
+    return;
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+
+  // Fallback textual estruturado por delimitadores ou espaçamento em colunas
+  if (tableExtractedItems.length === 0 && extractedText) {
+    const csvCandidate = parseInventoryCsvText(extractedText, user.usuario);
+    if (csvCandidate.length > 0 && csvCandidate.some((it) => it.custoCompra > 0 || it.estoqueAtual > 0)) {
+      tableExtractedItems = csvCandidate;
+    } else {
+      const colLines = extractedText
+        .split(/\r?\n/)
+        .map((ln) => ln.trim())
+        .filter((ln) => ln.length >= 4)
+        .map((ln) => ln.split(/\s{2,}|\t|\|/).map((c) => c.trim()));
+      const matrixCandidate = parseInventoryRowsMatrix(colLines, user.usuario);
+      if (
+        matrixCandidate.length > 0 &&
+        matrixCandidate.some((it) => it.custoCompra > 0 || it.estoqueAtual > 0)
+      ) {
+        tableExtractedItems = matrixCandidate;
+      }
+    }
+  }
+
+  let finalItems = tableExtractedItems;
+  let parseSource = 'PDF Tabular Direto';
+
+  // Se o PDF for nota fiscal, tabela desalinhada ou catálogo sem delimitador claro, extrai via Gemini Free Tier
+  const ai = getServerGeminiClient();
+  if (ai && extractedText.length >= 15 && (finalItems.length === 0 || finalItems.every((i) => i.custoCompra <= 0))) {
+    try {
+      const truncatedText = extractedText.slice(0, 26000);
+      const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
+        contents: `Extraia TODOS os produtos e números reais desta tabela/relatório/nota fiscal em PDF brasileiro.
+
+TEXTO EXTRAÍDO DO PDF:
+"""
+${truncatedText}
+"""
+
+REGRAS ESTRITAS:
+- Converta valores monetários brasileiros (ex: "R$ 1.250,50" -> 1250.5, "12,50" -> 12.5) e quantidades reais exatas.
+- Se peso estiver em gramas (g), converta para kg (ex: 350g -> 0.35).
+- Nunca invente produtos que não estejam no texto acima.
+- Responda EXCLUSIVAMENTE com JSON válido:
+{
+  "items": [
+    {
+      "sku": "codigo ou ref se houver",
+      "titulo": "nome completo do produto",
+      "categoria": "categoria do produto",
+      "marketplace": "Mercado Livre",
+      "estoqueAtual": 10,
+      "custoCompra": 45.90,
+      "pesoKg": 1.0,
+      "impostoPct": 6,
+      "precoVendaAtual": 99.90
+    }
+  ]
+}`,
+        systemInstruction:
+          'Você é um extrator contábil e de estoque no Brasil. Retorne apenas JSON válido preservando valores exatos em R$ e quantidades.',
+      });
+      const parsedAi = extractJsonObjectFromText(response.text || '');
+      const rawArr = Array.isArray(parsedAi?.items) ? parsedAi.items : [];
+      const nowBr = getBrasiliaDateParts().dateTimeBr;
+      const aiItems: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = rawArr
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((x, idx) => {
+          const titulo = String(x.titulo || '').trim();
+          const inferred = identifyBrazilProductCategoryAndWeight(titulo, '');
+          const custo = Number(Math.max(0, parseFlexibleNumberBr(x.custoCompra, 0)).toFixed(2));
+          const preco = Number(Math.max(0, parseFlexibleNumberBr(x.precoVendaAtual, 0)).toFixed(2));
+          const estoque = Math.max(0, Math.round(parseFlexibleNumberBr(x.estoqueAtual, 0)));
+          const pesoKg = parseInventoryWeightToKg(x.pesoKg, 'Peso_Kg', inferred.pesoVolumetricoKg);
+          const impRaw = parseFlexibleNumberBr(x.impostoPct, 6);
+          return {
+            usuario: user.usuario,
+            sku: String(x.sku || `PDF-${String(idx + 1).padStart(3, '0')}`).trim(),
+            titulo,
+            categoria: (String(x.categoria || '').trim() ||
+              inferred.categoria) as CompetitorCategoryName,
+            marketplace: normalizeMarketplaceName(String(x.marketplace || ''), ''),
+            estoqueAtual: estoque,
+            custoCompra: custo,
+            pesoKg,
+            impostoPct: Number(Math.max(0, Math.min(35, impRaw > 0 ? impRaw : 6)).toFixed(1)),
+            precoVendaAtual: preco,
+            url: '',
+            atualizadoEmBr: nowBr,
+          };
+        })
+        .filter((it) => it.titulo.length >= 2);
+
+      if (aiItems.length > 0) {
+        finalItems = aiItems;
+        parseSource = `PDF + Gemini (${modelUsed})`;
+      }
+    } catch {
+      // Mantém itens tabulares se houver
+    }
+  }
+
+  if (finalItems.length === 0) {
+    res.status(400).json({
+      error:
+        'Não foi possível identificar linhas de produtos com valores válidos neste PDF (verifique se o PDF possui texto selecionável e não é apenas imagem escaneada).',
+    });
+    return;
+  }
+
+  res.status(200).json({
+    ok: true,
+    items: finalItems.slice(0, 200),
+    source: parseSource,
+  });
 }
 
 async function handleUpdateInventoryItem(
@@ -8834,7 +9143,7 @@ async function handleUpdateInventoryItem(
       Math.max(0, parseSheetNum(body.custoCompra, parseSheetNum(ownedRow.Custo_Compra, 0))).toFixed(2)
     );
     const pesoKg = Number(
-      Math.max(0.1, parseSheetNum(body.pesoKg, inferred.pesoVolumetricoKg)).toFixed(2)
+      Math.max(0.05, parseSheetNum(body.pesoKg, inferred.pesoVolumetricoKg)).toFixed(2)
     );
     const impostoPct = Number(
       Math.max(0, Math.min(35, parseSheetNum(body.impostoPct, 6))).toFixed(1)
@@ -8947,6 +9256,88 @@ async function handleDeleteInventoryItem(
   }
 }
 
+async function handleBulkDeleteInventoryItems(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { sheetRows?: unknown };
+  const rawRows = Array.isArray(body.sheetRows) ? body.sheetRows : [];
+  const requestedRows = Array.from(
+    new Set(
+      rawRows
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 2)
+    )
+  );
+
+  if (requestedRows.length === 0) {
+    res.status(400).json({
+      error: 'Selecione pelo menos 1 item válido da aba Estoque_Custos para excluir.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+
+    const userNorm = user.usuario.trim().toLowerCase();
+    const requestedSet = new Set(requestedRows);
+    const ownedRowsToDelete = existingRows
+      .filter(
+        (r) =>
+          String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+          requestedSet.has(Number(r.__sheetRow))
+      )
+      .map((r) => Number(r.__sheetRow));
+
+    if (ownedRowsToDelete.length === 0) {
+      res.status(404).json({
+        error: 'Nenhum dos itens selecionados pertence à sua conta na aba Estoque_Custos.',
+      });
+      return;
+    }
+
+    const deletedCount = await deleteSheetRowsDescending(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      ownedRowsToDelete
+    );
+
+    const refreshedRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    res.status(200).json({
+      ok: true,
+      deletedCount,
+      items: mapInventorySheetRowsForUser(refreshedRows, user.usuario),
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao excluir itens selecionados em Estoque_Custos.',
+    });
+  }
+}
+
 async function handleInventoryThermometer(
   req: AuthenticatedRequest,
   res: Response
@@ -8955,14 +9346,17 @@ async function handleInventoryThermometer(
   const rawItems = Array.isArray(body.items) ? body.items : [];
   const cleanItems = rawItems
     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
-    .slice(0, 25)
+    .slice(0, 45)
     .map((x) => ({
       sku: String(x.sku || '').trim(),
       titulo: String(x.titulo || '').trim(),
       categoria: String(x.categoria || '').trim(),
       precoReferencia: Math.max(0, Number(x.precoReferencia) || 0),
-      pesoKg: Math.max(0.1, Number(x.pesoKg) || 1),
+      custoCompra: Math.max(0, Number(x.custoCompra) || 0),
+      pesoKg: Math.max(0.05, Number(x.pesoKg) || 1),
+      estoqueAtual: Math.max(0, Math.round(Number(x.estoqueAtual) || 0)),
       margemRealPct: Number(x.margemRealPct) || 0,
+      lucroUnitarioReal: Number(x.lucroUnitarioReal) || 0,
     }))
     .filter((x) => x.titulo.length >= 2);
 
@@ -9001,80 +9395,150 @@ async function handleInventoryThermometer(
   const overrides: InventoryThermometerOverride[] = [];
 
   if (ai) {
-    const listText = cleanItems
-      .slice(0, 15)
-      .map(
-        (it, i) =>
-          `${i + 1}. SKU="${it.sku}" | Título="${it.titulo}" | Categoria=${it.categoria} | Preço=R$${it.precoReferencia.toFixed(2)} | Peso=${it.pesoKg}kg | Margem=${it.margemRealPct.toFixed(1)}% | SinalLive=${liveDemandSignals[it.sku || it.titulo] ?? 'calibrar'}`
-      )
-      .join('\n');
+    for (let offset = 0; offset < cleanItems.length; offset += 15) {
+      const batch = cleanItems.slice(offset, offset + 15);
+      const listText = batch
+        .map(
+          (it, i) =>
+            `${offset + i + 1}. SKU="${it.sku}" | Título="${it.titulo}" | Categoria=${it.categoria} | Preço=R$${it.precoReferencia.toFixed(2)} | Custo=R$${it.custoCompra.toFixed(2)} | LucroUnit=R$${it.lucroUnitarioReal.toFixed(2)} (${it.margemRealPct.toFixed(1)}%) | Peso=${it.pesoKg}kg | Estoque=${it.estoqueAtual}un | SinalLive=${liveDemandSignals[it.sku || it.titulo] ?? 'calibrar'}`
+        )
+        .join('\n');
 
-    const prompt = `
-Analise a intensidade atual de pesquisas nos marketplaces brasileiros (Mercado Livre BR, Shopee BR e Magalu BR) para estes produtos em estoque:
+      const prompt = `
+Analise INDIVIDUALMENTE cada um dos produtos abaixo nos marketplaces brasileiros (Mercado Livre BR, Shopee BR e Magalu BR):
 ${listText}
 
-Para cada item, retorne:
-- "skuOrTitle": exatamente o SKU ou Título informado
-- "intensidadeBusca": número inteiro de 30 a 98 representando a demanda de buscas atuais no Brasil
+REGRAS ESTRITAS (LEIA COM ATENÇÃO):
+1. É TERMINANTEMENTE PROIBIDO repetir ou copiar o mesmo texto entre SKUs diferentes! Cada item deve ter recomendação única baseada no SEU título, categoria, peso (${batch[0]?.pesoKg ?? 1}kg etc.), ticket em R$ e margem %.
+2. Para cada item, retorne um objeto JSON com:
+- "skuOrTitle": exatamente o SKU informado (ex: "${batch[0]?.sku || batch[0]?.titulo}")
+- "intensidadeBusca": número inteiro de 30 a 98 refletindo a intensidade atual de pesquisas no Brasil para esse produto específico
 - "canalSugerido": exatamente um de ["Mercado Livre Ads", "Shopee Ads", "Magalu Ads", "Otimizar Oferta Antes"]
-- "motivoBusca": justificativa objetiva em 1 frase
-- "ideiasInovacao": array com 2 ideias práticas de inovação de anúncio (ex: kit/combo, foto comparativa, variação, palavra-chave técnica)
+- "motivoBusca": texto EXCLUSIVO deste SKU informando: (a) a plataforma ideal e tipo de campanha recomendada (ex: ML Product Ads Busca Exata + Full; Shopee Ads c/ Cupom e Descoberta; Magalu Ads Vitrine) e (b) justificativa prática ligando o ticket R$, peso e margem deste produto exato
+- "ideiasInovacao": array com 2 ações EXCLUSIVAS e concretas para ESTE produto exato (ex: kit econômico de X unidades, variação de sabor/tamanho, brinde complementar compatível com o uso real do produto ou destaque técnico para ganhar Buy Box)
 
-Responda EXCLUSIVAMENTE com um array JSON válido (pt-BR).
+Responda EXCLUSIVAMENTE com um array JSON válido (pt-BR) contendo ${batch.length} objetos.
 `.trim();
 
-    try {
-      const { response } = await generateGeminiContentWithCascade(ai, {
-        contents: prompt,
-        systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
-      });
-      const parsedArr = extractJsonArrayFromText(response.text || '');
-      for (const entry of parsedArr) {
-        if (!entry || typeof entry !== 'object') continue;
-        const obj = entry as Record<string, unknown>;
-        const skuOrTitle = String(obj.skuOrTitle || '').trim();
-        if (!skuOrTitle) continue;
-        const rawCanal = String(obj.canalSugerido || '').trim();
-        const canalSugerido: AdsBoostChannel | undefined =
-          rawCanal === 'Mercado Livre Ads' ||
-          rawCanal === 'Shopee Ads' ||
-          rawCanal === 'Magalu Ads' ||
-          rawCanal === 'Otimizar Oferta Antes'
-            ? rawCanal
-            : undefined;
-        const ideias = Array.isArray(obj.ideiasInovacao)
-          ? obj.ideiasInovacao
-              .map((s) => String(s || '').trim())
-              .filter(Boolean)
-              .slice(0, 3)
-          : undefined;
-        overrides.push({
-          skuOrTitle,
-          intensidadeBusca: Math.max(
-            25,
-            Math.min(98, Math.round(Number(obj.intensidadeBusca) || 68))
-          ),
-          canalSugerido,
-          motivoBusca: String(obj.motivoBusca || '').trim() || undefined,
-          ideiasInovacao: ideias,
+      try {
+        const { response } = await generateGeminiContentWithCascade(ai, {
+          contents: prompt,
+          systemInstruction: BRAZIL_AI_SYSTEM_INSTRUCTION,
         });
+        const parsedArr = extractJsonArrayFromText(response.text || '');
+        for (const entry of parsedArr) {
+          if (!entry || typeof entry !== 'object') continue;
+          const obj = entry as Record<string, unknown>;
+          const skuOrTitle = String(obj.skuOrTitle || '').trim();
+          if (!skuOrTitle) continue;
+          const rawCanal = String(obj.canalSugerido || '').trim();
+          const canalSugerido: AdsBoostChannel | undefined =
+            rawCanal === 'Mercado Livre Ads' ||
+            rawCanal === 'Shopee Ads' ||
+            rawCanal === 'Magalu Ads' ||
+            rawCanal === 'Otimizar Oferta Antes'
+              ? rawCanal
+              : undefined;
+          const ideias = Array.isArray(obj.ideiasInovacao)
+            ? obj.ideiasInovacao
+                .map((s) => String(s || '').trim())
+                .filter(Boolean)
+                .slice(0, 3)
+            : undefined;
+          overrides.push({
+            skuOrTitle,
+            intensidadeBusca: Math.max(
+              25,
+              Math.min(98, Math.round(Number(obj.intensidadeBusca) || 68))
+            ),
+            canalSugerido,
+            motivoBusca: String(obj.motivoBusca || '').trim() || undefined,
+            ideiasInovacao: ideias,
+          });
+        }
+      } catch {
+        // Segue com fallback individualizado abaixo
       }
-    } catch {
-      // Fallback para sinais ao vivo abaixo
     }
   }
 
+  // Garante individualização estrita (zero textos duplicados) e cobre todos os SKUs enviados
+  const usedReasons = new Set<string>();
+  const usedFirstIdeas = new Set<string>();
+
+  const buildUniqueReasonForSku = (
+    it: (typeof cleanItems)[number],
+    canal: AdsBoostChannel
+  ): string => {
+    const shortTitle = it.titulo.split(/\s+/).slice(0, 4).join(' ');
+    if (canal === 'Otimizar Oferta Antes') {
+      return `"${shortTitle}" (${it.sku}) opera a R$ ${it.precoReferencia.toFixed(2)} com margem de ${it.margemRealPct.toFixed(1)}% (R$ ${it.lucroUnitarioReal.toFixed(2)}/un.). Ajuste preço ou crie kit antes de investir em Ads.`;
+    }
+    if (canal === 'Shopee Ads') {
+      return `Ative Shopee Ads (Busca + Cupom de Descoberta) para "${shortTitle}" (${it.sku}): ticket R$ ${it.precoReferencia.toFixed(2)} e ${it.pesoKg}kg favorecem conversão rápida das ${it.estoqueAtual} un.`;
+    }
+    if (canal === 'Magalu Ads') {
+      return `Use Magalu Ads (Vitrine Patrocinada + Magalu Entregas) em "${shortTitle}" (${it.sku}): frete para ${it.pesoKg}kg e lucro de R$ ${it.lucroUnitarioReal.toFixed(2)}/un. protegem sua margem em ${it.categoria}.`;
+    }
+    return `Rode Mercado Livre Product Ads (Busca Exata + Full) para "${shortTitle}" (${it.sku}): ticket de R$ ${it.precoReferencia.toFixed(2)} em ${it.categoria} entrega ACOS saudável com ${it.margemRealPct.toFixed(1)}% de margem.`;
+  };
+
+  const buildUniqueIdeasForSku = (it: (typeof cleanItems)[number]): string[] => {
+    const shortTitle = it.titulo.split(/\s+/).slice(0, 4).join(' ');
+    const kitCount = it.precoReferencia < 45 ? 3 : 2;
+    return [
+      `Monte Kit c/ ${kitCount}x de "${shortTitle}" (${it.sku}) na faixa de R$ ${(it.precoReferencia * kitCount * 0.93).toFixed(2)} para diluir taxa fixa e ganhar destaque de frete grátis.`,
+      `Crie variação exclusiva de embalagem/brinde para "${shortTitle}" (${it.pesoKg}kg) destacando rendimento e garantia com Nota Fiscal para dominar a Buy Box em ${it.categoria}.`,
+    ];
+  };
+
   for (const it of cleanItems) {
     const key = it.sku || it.titulo;
-    if (!overrides.some((o) => o.skuOrTitle === key || o.skuOrTitle === it.titulo)) {
-      const liveScore = liveDemandSignals[key];
-      if (typeof liveScore === 'number') {
-        overrides.push({
-          skuOrTitle: key,
-          intensidadeBusca: liveScore,
-        });
-      }
+    let existing = overrides.find(
+      (o) =>
+        o.skuOrTitle.toLowerCase() === key.toLowerCase() ||
+        o.skuOrTitle.toLowerCase() === it.titulo.toLowerCase()
+    );
+    const defaultCanal: AdsBoostChannel =
+      it.margemRealPct < 6
+        ? 'Otimizar Oferta Antes'
+        : it.precoReferencia < 85 && it.pesoKg <= 2.5
+          ? 'Shopee Ads'
+          : it.pesoKg >= 5 && it.precoReferencia >= 160
+            ? 'Magalu Ads'
+            : 'Mercado Livre Ads';
+
+    if (!existing) {
+      existing = {
+        skuOrTitle: key,
+        intensidadeBusca:
+          liveDemandSignals[key] ??
+          Math.max(
+            38,
+            Math.min(
+              95,
+              Math.round(52 + Math.min(22, it.margemRealPct) + (it.estoqueAtual >= 15 ? 8 : 0))
+            )
+          ),
+        canalSugerido: defaultCanal,
+        motivoBusca: buildUniqueReasonForSku(it, defaultCanal),
+        ideiasInovacao: buildUniqueIdeasForSku(it),
+      };
+      overrides.push(existing);
     }
+
+    const effectiveCanal = existing.canalSugerido || defaultCanal;
+    const normReason = (existing.motivoBusca || '').trim().toLowerCase();
+    if (!normReason || usedReasons.has(normReason)) {
+      existing.motivoBusca = buildUniqueReasonForSku(it, effectiveCanal);
+    }
+    usedReasons.add((existing.motivoBusca || '').trim().toLowerCase());
+
+    const firstIdea = (existing.ideiasInovacao?.[0] || '').trim().toLowerCase();
+    if (!firstIdea || usedFirstIdeas.has(firstIdea)) {
+      existing.ideiasInovacao = buildUniqueIdeasForSku(it);
+    }
+    usedFirstIdeas.add((existing.ideiasInovacao?.[0] || '').trim().toLowerCase());
   }
 
   res.status(200).json({
@@ -9774,6 +10238,7 @@ DIRETRIZES DA RESPOSTA (100% PT-BR, MOEDA R$, MARKETPLACES BRASIL):
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
+  app.use('/api/inventory/parse-pdf', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -9815,8 +10280,10 @@ async function startServer(): Promise<void> {
   app.post('/api/ad-rescue/analyze', requireAuth, handleAdRescueAnalyze);
   app.get('/api/inventory', requireAuth, handleGetInventory);
   app.post('/api/inventory', requireAuth, handleCreateInventoryItem);
+  app.post('/api/inventory/parse-pdf', requireAuth, handleParseInventoryPdf);
   app.post('/api/inventory/import', requireAuth, handleImportInventory);
   app.put('/api/inventory', requireAuth, handleUpdateInventoryItem);
+  app.delete('/api/inventory/bulk', requireAuth, handleBulkDeleteInventoryItems);
   app.delete('/api/inventory', requireAuth, handleDeleteInventoryItem);
   app.post('/api/inventory/thermometer', requireAuth, handleInventoryThermometer);
   app.post('/api/pricing/help', requireAuth, handleHelpMePrice);

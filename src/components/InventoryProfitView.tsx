@@ -1,7 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
+  BadgeDollarSign,
   Boxes,
+  Check,
   CheckCircle2,
+  CheckSquare,
+  Copy,
   Download,
   ExternalLink,
   Flame,
@@ -13,10 +18,12 @@ import {
   Plus,
   Search,
   Sparkles,
+  Square,
   Thermometer,
   Trash2,
   TrendingUp,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -26,9 +33,12 @@ import {
   formatBrl,
   isAllowedBrazilMarketplaceUrl,
   parseInventoryCsvText,
+  parseInventoryRowsMatrix,
   safeFetchJson,
+  type AdFactoryStrategyOutput,
   type AdsBoostChannel,
   type CatalogAuditBreakdown,
+  type HelpMePriceAdviceResult,
   type InventoryCostItem,
   type InventoryProfitInsight,
   type InventoryThermometerOverride,
@@ -36,6 +46,7 @@ import {
   type MonitoredListing,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
+import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 
 export interface InventoryToPricePrefill {
   itemId: string;
@@ -54,6 +65,7 @@ interface InventoryProfitViewProps {
   catalogAudits: CatalogAuditBreakdown[];
   onInventoryUpdated: (items: InventoryCostItem[]) => void;
   onSendToPricing: (prefill: InventoryToPricePrefill) => void;
+  onSendToFactory?: (prefill: FactoryPrefillPayload) => void;
 }
 
 function getChannelBadgeClasses(canal: AdsBoostChannel): string {
@@ -102,6 +114,16 @@ function getThermometerStyle(nivel: InventoryProfitInsight['termometroNivel']): 
   };
 }
 
+function decodeCsvArrayBuffer(buffer: ArrayBuffer): string {
+  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try {
+    return new TextDecoder('windows-1252').decode(buffer);
+  } catch {
+    return utf8;
+  }
+}
+
 export function InventoryProfitView({
   authToken,
   usuario,
@@ -110,6 +132,7 @@ export function InventoryProfitView({
   catalogAudits,
   onInventoryUpdated,
   onSendToPricing,
+  onSendToFactory,
 }: InventoryProfitViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -129,6 +152,11 @@ export function InventoryProfitView({
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [csvPasteText, setCsvPasteText] = useState('');
 
+  // Seleção em massa e exclusão
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
   // Modal adicionar / editar item manual
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingSheetRow, setEditingSheetRow] = useState<number | null>(null);
@@ -145,6 +173,22 @@ export function InventoryProfitView({
   const [formUrl, setFormUrl] = useState('');
   const [savingItem, setSavingItem] = useState(false);
   const [deletingRow, setDeletingRow] = useState<number | null>(null);
+
+  // Gaveta / Modal Rápido Otimizar Oferta
+  const [optimizeInsight, setOptimizeInsight] =
+    useState<InventoryProfitInsight | null>(null);
+  const [optTituloBase, setOptTituloBase] = useState('');
+  const [optCusto, setOptCusto] = useState('');
+  const [optPeso, setOptPeso] = useState('');
+  const [optImposto, setOptImposto] = useState('');
+  const [optPrecoAtual, setOptPrecoAtual] = useState('');
+  const [optLoading, setOptLoading] = useState(false);
+  const [optError, setOptError] = useState('');
+  const [optStrategy, setOptStrategy] =
+    useState<AdFactoryStrategyOutput | null>(null);
+  const [optPricing, setOptPricing] =
+    useState<HelpMePriceAdviceResult | null>(null);
+  const [optCopiedKey, setOptCopiedKey] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'error';
@@ -179,6 +223,61 @@ export function InventoryProfitView({
       );
     });
   }, [insights, searchTerm, catalogFilter, adsFilter]);
+
+  const validFilteredIds = useMemo(
+    () => filteredInsights.map((r) => r.item.id),
+    [filteredInsights]
+  );
+
+  const selectedVisibleCount = useMemo(
+    () =>
+      filteredInsights.filter((r) => selectedIds.has(r.item.id)).length,
+    [filteredInsights, selectedIds]
+  );
+
+  const selectedSheetRows = useMemo(
+    () =>
+      insights
+        .filter(
+          (r) =>
+            selectedIds.has(r.item.id) &&
+            typeof r.item.sheetRow === 'number' &&
+            r.item.sheetRow >= 2
+        )
+        .map((r) => r.item.sheetRow as number),
+    [insights, selectedIds]
+  );
+
+  const allFilteredSelected =
+    validFilteredIds.length > 0 &&
+    selectedVisibleCount === validFilteredIds.length;
+
+  const toggleSelectItem = (id: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleToggleSelectAll = () => {
+    setConfirmBulkDelete(false);
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of validFilteredIds) next.delete(id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of validFilteredIds) next.add(id);
+        return next;
+      });
+    }
+  };
 
   const kpis = useMemo(() => {
     const totalCustoEstoque = insights.reduce(
@@ -267,12 +366,14 @@ export function InventoryProfitView({
     URL.revokeObjectURL(url);
   };
 
-  const runCsvImport = async (rawText: string) => {
-    const previewParsed = parseInventoryCsvText(rawText, usuario);
-    if (previewParsed.length === 0) {
+  const sendParsedItemsToServer = async (
+    parsedItems: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>>,
+    sourceLabel: string
+  ) => {
+    if (parsedItems.length === 0) {
       setFeedback({
         type: 'error',
-        text: 'Não foi possível identificar produtos válidos no CSV/Planilha. Use o modelo de colunas SKU, Titulo, Estoque_Atual e Custo_Compra.',
+        text: 'Não foi possível identificar produtos válidos na planilha. Confira colunas como SKU/Código, Título/Produto, Estoque, Custo Unitário, Peso e Preço.',
       });
       return;
     }
@@ -293,7 +394,7 @@ export function InventoryProfitView({
           Authorization: `Bearer ${authToken}`,
           'Accept-Language': 'pt-BR,pt;q=0.9',
         },
-        body: JSON.stringify({ csvText: rawText }),
+        body: JSON.stringify({ items: parsedItems }),
       });
 
       const data = res.data || {};
@@ -308,11 +409,12 @@ export function InventoryProfitView({
       }
 
       onInventoryUpdated(data.items);
+      setSelectedIds(new Set());
       setPasteModalOpen(false);
       setCsvPasteText('');
       setFeedback({
         type: 'ok',
-        text: `Planilha sincronizada com Estoque_Custos: ${data.importedCount ?? 0} novo(s) e ${data.updatedCount ?? 0} atualizado(s).`,
+        text: `${sourceLabel} sincronizado com Estoque_Custos: ${data.importedCount ?? 0} novo(s) e ${data.updatedCount ?? 0} atualizado(s) (${parsedItems.length} lido(s)).`,
       });
     } catch {
       setFeedback({
@@ -324,16 +426,102 @@ export function InventoryProfitView({
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const runCsvImport = async (rawText: string) => {
+    const parsed = parseInventoryCsvText(rawText, usuario);
+    await sendParsedItemsToServer(parsed, 'CSV/Planilha');
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      void runCsvImport(text);
-    };
-    reader.readAsText(file, 'utf-8');
+
+    const fileName = file.name.toLowerCase();
+    try {
+      const buffer = await file.arrayBuffer();
+
+      if (fileName.endsWith('.pdf')) {
+        if (buffer.byteLength > 10 * 1024 * 1024) {
+          setFeedback({
+            type: 'error',
+            text: 'O arquivo PDF excede o limite máximo de 10 MB para leitura segura.',
+          });
+          return;
+        }
+        setImportingCsv(true);
+        setFeedback(null);
+        const bytes = new Uint8Array(buffer);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const base64Data = btoa(binary);
+        const pdfRes = await safeFetchJson<{
+          ok?: boolean;
+          items?: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>>;
+          source?: string;
+          error?: string;
+        }>('/api/inventory/parse-pdf', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+          body: JSON.stringify({
+            fileName: file.name,
+            base64Data,
+          }),
+        });
+        const pdfData = pdfRes.data || {};
+        if (!pdfRes.ok || !Array.isArray(pdfData.items) || pdfData.items.length === 0) {
+          setImportingCsv(false);
+          setFeedback({
+            type: 'error',
+            text:
+              pdfRes.error ||
+              'Não foi possível extrair produtos válidos deste PDF. Verifique se possui texto selecionável.',
+          });
+          return;
+        }
+        await sendParsedItemsToServer(
+          pdfData.items,
+          pdfData.source ? `${pdfData.source} (${file.name})` : `PDF (${file.name})`
+        );
+        return;
+      }
+
+      if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
+        const workbook = XLSX.read(buffer, { type: 'array' });
+        let parsedExcel: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
+        for (const sheetName of workbook.SheetNames) {
+          const sheet = workbook.Sheets[sheetName];
+          if (!sheet) continue;
+          const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+            header: 1,
+            raw: true,
+            defval: '',
+          });
+          const candidate = parseInventoryRowsMatrix(matrix, usuario);
+          if (candidate.length > parsedExcel.length) {
+            parsedExcel = candidate;
+          }
+        }
+        await sendParsedItemsToServer(parsedExcel, `Excel (${file.name})`);
+        return;
+      }
+
+      // .csv / .tsv / .txt com suporte a vírgula, ponto-e-vírgula, UTF-8 e Windows-1252
+      const decodedText = decodeCsvArrayBuffer(buffer);
+      const parsedCsv = parseInventoryCsvText(decodedText, usuario);
+      await sendParsedItemsToServer(parsedCsv, `Arquivo (${file.name})`);
+    } catch {
+      setImportingCsv(false);
+      setFeedback({
+        type: 'error',
+        text: `Não foi possível ler o arquivo "${file.name}". Verifique se é um .xlsx, .xls, .csv ou .pdf válido.`,
+      });
+    }
   };
 
   const openCreateModal = () => {
@@ -466,6 +654,11 @@ export function InventoryProfitView({
         });
         return;
       }
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
       onInventoryUpdated(data.items);
       setFeedback({
         type: 'ok',
@@ -478,6 +671,52 @@ export function InventoryProfitView({
       });
     } finally {
       setDeletingRow(null);
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (selectedSheetRows.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    setFeedback(null);
+    try {
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        deletedCount?: number;
+        items?: InventoryCostItem[];
+        error?: string;
+      }>('/api/inventory/bulk', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        body: JSON.stringify({ sheetRows: selectedSheetRows }),
+      });
+      const data = res.data || {};
+      if (!res.ok || !Array.isArray(data.items)) {
+        setFeedback({
+          type: 'error',
+          text:
+            res.error ||
+            'Não foi possível excluir em massa os itens selecionados de Estoque_Custos.',
+        });
+        return;
+      }
+      onInventoryUpdated(data.items);
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+      setFeedback({
+        type: 'ok',
+        text: `${data.deletedCount ?? selectedSheetRows.length} item(ns) excluído(s) de uma vez da aba Estoque_Custos (@${usuario}).`,
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Erro de conexão ao excluir itens selecionados em massa.',
+      });
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -499,13 +738,16 @@ export function InventoryProfitView({
           'Accept-Language': 'pt-BR,pt;q=0.9',
         },
         body: JSON.stringify({
-          items: insights.slice(0, 20).map((row) => ({
+          items: insights.slice(0, 45).map((row) => ({
             sku: row.item.sku,
             titulo: row.item.titulo,
             categoria: row.item.categoria,
             precoReferencia: row.precoReferencia,
+            custoCompra: row.item.custoCompra,
             pesoKg: row.item.pesoKg,
+            estoqueAtual: row.item.estoqueAtual,
             margemRealPct: row.margemRealPct,
+            lucroUnitarioReal: row.lucroUnitarioReal,
           })),
         }),
       });
@@ -523,7 +765,7 @@ export function InventoryProfitView({
       setThermometerUpdatedBr(data.refreshedAtBr || '');
       setFeedback({
         type: 'ok',
-        text: `Termômetro de Impulsionamento calibrado com buscas atuais no Brasil (${data.overrides.length} itens analisados).`,
+        text: `Termômetro de Impulsionamento atualizado individualmente para ${data.overrides.length} SKU(s) via gemini-2.5-flash-lite.`,
       });
     } catch {
       setFeedback({
@@ -535,9 +777,111 @@ export function InventoryProfitView({
     }
   };
 
+  const runOfferOptimization = async (params: {
+    insight: InventoryProfitInsight;
+    titulo: string;
+    custo: number;
+    peso: number;
+    imposto: number;
+    precoRef: number;
+  }) => {
+    setOptLoading(true);
+    setOptError('');
+    try {
+      const [factoryRes, pricingRes] = await Promise.all([
+        safeFetchJson<{
+          strategy?: AdFactoryStrategyOutput;
+          error?: string;
+        }>('/api/ad-factory/generate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+          body: JSON.stringify({
+            produto: params.titulo,
+            faixaPreco: formatBrl(params.precoRef),
+            custo: params.custo,
+            tom: 'Profissional',
+            garantiasBrindes: 'Nota Fiscal + Envio Imediato Brasil',
+            fichaTecnica: `${params.titulo} | Categoria: ${params.insight.item.categoria} | Peso: ${params.peso}kg | SKU: ${params.insight.item.sku}`,
+            linkConcorrente: params.insight.matchedListingUrl || '',
+          }),
+        }),
+        safeFetchJson<{
+          advice?: HelpMePriceAdviceResult;
+          error?: string;
+        }>('/api/pricing/help', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+          body: JSON.stringify({
+            produto: params.titulo,
+            custoCompra: Math.max(0.5, params.custo),
+            pesoKg: Math.max(0.05, params.peso),
+            impostoPct: params.imposto,
+            margemAlvoPct: 18,
+          }),
+        }),
+      ]);
+
+      if (factoryRes.ok && factoryRes.data?.strategy) {
+        setOptStrategy(factoryRes.data.strategy);
+      } else if (!factoryRes.ok) {
+        setOptError(
+          factoryRes.error || 'Não foi possível gerar título e descrição agora.'
+        );
+      }
+      if (pricingRes.ok && pricingRes.data?.advice) {
+        setOptPricing(pricingRes.data.advice);
+      }
+    } catch {
+      setOptError('Erro de comunicação ao otimizar oferta deste SKU.');
+    } finally {
+      setOptLoading(false);
+    }
+  };
+
+  const openOptimizeDrawer = (row: InventoryProfitInsight) => {
+    setOptimizeInsight(row);
+    setOptTituloBase(row.item.titulo);
+    setOptCusto(String(row.item.custoCompra));
+    setOptPeso(String(row.item.pesoKg));
+    setOptImposto(String(row.item.impostoPct));
+    setOptPrecoAtual(String(row.precoReferencia));
+    setOptStrategy(null);
+    setOptPricing(null);
+    setOptError('');
+    setOptCopiedKey(null);
+    void runOfferOptimization({
+      insight: row,
+      titulo: row.item.titulo,
+      custo: row.item.custoCompra,
+      peso: row.item.pesoKg,
+      imposto: row.item.impostoPct,
+      precoRef: row.precoReferencia,
+    });
+  };
+
+  const handleCopyOpt = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setOptCopiedKey(key);
+      setTimeout(() => {
+        setOptCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      setOptCopiedKey(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Barra de Ações: Importação / Exportação + Calibração de Termômetro */}
+      {/* Barra de Ações: Importação Excel/CSV + Exportação + Termômetro */}
       <section className="glass-card rounded-2xl p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
@@ -545,9 +889,10 @@ export function InventoryProfitView({
               Gestão de Estoque_Custos & Cruzamento com Catálogo Ativo
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Importe sua planilha CSV/Excel de compras e saldo. O sistema cruza
-              com seus anúncios ativos para calcular Lucro Real, Potencial de
-              Ranqueamento e onde impulsionar cada item (ML, Shopee ou Magalu Ads).
+              Importe sua planilha Excel (.xlsx/.xls), CSV (.csv/.tsv) ou PDF
+              (.pdf) de compras e saldo. O sistema lê automaticamente colunas em
+              português (SKU, Título, Custo Unitário, Peso em g/kg, Estoque e
+              Preço) e calcula lucro real e onde impulsionar cada item.
             </p>
           </div>
 
@@ -555,14 +900,15 @@ export function InventoryProfitView({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.tsv,.txt"
-              onChange={handleFileChange}
+              accept=".xlsx,.xls,.csv,.tsv,.txt,.pdf"
+              onChange={(e) => void handleFileChange(e)}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={importingCsv}
+              data-testid="import-excel-csv-btn"
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap"
             >
               {importingCsv ? (
@@ -570,7 +916,7 @@ export function InventoryProfitView({
               ) : (
                 <Upload className="h-3.5 w-3.5" />
               )}
-              Importar CSV / Excel
+              Importar Excel / CSV / PDF
             </button>
 
             <button
@@ -612,6 +958,7 @@ export function InventoryProfitView({
               type="button"
               onClick={() => void handleCalibrateThermometer()}
               disabled={calibrating || insights.length === 0}
+              data-testid="calibrate-thermometer-btn"
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-50 whitespace-nowrap"
             >
               {calibrating ? (
@@ -620,7 +967,7 @@ export function InventoryProfitView({
                 <Thermometer className="h-3.5 w-3.5" />
               )}
               {calibrating
-                ? 'Medindo Buscas BR...'
+                ? 'Analisando SKUs (IA)...'
                 : 'Atualizar Termômetro de Pesquisas'}
             </button>
           </div>
@@ -640,26 +987,54 @@ export function InventoryProfitView({
         )}
       </section>
 
-      {/* 4 KPIs Consolidados */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* 5 KPIs Consolidados com Somas Exatas */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="glass-card rounded-2xl p-4">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Capital em Estoque (Custo)</span>
-            <DataOriginBadge origin="leitura_direta" detail="Estoque_Custos" />
+            <span>Total de Unidades Físicas</span>
+            <DataOriginBadge origin="leitura_direta" detail="Soma Exata" />
           </div>
-          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-slate-50">
-            <span>{formatBrl(kpis.totalCustoEstoque)}</span>
+          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-white">
+            <span>{kpis.totalUnidades.toLocaleString('pt-BR')} un.</span>
             <Boxes className="h-4 w-4 text-sky-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            {kpis.totalItens} SKUs · {kpis.totalUnidades} unidades físicas
+            {kpis.totalItens} SKUs · {kpis.vinculados}/{kpis.totalItens} no catálogo
+          </p>
+        </div>
+
+        <div className="glass-card rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+            <span>Capital Investido em Estoque</span>
+            <DataOriginBadge origin="leitura_direta" detail="Estoque_Custos" />
+          </div>
+          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-sky-300">
+            <span>{formatBrl(kpis.totalCustoEstoque)}</span>
+            <BadgeDollarSign className="h-4 w-4 text-sky-400" />
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Soma exata (custo unit. × unidades)
+          </p>
+        </div>
+
+        <div className="glass-card rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+            <span>Valor Total de Referência de Venda</span>
+            <DataOriginBadge origin="leitura_direta" detail="Ref. Venda" />
+          </div>
+          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-slate-50">
+            <span>{formatBrl(kpis.totalFaturamentoPotencial)}</span>
+            <Link2 className="h-4 w-4 text-emerald-400" />
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Potencial bruto (preço ref. × estoque)
           </p>
         </div>
 
         <div className="glass-card rounded-2xl p-4">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
             <span>Lucro Real do Estoque</span>
-            <DataOriginBadge origin="estimativa" detail="Margem Liquida" />
+            <DataOriginBadge origin="estimativa" detail="Margem Líquida" />
           </div>
           <div
             className={`font-tabular mt-2 flex items-center justify-between text-2xl font-bold ${
@@ -670,23 +1045,7 @@ export function InventoryProfitView({
             <TrendingUp className="h-4 w-4 text-emerald-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Potencial bruto: {formatBrl(kpis.totalFaturamentoPotencial)}
-          </p>
-        </div>
-
-        <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Cruzados c/ Catálogo Ativo</span>
-            <DataOriginBadge origin="leitura_direta" detail="Catalogo_Lojas" />
-          </div>
-          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-slate-50">
-            <span>
-              {kpis.vinculados} / {kpis.totalItens}
-            </span>
-            <Link2 className="h-4 w-4 text-sky-400" />
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            {kpis.totalItens - kpis.vinculados} item(ns) aguardando anúncio ativo
+            Líquido após comissão, frete e impostos
           </p>
         </div>
 
@@ -706,48 +1065,122 @@ export function InventoryProfitView({
         </div>
       </section>
 
-      {/* Filtros */}
-      <section className="glass-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Filtrar por SKU, produto, categoria ou canal Ads..."
-            className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/80 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-          />
+      {/* Filtros + Seleção Tudo & Exclusão em Massa */}
+      <section className="glass-card space-y-3 rounded-2xl p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Filtrar por SKU, produto, categoria ou canal Ads..."
+              className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/80 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={catalogFilter}
+              onChange={(e) =>
+                setCatalogFilter(
+                  e.target.value as 'todos' | 'vinculados' | 'sem_vinculo'
+                )
+              }
+              className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs text-slate-200 focus:border-sky-400 focus:outline-none"
+            >
+              <option value="todos">Todos os Itens</option>
+              <option value="vinculados">Cruzados c/ Catálogo Ativo</option>
+              <option value="sem_vinculo">Sem Vínculo Ativo</option>
+            </select>
+
+            <select
+              value={adsFilter}
+              onChange={(e) =>
+                setAdsFilter(e.target.value as 'todos' | AdsBoostChannel)
+              }
+              className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs text-slate-200 focus:border-sky-400 focus:outline-none"
+            >
+              <option value="todos">Todos os Canais Ads</option>
+              <option value="Mercado Livre Ads">Mercado Livre Ads</option>
+              <option value="Shopee Ads">Shopee Ads</option>
+              <option value="Magalu Ads">Magalu Ads</option>
+              <option value="Otimizar Oferta Antes">Otimizar Oferta Antes</option>
+            </select>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={catalogFilter}
-            onChange={(e) =>
-              setCatalogFilter(
-                e.target.value as 'todos' | 'vinculados' | 'sem_vinculo'
-              )
-            }
-            className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs text-slate-200 focus:border-sky-400 focus:outline-none"
-          >
-            <option value="todos">Todos os Itens</option>
-            <option value="vinculados">Cruzados c/ Catálogo Ativo</option>
-            <option value="sem_vinculo">Sem Vínculo Ativo</option>
-          </select>
+        {/* Barra de Seleção em Massa no Topo da Lista */}
+        {filteredInsights.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#334155]/70 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleSelectAll}
+                data-testid="select-all-inventory-btn"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[#334155] bg-slate-900/85 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400 hover:text-sky-300"
+              >
+                {allFilteredSelected ? (
+                  <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
+                ) : (
+                  <Square className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                {allFilteredSelected
+                  ? '☑️ Desmarcar Todos'
+                  : '☑️ Selecionar Tudo'}
+              </button>
 
-          <select
-            value={adsFilter}
-            onChange={(e) =>
-              setAdsFilter(e.target.value as 'todos' | AdsBoostChannel)
-            }
-            className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs text-slate-200 focus:border-sky-400 focus:outline-none"
-          >
-            <option value="todos">Todos os Canais Ads</option>
-            <option value="Mercado Livre Ads">Mercado Livre Ads</option>
-            <option value="Shopee Ads">Shopee Ads</option>
-            <option value="Magalu Ads">Magalu Ads</option>
-            <option value="Otimizar Oferta Antes">Otimizar Oferta Antes</option>
-          </select>
-        </div>
+              <span className="font-tabular text-xs text-slate-400">
+                {selectedIds.size > 0
+                  ? `${selectedIds.size} selecionado(s)`
+                  : `${filteredInsights.length} produto(s) na lista`}
+              </span>
+            </div>
+
+            {selectedIds.size > 0 && (
+              <div className="flex items-center gap-2">
+                {!confirmBulkDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(true)}
+                    disabled={bulkDeleting}
+                    data-testid="bulk-delete-inventory-btn"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    🗑️ Excluir Selecionados ({selectedIds.size})
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/60 px-3 py-1">
+                    <span className="text-xs font-medium text-rose-200">
+                      Apagar {selectedSheetRows.length} de @{usuario}?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkDeleteSelected()}
+                      disabled={bulkDeleting}
+                      data-testid="confirm-bulk-delete-inventory-btn"
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-rose-400 disabled:opacity-50"
+                    >
+                      {bulkDeleting && (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      )}
+                      Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkDelete(false)}
+                      disabled={bulkDeleting}
+                      className="rounded-lg border border-slate-600 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Lista de Cards Analíticos por SKU */}
@@ -761,7 +1194,7 @@ export function InventoryProfitView({
           </h3>
           <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
             {inventoryItems.length === 0
-              ? 'Baixe o modelo CSV, importe sua planilha de custos/estoque ou cadastre seu primeiro SKU para cruzar com o catálogo ativo e medir o termômetro de Ads.'
+              ? 'Importe sua planilha Excel (.xlsx/.xls), CSV (.csv/.tsv) ou PDF (.pdf), ou cadastre seu primeiro SKU para calcular capital em estoque, lucro real e recomendações individuais.'
               : 'Limpe a busca ou altere o filtro de catálogo/canal Ads.'}
           </p>
         </div>
@@ -770,60 +1203,88 @@ export function InventoryProfitView({
           {filteredInsights.map((row) => {
             const { item } = row;
             const therm = getThermometerStyle(row.termometroNivel);
+            const isSelected = selectedIds.has(item.id);
             return (
               <article
                 key={item.id}
-                className="glass-card rounded-2xl p-5 transition hover:border-sky-500/40"
+                className={`glass-card rounded-2xl p-5 transition ${
+                  isSelected
+                    ? 'border-sky-400/70 bg-sky-500/5'
+                    : 'hover:border-sky-500/40'
+                }`}
               >
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                  {/* Cabeçalho SKU + Vínculo Catálogo */}
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="font-tabular rounded-md border border-[#334155] bg-slate-900/90 px-2 py-0.5 font-semibold text-slate-300">
-                        {item.sku}
-                      </span>
-                      <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-300">
-                        {item.categoria}
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${
-                          row.matchedInCatalog
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                            : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                        }`}
-                      >
-                        <CheckCircle2 className="h-3 w-3" />
-                        {row.matchedInCatalog
-                          ? 'Catálogo Ativo Vinculado'
-                          : 'Sem Vínculo no Catálogo'}
-                      </span>
-                    </div>
+                  {/* Checkbox + Cabeçalho SKU + Vínculo Catálogo */}
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <label className="mt-1 flex cursor-pointer items-center">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectItem(item.id)}
+                        aria-label={`Selecionar ${item.titulo}`}
+                        data-testid={`select-item-${item.sku}`}
+                        className="h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-900 accent-sky-500"
+                      />
+                    </label>
 
-                    <h3 className="text-base font-bold text-slate-100">
-                      {item.titulo}
-                    </h3>
-
-                    {row.matchedListingTitle && (
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                        <span className="truncate">
-                          Anúncio ativo: {row.matchedListingTitle}
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="font-tabular rounded-md border border-[#334155] bg-slate-900/90 px-2 py-0.5 font-semibold text-slate-300">
+                          {item.sku}
                         </span>
-                        {row.matchedListingUrl && (
-                          <a
-                            href={row.matchedListingUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
-                          >
-                            Ver anúncio <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
+                        <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-300">
+                          {item.categoria}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${
+                            row.matchedInCatalog
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                              : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          {row.matchedInCatalog
+                            ? 'Catálogo Ativo Vinculado'
+                            : 'Sem Vínculo no Catálogo'}
+                        </span>
                       </div>
-                    )}
+
+                      <h3 className="text-[17px] font-bold leading-snug tracking-tight text-white line-clamp-3 break-words">
+                        {item.titulo || `Produto ${item.sku}`}
+                      </h3>
+
+                      {row.matchedListingTitle && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                          <span className="break-words">
+                            Anúncio ativo: {row.matchedListingTitle}
+                          </span>
+                          {row.matchedListingUrl && (
+                            <a
+                              href={row.matchedListingUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 text-sky-400 hover:text-sky-300"
+                            >
+                              Ver anúncio <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Ações */}
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openOptimizeDrawer(row)}
+                      data-testid={`optimize-offer-btn-${item.sku}`}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 whitespace-nowrap"
+                    >
+                      <Wand2 className="h-3.5 w-3.5 text-amber-300" />
+                      Otimizar Oferta
+                    </button>
+
                     <button
                       type="button"
                       onClick={() =>
@@ -836,7 +1297,7 @@ export function InventoryProfitView({
                           impostoPct: item.impostoPct,
                         })
                       }
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 border border-emerald-500/40 transition hover:bg-emerald-500/25 whitespace-nowrap"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 whitespace-nowrap"
                     >
                       Precificar Multi-Canal
                     </button>
@@ -877,7 +1338,8 @@ export function InventoryProfitView({
                       Custo, Peso & Saldo
                     </div>
                     <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
-                      {formatBrl(item.custoCompra)} · {item.pesoKg} kg
+                      {formatBrl(item.custoCompra)} · {item.pesoKg} kg (
+                      {Math.round(item.pesoKg * 1000)}g)
                     </div>
                     <div className="mt-1 text-xs text-slate-400">
                       Estoque: {item.estoqueAtual} un. · Ref. venda:{' '}
@@ -944,25 +1406,40 @@ export function InventoryProfitView({
                       />
                     </div>
                     <div className="mt-2 flex items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${getChannelBadgeClasses(
-                          row.canalRecomendadoAds
-                        )}`}
-                      >
-                        {row.canalRecomendadoAds}
-                      </span>
+                      {row.canalRecomendadoAds === 'Otimizar Oferta Antes' ? (
+                        <button
+                          type="button"
+                          onClick={() => openOptimizeDrawer(row)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold transition hover:brightness-110 ${getChannelBadgeClasses(
+                            row.canalRecomendadoAds
+                          )}`}
+                        >
+                          <Wand2 className="h-3 w-3" />
+                          {row.canalRecomendadoAds}
+                        </button>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${getChannelBadgeClasses(
+                            row.canalRecomendadoAds
+                          )}`}
+                        >
+                          {row.canalRecomendadoAds}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Recomendação de Ads + Ideias de Inovação */}
+                {/* Recomendação Individualizada de Ads + Ideias de Inovação */}
                 <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
                   <div className="rounded-xl border border-[#334155]/60 bg-slate-950/45 p-3 text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-amber-300">
                       <Sparkles className="h-3.5 w-3.5" />
                       Onde Impulsionar ({row.canalRecomendadoAds})
                     </div>
-                    <p className="mt-1 text-slate-300">{row.motivoCanalAds}</p>
+                    <p className="mt-1 leading-relaxed text-slate-300">
+                      {row.motivoCanalAds}
+                    </p>
                   </div>
 
                   <div className="rounded-xl border border-[#334155]/60 bg-slate-950/45 p-3 text-xs">
@@ -970,7 +1447,7 @@ export function InventoryProfitView({
                       <Lightbulb className="h-3.5 w-3.5" />
                       Ideias de Inovação de Anúncio
                     </div>
-                    <ul className="mt-1 space-y-1 text-slate-300">
+                    <ul className="mt-1 space-y-1 leading-relaxed text-slate-300">
                       {row.ideiasInovacao.map((idea, idx) => (
                         <li key={idx}>• {idea}</li>
                       ))}
@@ -980,6 +1457,310 @@ export function InventoryProfitView({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Gaveta / Modal Rápido Otimizar Oferta */}
+      {optimizeInsight && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-end bg-black/75"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Otimizar Oferta do SKU"
+        >
+          <div className="glass-card flex h-full w-full max-w-2xl flex-col overflow-y-auto border-l border-[#334155] p-6">
+            <div className="flex items-start justify-between gap-4 border-b border-[#334155]/70 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Wand2 className="h-5 w-5 text-amber-400" />
+                  <h3 className="font-display text-lg font-bold text-slate-100">
+                    Otimizar Oferta · {optimizeInsight.item.sku}
+                  </h3>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  Título SEO (&lt;60 caracteres), descrição pronta para copiar e
+                  preço ideal multi-plataforma calculados na hora.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOptimizeInsight(null)}
+                aria-label="Fechar gaveta de otimização"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Parâmetros Pré-preenchidos do SKU */}
+            <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-[#334155]/80 bg-slate-900/75 p-4 sm:grid-cols-4">
+              <div className="sm:col-span-4">
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                  Produto / Título Base
+                </label>
+                <input
+                  type="text"
+                  value={optTituloBase}
+                  onChange={(e) => setOptTituloBase(e.target.value)}
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                  Custo Unit. (R$)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={optCusto}
+                  onChange={(e) => setOptCusto(e.target.value)}
+                  className="font-tabular min-h-[36px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                  Peso (kg)
+                </label>
+                <input
+                  type="number"
+                  step="0.05"
+                  value={optPeso}
+                  onChange={(e) => setOptPeso(e.target.value)}
+                  className="font-tabular min-h-[36px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                  Imposto (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={optImposto}
+                  onChange={(e) => setOptImposto(e.target.value)}
+                  className="font-tabular min-h-[36px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                  Preço Ref. (R$)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={optPrecoAtual}
+                  onChange={(e) => setOptPrecoAtual(e.target.value)}
+                  className="font-tabular min-h-[36px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1 sm:col-span-4">
+                <button
+                  type="button"
+                  disabled={optLoading || optTituloBase.trim().length < 3}
+                  onClick={() =>
+                    void runOfferOptimization({
+                      insight: optimizeInsight,
+                      titulo: optTituloBase.trim(),
+                      custo: Number(optCusto.replace(',', '.')) || 0,
+                      peso: Number(optPeso.replace(',', '.')) || 1,
+                      imposto: Number(optImposto.replace(',', '.')) || 6,
+                      precoRef: Number(optPrecoAtual.replace(',', '.')) || 0,
+                    })
+                  }
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                >
+                  {optLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Regerar Título, Copy & Preço
+                </button>
+
+                {onSendToFactory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendToFactory({
+                        produto: optTituloBase.trim() || optimizeInsight.item.titulo,
+                        beneficio: `SKU: ${optimizeInsight.item.sku} | Categoria: ${optimizeInsight.item.categoria} | Peso: ${optPeso}kg | Custo: R$ ${optCusto}`,
+                        url: optimizeInsight.matchedListingUrl || optimizeInsight.item.url || '',
+                      });
+                      setOptimizeInsight(null);
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-400/45 bg-indigo-500/15 px-3 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25"
+                  >
+                    Abrir na Fábrica de Anúncios
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSendToPricing({
+                      itemId: optimizeInsight.item.id,
+                      sku: optimizeInsight.item.sku,
+                      produto: optTituloBase.trim() || optimizeInsight.item.titulo,
+                      custoCompra: Number(optCusto.replace(',', '.')) || optimizeInsight.item.custoCompra,
+                      pesoKg: Number(optPeso.replace(',', '.')) || optimizeInsight.item.pesoKg,
+                      impostoPct: Number(optImposto.replace(',', '.')) || optimizeInsight.item.impostoPct,
+                    });
+                    setOptimizeInsight(null);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  <BadgeDollarSign className="h-3.5 w-3.5" />
+                  Abrir em Me Ajude a Precificar
+                </button>
+              </div>
+            </div>
+
+            {optError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200"
+              >
+                {optError}
+              </div>
+            )}
+
+            {optLoading ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+                <span>
+                  Gerando títulos SEO, copy estratégica e simulando preço ideal no Brasil...
+                </span>
+              </div>
+            ) : (
+              <div className="mt-5 space-y-5">
+                {/* Preço Ideal por Marketplace */}
+                {optPricing && (
+                  <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="font-display text-sm font-bold text-emerald-300">
+                        Preço Ideal por Marketplace ({optPricing.melhorCanal})
+                      </h4>
+                      <span className="font-tabular text-xs text-slate-400">
+                        Média mercado BR: {formatBrl(optPricing.precoMedioMercado)}
+                      </span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {optPricing.channels.map((ch) => (
+                        <div
+                          key={ch.canal}
+                          className={`rounded-xl border p-3 text-xs ${
+                            ch.recomendado
+                              ? 'border-emerald-500/50 bg-emerald-500/10'
+                              : 'border-[#334155]/70 bg-slate-950/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between font-semibold text-slate-100">
+                            <span>{ch.canal}</span>
+                            <span className="font-tabular text-sky-300">
+                              {formatBrl(ch.precoAdequadoVenda)}
+                            </span>
+                          </div>
+                          <div className="font-tabular mt-1 text-slate-300">
+                            Lucro Líq.:{' '}
+                            <strong className="text-emerald-300">
+                              {formatBrl(ch.lucroLiquidoEstimado)}
+                            </strong>{' '}
+                            ({ch.margemLiquidaPct.toFixed(1)}%)
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            Comissão {ch.comissaoPct}% + Frete est.{' '}
+                            {formatBrl(ch.custoEnvioEstimado)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Títulos SEO */}
+                {optStrategy && (
+                  <>
+                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-4">
+                      <h4 className="font-display text-sm font-bold text-sky-300">
+                        Títulos SEO Prontos (até 60 caracteres)
+                      </h4>
+                      <div className="mt-3 space-y-2">
+                        {optStrategy.titulos_seo.map((t, idx) => (
+                          <div
+                            key={t.opcao ?? idx}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-[#334155]/70 bg-slate-950/70 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-slate-100">
+                                {t.titulo}
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-slate-400">
+                                Opção {t.opcao ?? idx + 1} ·{' '}
+                                {t.caracteres || t.titulo.length} caracteres
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyOpt(`title-${idx}`, t.titulo)
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#334155] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-400"
+                            >
+                              {optCopiedKey === `title-${idx}` ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                  Copiado
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  Copiar
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Descrição Pronta */}
+                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-display text-sm font-bold text-slate-100">
+                          Descrição Estratégica Pronta para Copiar
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyOpt(
+                              'desc',
+                              optStrategy.descricao_pronta
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#334155] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-sky-400"
+                        >
+                          {optCopiedKey === 'desc' ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              Copiar Descrição
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-xl border border-[#334155]/70 bg-slate-950/75 p-3 font-sans text-xs leading-relaxed text-slate-200">
+                        {optStrategy.descricao_pronta}
+                      </pre>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1007,16 +1788,16 @@ export function InventoryProfitView({
             </div>
             <p className="mt-1 text-xs text-slate-400">
               Aceita separadores ponto e vírgula (;), vírgula (,) ou tabulação do
-              Excel/Google Sheets com colunas: SKU, Titulo, Categoria,
-              Marketplace, Estoque_Atual, Custo_Compra, Peso_Kg, Imposto_Pct,
-              Preco_Atual, URL.
+              Excel/Google Sheets com colunas flexíveis (SKU/Código,
+              Produto/Título, Custo Unitário, Peso em g/kg, Estoque, Preço de
+              Venda).
             </p>
             <textarea
               rows={8}
               value={csvPasteText}
               onChange={(e) => setCsvPasteText(e.target.value)}
               placeholder={
-                'SKU;Titulo;Estoque_Atual;Custo_Compra;Peso_Kg;Preco_Atual\nPET-01;Ração Golden 15kg;24;92,50;15;159,90'
+                'SKU;Produto;Estoque;Custo Unitário;Peso (g);Preço Venda\nPET-01;Ração Golden 15kg;24;R$ 92,50;15000;R$ 159,90'
               }
               className="mt-3 w-full rounded-xl border border-[#334155] bg-slate-900/90 p-3 font-mono text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
             />
@@ -1053,7 +1834,9 @@ export function InventoryProfitView({
           <div className="glass-card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl p-6">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-100">
-                {editingSheetRow ? 'Editar Item em Estoque_Custos' : 'Novo Item em Estoque_Custos'}
+                {editingSheetRow
+                  ? 'Editar Item em Estoque_Custos'
+                  : 'Novo Item em Estoque_Custos'}
               </h3>
               <button
                 type="button"
@@ -1163,8 +1946,8 @@ export function InventoryProfitView({
                   </label>
                   <input
                     type="number"
-                    step="0.1"
-                    min="0.1"
+                    step="0.05"
+                    min="0.05"
                     value={formPeso}
                     onChange={(e) => setFormPeso(e.target.value)}
                     className="font-tabular min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/85 px-3 text-xs text-slate-100"

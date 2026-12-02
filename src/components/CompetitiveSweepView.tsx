@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   createBrazilRequestInit,
+  detectOfferKitVsUnit,
   formatBrl,
   inferListingDataOrigin,
   inferSourcesDataOrigin,
@@ -715,6 +716,25 @@ export function CompetitiveSweepView({
                         {sweepAudit.melhorConcorrente.titulo}
                       </p>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        {(() => {
+                          const mc = sweepAudit.melhorConcorrente!;
+                          const kitMeta = detectOfferKitVsUnit(mc.titulo, '', mc.preco);
+                          const isKit = mc.isKit ?? kitMeta.isKit;
+                          const kitQty = mc.kitQuantidade ?? kitMeta.kitQuantidade;
+                          const unitPrice = mc.precoPorUnidade ?? kitMeta.precoPorUnidade;
+                          return (
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                                isKit
+                                  ? 'border-violet-400/50 bg-violet-500/20 text-violet-200'
+                                  : 'border-slate-600/70 bg-slate-800/80 text-slate-200'
+                              }`}
+                            >
+                              {isKit ? `📦 KIT - ${kitQty} un.` : '1️⃣ Unitário'}
+                              {unitPrice > 0 ? ` · ${formatBrl(unitPrice)}/un.` : ''}
+                            </span>
+                          );
+                        })()}
                         <span>{sweepAudit.melhorConcorrente.marketplace}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-tabular font-semibold text-emerald-300">
@@ -968,6 +988,10 @@ export function CompetitiveSweepView({
                           const isBusy = Boolean(
                             normUrl && favoriteBusyUrl && favoriteBusyUrl === normUrl
                           );
+                          const kitFallback = detectOfferKitVsUnit(item.titulo, '', item.preco);
+                          const isKit = item.isKit ?? kitFallback.isKit;
+                          const kitQty = item.kitQuantidade ?? kitFallback.kitQuantidade;
+                          const precoUnit = item.precoPorUnidade ?? kitFallback.precoPorUnidade;
                           return (
                             <tr key={item.id} className="hover:bg-slate-800/35">
                               <td className="py-2.5 pr-3 font-sans font-semibold text-sky-300">
@@ -975,7 +999,16 @@ export function CompetitiveSweepView({
                               </td>
                               <td className="max-w-xs px-3 py-2.5 font-sans text-slate-100">
                                 <div className="truncate">{item.titulo}</div>
-                                <div className="mt-0.5">
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                      isKit
+                                        ? 'border-violet-400/50 bg-violet-500/20 text-violet-200'
+                                        : 'border-slate-600/70 bg-slate-800/80 text-slate-200'
+                                    }`}
+                                  >
+                                    {isKit ? `📦 KIT - ${kitQty} un.` : '1️⃣ Unitário'}
+                                  </span>
                                   <DataOriginBadge
                                     origin={
                                       item.origemDados ??
@@ -987,8 +1020,15 @@ export function CompetitiveSweepView({
                               <td className="px-3 py-2.5 font-sans text-slate-300">
                                 {item.marketplace}
                               </td>
-                              <td className="px-3 py-2.5 font-bold text-emerald-400">
-                                {formatBrl(item.preco)}
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                <div className="font-bold text-emerald-400">
+                                  {formatBrl(item.preco)}
+                                </div>
+                                {precoUnit > 0 && (
+                                  <div className="text-[11px] font-medium text-sky-300">
+                                    {formatBrl(precoUnit)}/un.
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2.5 font-sans text-slate-300">
                                 {item.catalogo ? 'Catálogo' : 'Individual'} ·{' '}
