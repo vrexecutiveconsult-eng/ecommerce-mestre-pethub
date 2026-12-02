@@ -27,23 +27,28 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyConfirmedInventoryMapping,
   buildInventoryCsvExport,
   buildInventoryProfitInsights,
   buildOfficialBrazilSearchUrl,
   formatBrl,
   isAllowedBrazilMarketplaceUrl,
-  parseInventoryCsvText,
-  parseInventoryRowsMatrix,
+  parseNumeroBR,
+  prepareInventoryImportTable,
   safeFetchJson,
+  splitDelimitedTextToMatrix,
   type AdFactoryStrategyOutput,
   type AdsBoostChannel,
   type CatalogAuditBreakdown,
   type HelpMePriceAdviceResult,
+  type InventoryColumnMapping,
   type InventoryCostItem,
   type InventoryProfitInsight,
   type InventoryThermometerOverride,
+  type InventoryWeightUnitMode,
   type MarketplaceName,
   type MonitoredListing,
+  type PreparedInventoryImportTable,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
@@ -151,6 +156,11 @@ export function InventoryProfitView({
   const [importingCsv, setImportingCsv] = useState(false);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [csvPasteText, setCsvPasteText] = useState('');
+  const [pendingImport, setPendingImport] = useState<{
+    sourceLabel: string;
+    table: PreparedInventoryImportTable;
+    mapping: InventoryColumnMapping;
+  } | null>(null);
 
   // Seleção em massa e exclusão
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -291,14 +301,19 @@ export function InventoryProfitView({
     );
     const vinculados = insights.filter((r) => r.matchedInCatalog).length;
 
-    const channelCounts: Record<string, number> = {};
+    const channelCounts: Record<AdsBoostChannel, number> = {
+      'Mercado Livre Ads': 0,
+      'Shopee Ads': 0,
+      'Magalu Ads': 0,
+      'Otimizar Oferta Antes': 0,
+    };
     for (const r of insights) {
       channelCounts[r.canalRecomendadoAds] =
         (channelCounts[r.canalRecomendadoAds] || 0) + 1;
     }
-    const topChannelEntry = Object.entries(channelCounts).sort(
-      (a, b) => b[1] - a[1]
-    )[0];
+    const topChannelEntry = (
+      Object.entries(channelCounts) as Array<[AdsBoostChannel, number]>
+    ).sort((a, b) => b[1] - a[1])[0];
 
     return {
       totalItens: insights.length,
@@ -307,10 +322,21 @@ export function InventoryProfitView({
       totalLucroReal,
       totalFaturamentoPotencial,
       vinculados,
-      canalLider: topChannelEntry ? topChannelEntry[0] : 'Mercado Livre Ads',
+      channelCounts,
+      canalLider: topChannelEntry && topChannelEntry[1] > 0 ? topChannelEntry[0] : 'Mercado Livre Ads',
       canalLiderQtd: topChannelEntry ? topChannelEntry[1] : 0,
     };
   }, [insights]);
+
+  const previewMappedItems = useMemo(() => {
+    if (!pendingImport) return [];
+    return applyConfirmedInventoryMapping({
+      rows: pendingImport.table.rows.slice(0, 3),
+      headers: pendingImport.table.headers,
+      mapping: pendingImport.mapping,
+      usuario,
+    });
+  }, [pendingImport, usuario]);
 
   const handleDownloadCsv = (onlyTemplate = false) => {
     const sourceItems: InventoryCostItem[] = onlyTemplate
@@ -426,9 +452,51 @@ export function InventoryProfitView({
     }
   };
 
+  const openColumnConfirmator = (
+    matrix: unknown[][],
+    sourceLabel: string,
+    precomputedTable?: PreparedInventoryImportTable
+  ) => {
+    const table = precomputedTable ?? prepareInventoryImportTable(matrix);
+    if (table.rows.length === 0 || table.headers.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Não foi possível localizar linhas de dados válidas nesta planilha. Verifique se há cabeçalho e produtos preenchidos.',
+      });
+      return;
+    }
+    setFeedback(null);
+    setPasteModalOpen(false);
+    setPendingImport({
+      sourceLabel,
+      table,
+      mapping: { ...table.suggestedMapping },
+    });
+  };
+
+  const handleConfirmPendingImport = async () => {
+    if (!pendingImport) return;
+    if (pendingImport.mapping.tituloCol < 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Selecione qual coluna contém o Nome / Título real do Produto antes de salvar.',
+      });
+      return;
+    }
+    const mapped = applyConfirmedInventoryMapping({
+      rows: pendingImport.table.rows,
+      headers: pendingImport.table.headers,
+      mapping: pendingImport.mapping,
+      usuario,
+    });
+    const label = pendingImport.sourceLabel;
+    setPendingImport(null);
+    await sendParsedItemsToServer(mapped, label);
+  };
+
   const runCsvImport = async (rawText: string) => {
-    const parsed = parseInventoryCsvText(rawText, usuario);
-    await sendParsedItemsToServer(parsed, 'CSV/Planilha');
+    const matrix = splitDelimitedTextToMatrix(rawText);
+    openColumnConfirmator(matrix, 'CSV/Planilha Colada');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -459,6 +527,7 @@ export function InventoryProfitView({
         const pdfRes = await safeFetchJson<{
           ok?: boolean;
           items?: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>>;
+          previewTable?: PreparedInventoryImportTable;
           source?: string;
           error?: string;
         }>('/api/inventory/parse-pdf', {
@@ -473,9 +542,9 @@ export function InventoryProfitView({
             base64Data,
           }),
         });
+        setImportingCsv(false);
         const pdfData = pdfRes.data || {};
         if (!pdfRes.ok || !Array.isArray(pdfData.items) || pdfData.items.length === 0) {
-          setImportingCsv(false);
           setFeedback({
             type: 'error',
             text:
@@ -484,37 +553,57 @@ export function InventoryProfitView({
           });
           return;
         }
-        await sendParsedItemsToServer(
-          pdfData.items,
-          pdfData.source ? `${pdfData.source} (${file.name})` : `PDF (${file.name})`
-        );
+
+        const label = pdfData.source
+          ? `${pdfData.source} (${file.name})`
+          : `PDF (${file.name})`;
+        if (pdfData.previewTable && pdfData.previewTable.rows.length > 0) {
+          openColumnConfirmator([], label, pdfData.previewTable);
+        } else {
+          const fallbackMatrix: unknown[][] = [
+            ['SKU', 'Produto / Título', 'Custo Unitário (R$)', 'Estoque (Unidades)', 'Peso (kg)', 'Preço Atual (R$)'],
+            ...pdfData.items.map((it) => [
+              it.sku,
+              it.titulo,
+              it.custoCompra.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+              it.estoqueAtual,
+              it.pesoKg.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+              it.precoVendaAtual > 0
+                ? it.precoVendaAtual.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                : '',
+            ]),
+          ];
+          openColumnConfirmator(fallbackMatrix, label);
+        }
         return;
       }
 
       if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
         const workbook = XLSX.read(buffer, { type: 'array' });
-        let parsedExcel: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
+        let bestMatrix: unknown[][] = [];
         for (const sheetName of workbook.SheetNames) {
           const sheet = workbook.Sheets[sheetName];
           if (!sheet) continue;
           const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
             header: 1,
-            raw: true,
+            raw: false,
             defval: '',
           });
-          const candidate = parseInventoryRowsMatrix(matrix, usuario);
-          if (candidate.length > parsedExcel.length) {
-            parsedExcel = candidate;
+          const nonEmptyCount = matrix.filter(
+            (r) => Array.isArray(r) && r.some((c) => String(c ?? '').trim() !== '')
+          ).length;
+          if (nonEmptyCount > bestMatrix.length) {
+            bestMatrix = matrix;
           }
         }
-        await sendParsedItemsToServer(parsedExcel, `Excel (${file.name})`);
+        openColumnConfirmator(bestMatrix, `Excel (${file.name})`);
         return;
       }
 
       // .csv / .tsv / .txt com suporte a vírgula, ponto-e-vírgula, UTF-8 e Windows-1252
       const decodedText = decodeCsvArrayBuffer(buffer);
-      const parsedCsv = parseInventoryCsvText(decodedText, usuario);
-      await sendParsedItemsToServer(parsedCsv, `Arquivo (${file.name})`);
+      const matrix = splitDelimitedTextToMatrix(decodedText);
+      openColumnConfirmator(matrix, `Arquivo (${file.name})`);
     } catch {
       setImportingCsv(false);
       setFeedback({
@@ -594,11 +683,11 @@ export function InventoryProfitView({
           titulo: cleanTitle,
           categoria: formCategoria,
           marketplace: formMarketplace,
-          estoqueAtual: Number(formEstoque.replace(',', '.')) || 0,
-          custoCompra: Number(formCusto.replace(',', '.')) || 0,
-          pesoKg: Number(formPeso.replace(',', '.')) || 1,
-          impostoPct: Number(formImposto.replace(',', '.')) || 6,
-          precoVendaAtual: Number(formPrecoAtual.replace(',', '.')) || 0,
+          estoqueAtual: Math.max(0, Math.round(parseNumeroBR(formEstoque, 0))),
+          custoCompra: Number(Math.max(0, parseNumeroBR(formCusto, 0)).toFixed(2)),
+          pesoKg: Number(Math.max(0.05, parseNumeroBR(formPeso, 1)).toFixed(2)),
+          impostoPct: Number(Math.max(0, Math.min(35, parseNumeroBR(formImposto, 6))).toFixed(1)),
+          precoVendaAtual: Number(Math.max(0, parseNumeroBR(formPrecoAtual, 0)).toFixed(2)),
           url: cleanUrl,
         }),
       });
@@ -746,8 +835,11 @@ export function InventoryProfitView({
             custoCompra: row.item.custoCompra,
             pesoKg: row.item.pesoKg,
             estoqueAtual: row.item.estoqueAtual,
+            impostoPct: row.item.impostoPct,
             margemRealPct: row.margemRealPct,
             lucroUnitarioReal: row.lucroUnitarioReal,
+            matchedInCatalog: row.matchedInCatalog,
+            fullAtivo: false,
           })),
         }),
       });
@@ -1099,13 +1191,26 @@ export function InventoryProfitView({
               onChange={(e) =>
                 setAdsFilter(e.target.value as 'todos' | AdsBoostChannel)
               }
+              data-testid="ads-channel-filter"
+              aria-label="Filtrar por Canal de Ads"
               className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs text-slate-200 focus:border-sky-400 focus:outline-none"
             >
-              <option value="todos">Todos os Canais Ads</option>
-              <option value="Mercado Livre Ads">Mercado Livre Ads</option>
-              <option value="Shopee Ads">Shopee Ads</option>
-              <option value="Magalu Ads">Magalu Ads</option>
-              <option value="Otimizar Oferta Antes">Otimizar Oferta Antes</option>
+              <option value="todos">
+                Todos os Canais Ads ({kpis.totalItens})
+              </option>
+              <option value="Mercado Livre Ads">
+                Mercado Livre Ads ({kpis.channelCounts['Mercado Livre Ads'] || 0})
+              </option>
+              <option value="Shopee Ads">
+                Shopee Ads ({kpis.channelCounts['Shopee Ads'] || 0})
+              </option>
+              <option value="Magalu Ads">
+                Magalu Ads ({kpis.channelCounts['Magalu Ads'] || 0})
+              </option>
+              <option value="Otimizar Oferta Antes">
+                Otimizar Oferta Antes (
+                {kpis.channelCounts['Otimizar Oferta Antes'] || 0})
+              </option>
             </select>
           </div>
         </div>
@@ -1197,6 +1302,19 @@ export function InventoryProfitView({
               ? 'Importe sua planilha Excel (.xlsx/.xls), CSV (.csv/.tsv) ou PDF (.pdf), ou cadastre seu primeiro SKU para calcular capital em estoque, lucro real e recomendações individuais.'
               : 'Limpe a busca ou altere o filtro de catálogo/canal Ads.'}
           </p>
+          {inventoryItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setCatalogFilter('todos');
+                setAdsFilter('todos');
+              }}
+              className="mt-4 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+            >
+              Mostrar Todos os Canais
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -1250,7 +1368,7 @@ export function InventoryProfitView({
                       </div>
 
                       <h3 className="text-[17px] font-bold leading-snug tracking-tight text-white line-clamp-3 break-words">
-                        {item.titulo || `Produto ${item.sku}`}
+                        {item.titulo}
                       </h3>
 
                       {row.matchedListingTitle && (
@@ -1341,10 +1459,32 @@ export function InventoryProfitView({
                       {formatBrl(item.custoCompra)} · {item.pesoKg} kg (
                       {Math.round(item.pesoKg * 1000)}g)
                     </div>
-                    <div className="mt-1 text-xs text-slate-400">
-                      Estoque: {item.estoqueAtual} un. · Ref. venda:{' '}
-                      {formatBrl(row.precoReferencia)}
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                      <span>
+                        Estoque: {item.estoqueAtual} un. · Ref. venda:{' '}
+                        <strong className="font-tabular text-slate-200">
+                          {formatBrl(row.precoReferencia)}
+                        </strong>
+                      </span>
+                      <DataOriginBadge
+                        origin={row.precoReferenciaOrigem}
+                        detail={row.fontesMercado?.join(' · ') || undefined}
+                      />
                     </div>
+                    {row.precoMercadoMedio && row.precoMercadoMedio > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        <span>
+                          Média BR:{' '}
+                          <strong className="font-tabular text-sky-300">
+                            {formatBrl(row.precoMercadoMedio)}
+                          </strong>
+                        </span>
+                        <DataOriginBadge
+                          origin={row.precoMercadoOrigem ?? 'estimativa'}
+                          detail={row.fontesMercado?.join(' · ') || 'Mercado BR'}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="rounded-xl border border-[#334155]/70 bg-slate-900/60 p-3">
@@ -1427,6 +1567,28 @@ export function InventoryProfitView({
                         </span>
                       )}
                     </div>
+                    {row.scoresPorCanal && (
+                      <div className="mt-2 grid grid-cols-3 gap-1.5 text-[10px]">
+                        <div className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-1.5 py-1 text-center">
+                          <div className="text-amber-200/80">ML Ads</div>
+                          <div className="font-tabular font-bold text-amber-300">
+                            {row.scoresPorCanal.mercadolivre}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-orange-500/25 bg-orange-500/10 px-1.5 py-1 text-center">
+                          <div className="text-orange-200/80">Shopee</div>
+                          <div className="font-tabular font-bold text-orange-300">
+                            {row.scoresPorCanal.shopee}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-sky-400/25 bg-sky-500/10 px-1.5 py-1 text-center">
+                          <div className="text-sky-200/80">Magalu</div>
+                          <div className="font-tabular font-bold text-sky-300">
+                            {row.scoresPorCanal.magalu}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1561,10 +1723,10 @@ export function InventoryProfitView({
                     void runOfferOptimization({
                       insight: optimizeInsight,
                       titulo: optTituloBase.trim(),
-                      custo: Number(optCusto.replace(',', '.')) || 0,
-                      peso: Number(optPeso.replace(',', '.')) || 1,
-                      imposto: Number(optImposto.replace(',', '.')) || 6,
-                      precoRef: Number(optPrecoAtual.replace(',', '.')) || 0,
+                      custo: parseNumeroBR(optCusto, 0),
+                      peso: parseNumeroBR(optPeso, 1) || 1,
+                      imposto: parseNumeroBR(optImposto, 6),
+                      precoRef: parseNumeroBR(optPrecoAtual, 0),
                     })
                   }
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
@@ -1601,9 +1763,9 @@ export function InventoryProfitView({
                       itemId: optimizeInsight.item.id,
                       sku: optimizeInsight.item.sku,
                       produto: optTituloBase.trim() || optimizeInsight.item.titulo,
-                      custoCompra: Number(optCusto.replace(',', '.')) || optimizeInsight.item.custoCompra,
-                      pesoKg: Number(optPeso.replace(',', '.')) || optimizeInsight.item.pesoKg,
-                      impostoPct: Number(optImposto.replace(',', '.')) || optimizeInsight.item.impostoPct,
+                      custoCompra: parseNumeroBR(optCusto, optimizeInsight.item.custoCompra),
+                      pesoKg: parseNumeroBR(optPeso, optimizeInsight.item.pesoKg) || optimizeInsight.item.pesoKg,
+                      impostoPct: parseNumeroBR(optImposto, optimizeInsight.item.impostoPct),
                     });
                     setOptimizeInsight(null);
                   }}
@@ -2015,6 +2177,364 @@ export function InventoryProfitView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Confirmador Visual de Colunas (Antes de Gravar no Google Sheets) */}
+      {pendingImport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar Colunas da Planilha"
+        >
+          <div className="glass-card max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl p-6">
+            <div className="flex items-start justify-between gap-4 border-b border-[#334155]/70 pb-4">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-100">
+                  Confirmador Visual de Colunas · {pendingImport.sourceLabel}
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">
+                  Confira as primeiras 3 linhas da sua planilha e confirme qual
+                  coluna representa o Nome do Produto, SKU, Custo Unitário (ex:
+                  1.699,00), Estoque e Peso antes de salvar no Google Sheets.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                aria-label="Fechar confirmador de colunas"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Seletores Claros de Colunas */}
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-sky-300">
+                  Nome / Título do Produto *
+                </label>
+                <select
+                  value={pendingImport.mapping.tituloCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              tituloCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-sky-500/50 bg-slate-900/90 px-3 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                >
+                  <option value={-1}>-- Selecione a coluna do Título --</option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  SKU / Código
+                </label>
+                <select
+                  value={pendingImport.mapping.skuCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              skuCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
+                >
+                  <option value={-1}>Gerar SKU automático</option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-emerald-300">
+                  Custo Unitário (R$)
+                </label>
+                <select
+                  value={pendingImport.mapping.custoCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              custoCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-emerald-500/40 bg-slate-900/90 px-3 text-xs text-slate-100"
+                >
+                  <option value={-1}>Não informado (R$ 0,00)</option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Estoque (Unidades)
+                </label>
+                <select
+                  value={pendingImport.mapping.estoqueCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              estoqueCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
+                >
+                  <option value={-1}>Não informado (0 un.)</option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Peso (g / kg)
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    value={pendingImport.mapping.pesoCol}
+                    onChange={(e) =>
+                      setPendingImport((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              mapping: {
+                                ...prev.mapping,
+                                pesoCol: Number(e.target.value),
+                              },
+                            }
+                          : null
+                      )
+                    }
+                    className="min-h-[38px] flex-1 rounded-xl border border-[#334155] bg-slate-900/90 px-2.5 text-xs text-slate-100"
+                  >
+                    <option value={-1}>Estimar pelo produto</option>
+                    {pendingImport.table.headers.map((h, i) => (
+                      <option key={i} value={i}>
+                        Col {i + 1}: {h}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={pendingImport.mapping.pesoUnitMode}
+                    onChange={(e) =>
+                      setPendingImport((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              mapping: {
+                                ...prev.mapping,
+                                pesoUnitMode: e.target
+                                  .value as InventoryWeightUnitMode,
+                              },
+                            }
+                          : null
+                      )
+                    }
+                    aria-label="Unidade do Peso"
+                    className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/90 px-2 text-xs text-slate-200"
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="g">Gramas (g)</option>
+                    <option value="kg">Quilos (kg)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Preço Atual de Venda (R$)
+                </label>
+                <select
+                  value={pendingImport.mapping.precoVendaCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              precoVendaCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
+                >
+                  <option value={-1}>
+                    Sem preço (usar Termômetro / Média BR)
+                  </option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Pré-visualização das 3 primeiras linhas brutas da planilha */}
+            <div className="mt-5">
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">
+                  Pré-visualização da Planilha (3 primeiras linhas brutas ·{' '}
+                  {pendingImport.table.rows.length} linha(s) detectada(s))
+                </span>
+              </div>
+              <div className="overflow-x-auto rounded-xl border border-[#334155] bg-slate-950/70">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#334155] bg-slate-900/90 text-[11px] text-slate-400">
+                    <tr>
+                      {pendingImport.table.headers.map((h, idx) => (
+                        <th key={idx} className="whitespace-nowrap px-3 py-2">
+                          Col {idx + 1}: {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#334155]/60 text-slate-200">
+                    {pendingImport.table.rows.slice(0, 3).map((rawRow, rIdx) => (
+                      <tr key={rIdx}>
+                        {pendingImport.table.headers.map((_, cIdx) => (
+                          <td
+                            key={cIdx}
+                            className="max-w-[220px] truncate px-3 py-2 text-[11px]"
+                          >
+                            {String(rawRow[cIdx] ?? '') || '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Prévia Interpretada ao Vivo (com parseNumeroBR) */}
+            <div className="mt-4">
+              <div className="mb-2 text-xs font-semibold text-emerald-300">
+                Prévia Interpretada em Tempo Real (Como será salvo no Google Sheets)
+              </div>
+              {previewMappedItems.length === 0 ? (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  Ajuste os seletores acima para enxergar os títulos reais e os
+                  valores em R$ interpretados.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-emerald-500/35 bg-slate-950/70">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#334155] bg-slate-900/90 text-[11px] text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">SKU</th>
+                        <th className="px-3 py-2">Nome / Título Real</th>
+                        <th className="px-3 py-2">Custo Unit. (R$)</th>
+                        <th className="px-3 py-2">Estoque (un.)</th>
+                        <th className="px-3 py-2">Peso (kg)</th>
+                        <th className="px-3 py-2">Preço Venda (R$)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#334155]/60 text-slate-100">
+                      {previewMappedItems.map((it, idx) => (
+                        <tr key={idx}>
+                          <td className="font-tabular px-3 py-2 text-slate-300">
+                            {it.sku}
+                          </td>
+                          <td className="max-w-[260px] truncate px-3 py-2 font-semibold text-white">
+                            {it.titulo}
+                          </td>
+                          <td className="font-tabular px-3 py-2 font-semibold text-emerald-300">
+                            {formatBrl(it.custoCompra)}
+                          </td>
+                          <td className="font-tabular px-3 py-2">
+                            {it.estoqueAtual} un.
+                          </td>
+                          <td className="font-tabular px-3 py-2">
+                            {it.pesoKg} kg ({Math.round(it.pesoKg * 1000)}g)
+                          </td>
+                          <td className="font-tabular px-3 py-2 text-sky-300">
+                            {it.precoVendaAtual > 0
+                              ? formatBrl(it.precoVendaAtual)
+                              : 'Via Termômetro BR'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                className="min-h-[38px] rounded-xl border border-[#334155] px-4 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  importingCsv ||
+                  pendingImport.mapping.tituloCol < 0 ||
+                  previewMappedItems.length === 0
+                }
+                onClick={() => void handleConfirmPendingImport()}
+                data-testid="confirm-column-mapping-btn"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {importingCsv && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Confirmar e Salvar no Google Sheets ({pendingImport.table.rows.length}{' '}
+                linha(s))
+              </button>
+            </div>
           </div>
         </div>
       )}

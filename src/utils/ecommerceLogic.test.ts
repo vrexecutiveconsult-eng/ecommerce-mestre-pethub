@@ -2462,5 +2462,134 @@ test('parseFlexibleNumberBr and TSV/banner inventory import preserve exact sums 
   assert.equal(valorTotalRefVenda, Number((10 * 165 + 5 * 1800).toFixed(2)));
 });
 
+test('parseNumeroBR, prepareInventoryImportTable, and applyConfirmedInventoryMapping keep 1.699,00 in Cost, keep real titles, and protect Estoque', async () => {
+  const {
+    parseNumeroBR,
+    prepareInventoryImportTable,
+    applyConfirmedInventoryMapping,
+  } = await import('./ecommerceLogic.js');
+
+  assert.equal(parseNumeroBR('1.699,00'), 1699);
+  assert.equal(parseNumeroBR('R$ 1.699,00'), 1699);
+  assert.equal(parseNumeroBR('1.250.000'), 1250000);
+  assert.equal(parseNumeroBR('12,50'), 12.5);
+  assert.equal(parseNumeroBR('350 g'), 350);
+
+  // Planilha com cabeçalhos ambíguos onde "Qtd" está separado de "Valor" com R$ 1.699,00
+  const matrix = [
+    ['Item ID', 'Descrição Comercial', 'Investimento Un.', 'Qtd Disp.', 'Peso'],
+    ['23', 'Fonte Bebedouro Inox Gatos Silenciosa 2L', 'R$ 1.699,00', '12', '1200g'],
+    ['24', 'Ração Premier Formula Cães Adultos 15kg', '149,90', '8', '15kg'],
+  ];
+
+  const prepared = prepareInventoryImportTable(matrix);
+  assert.equal(prepared.hasDetectedHeader, true);
+  assert.equal(prepared.suggestedMapping.tituloCol, 1);
+  assert.equal(prepared.suggestedMapping.custoCol, 2);
+  assert.equal(prepared.suggestedMapping.estoqueCol, 3);
+
+  const items = applyConfirmedInventoryMapping({
+    rows: prepared.rows,
+    headers: prepared.headers,
+    mapping: { ...prepared.suggestedMapping, pesoUnitMode: 'auto' },
+    usuario: 'PlacePet',
+  });
+
+  assert.equal(items.length, 2);
+  assert.equal(items[0].sku, '23');
+  assert.equal(items[0].titulo, 'Fonte Bebedouro Inox Gatos Silenciosa 2L');
+  assert.ok(!/produto\s*23/i.test(items[0].titulo));
+  assert.equal(items[0].custoCompra, 1699);
+  assert.equal(items[0].estoqueAtual, 12);
+  assert.equal(items[0].pesoKg, 1.2);
+  assert.equal(items[1].custoCompra, 149.9);
+  assert.equal(items[1].estoqueAtual, 8);
+  assert.equal(items[1].pesoKg, 15);
+});
+
+test('evaluateMultiChannelAdsFit and buildInventoryProfitInsights avoid 89.90 default and distribute across ML, Shopee, and Magalu', async () => {
+  const {
+    evaluateMultiChannelAdsFit,
+    buildInventoryProfitInsights,
+  } = await import('./ecommerceLogic.js');
+
+  const mlFit = evaluateMultiChannelAdsFit({
+    titulo: 'Antipulgas Simparic 10 a 20kg Caixa 3 Comprimidos',
+    categoria: 'Medicamento',
+    pesoKg: 0.25,
+    precoReferencia: 215,
+    custoCompra: 112,
+    impostoPct: 6,
+    fullAtivo: true,
+    matchedInCatalog: true,
+  });
+  assert.equal(mlFit.winner, 'Mercado Livre Ads');
+
+  const shopeeFit = evaluateMultiChannelAdsFit({
+    titulo: 'Kit 3 Brinquedo Corda Mordedor Petisco Pet',
+    categoria: 'Brinquedo',
+    pesoKg: 0.4,
+    precoReferencia: 34.9,
+    custoCompra: 11,
+    impostoPct: 6,
+    fullAtivo: false,
+    matchedInCatalog: false,
+  });
+  assert.equal(shopeeFit.winner, 'Shopee Ads');
+
+  const magaluFit = evaluateMultiChannelAdsFit({
+    titulo: 'Caminha Grande Casa Pet Arranhador Torre 15kg',
+    categoria: 'Acessórios Pet',
+    pesoKg: 8.5,
+    precoReferencia: 289.9,
+    custoCompra: 135,
+    impostoPct: 6,
+    fullAtivo: false,
+    matchedInCatalog: false,
+  });
+  assert.equal(magaluFit.winner, 'Magalu Ads');
+
+  // Sem precoVendaAtual: usa Média BR do override (não 89,90 fixo) com badge leitura_direta
+  const unlinkedInsights = buildInventoryProfitInsights({
+    inventoryItems: [
+      {
+        id: 'u1',
+        usuario: 'PlacePet',
+        sku: 'ANT-20',
+        titulo: 'Antipulgas Simparic Cães 10 a 20kg 3 Comprimidos',
+        categoria: 'Medicamento',
+        marketplace: 'Mercado Livre',
+        estoqueAtual: 14,
+        custoCompra: 110,
+        pesoKg: 0.2,
+        impostoPct: 6,
+        precoVendaAtual: 0,
+        url: '',
+        atualizadoEmBr: '02/12/2026 09:00',
+      },
+    ],
+    listings: [],
+    catalogAudits: [],
+    thermometerOverrides: [
+      {
+        skuOrTitle: 'ANT-20',
+        intensidadeBusca: 88,
+        precoMercadoMedio: 214.5,
+        precoMercadoOrigem: 'leitura_direta',
+        fontesMercado: ['Mercado Livre BR', 'Magalu BR'],
+        scoresPorCanal: { mercadolivre: 89, shopee: 64, magalu: 71 },
+        canalSugerido: 'Mercado Livre Ads',
+      },
+    ],
+  });
+
+  assert.equal(unlinkedInsights[0].precoReferencia, 214.5);
+  assert.equal(unlinkedInsights[0].precoReferenciaOrigem, 'leitura_direta');
+  assert.equal(unlinkedInsights[0].precoMercadoMedio, 214.5);
+  assert.equal(unlinkedInsights[0].canalRecomendadoAds, 'Mercado Livre Ads');
+  assert.notEqual(unlinkedInsights[0].precoReferencia, 89.9);
+});
+
+
 
 

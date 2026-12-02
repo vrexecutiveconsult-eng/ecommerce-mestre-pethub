@@ -5430,6 +5430,14 @@ export type AdsBoostChannel =
 export interface InventoryThermometerOverride {
   skuOrTitle: string;
   intensidadeBusca: number; // 0..100
+  precoMercadoMedio?: number;
+  precoMercadoOrigem?: DataOriginType;
+  fontesMercado?: string[];
+  scoresPorCanal?: {
+    mercadolivre: number;
+    shopee: number;
+    magalu: number;
+  };
   canalSugerido?: AdsBoostChannel;
   ideiasInovacao?: string[];
   motivoBusca?: string;
@@ -5441,6 +5449,15 @@ export interface InventoryProfitInsight {
   matchedListingTitle: string;
   matchedListingUrl: string;
   precoReferencia: number;
+  precoReferenciaOrigem: DataOriginType;
+  precoMercadoMedio?: number;
+  precoMercadoOrigem?: DataOriginType;
+  fontesMercado?: string[];
+  scoresPorCanal?: {
+    mercadolivre: number;
+    shopee: number;
+    magalu: number;
+  };
   comissaoPct: number;
   taxaFixa: number;
   freteEstimado: number;
@@ -5458,11 +5475,11 @@ export interface InventoryProfitInsight {
   ideiasInovacao: string[];
 }
 
-export function parseFlexibleNumberBr(raw: unknown, fallback = 0): number {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : fallback;
+export function parseNumeroBR(valor: unknown, fallback = 0): number {
+  if (typeof valor === 'number') {
+    return Number.isFinite(valor) ? valor : fallback;
   }
-  const rawStr = String(raw ?? '').replace(/\u00A0/g, ' ').trim();
+  const rawStr = String(valor ?? '').replace(/\u00A0/g, ' ').trim();
   if (!rawStr) return fallback;
   const hasBrl = /R\$/i.test(rawStr);
   const clean = rawStr
@@ -5473,24 +5490,34 @@ export function parseFlexibleNumberBr(raw: unknown, fallback = 0): number {
     .replace(/\s+/g, '')
     .trim();
   if (!clean) return fallback;
+
   let norm = clean;
   if (clean.includes(',') && clean.includes('.')) {
     const lastComma = clean.lastIndexOf(',');
     const lastDot = clean.lastIndexOf('.');
     if (lastComma > lastDot) {
+      // Padrão brasileiro: "1.699,00" -> remove pontos de milhar ("1699,00") -> troca vírgula por ponto ("1699.00")
       norm = clean.replace(/\./g, '').replace(',', '.');
-    } else {
+    } else if (/\.\d{1,2}$/.test(clean)) {
+      // Padrão americano com 1 ou 2 decimais: "1,699.00"
       norm = clean.replace(/,/g, '');
+    } else {
+      norm = clean.replace(/\./g, '').replace(',', '.');
     }
   } else if (clean.includes(',')) {
-    norm = clean.replace(',', '.');
+    norm = clean.replace(/\./g, '').replace(',', '.');
   } else if ((clean.match(/\./g) || []).length > 1) {
     norm = clean.replace(/\./g, '');
   } else if (hasBrl && /^\d{1,3}\.\d{3}$/.test(clean)) {
     norm = clean.replace(/\./g, '');
   }
+
   const n = Number(norm);
   return Number.isFinite(n) ? n : fallback;
+}
+
+export function parseFlexibleNumberBr(raw: unknown, fallback = 0): number {
+  return parseNumeroBR(raw, fallback);
 }
 
 function splitDelimitedRow(line: string, delimiter: string): string[] {
@@ -5515,6 +5542,36 @@ function splitDelimitedRow(line: string, delimiter: string): string[] {
   }
   out.push(cur.trim());
   return out;
+}
+
+export function splitDelimitedTextToMatrix(rawText: string): unknown[][] {
+  const lines = String(rawText || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const sampleLines = lines.slice(0, 8);
+  let semiCount = 0;
+  let tabCount = 0;
+  let commaCount = 0;
+  for (const ln of sampleLines) {
+    semiCount += (ln.match(/;/g) || []).length;
+    tabCount += (ln.match(/\t/g) || []).length;
+    commaCount += (ln.match(/,/g) || []).length;
+  }
+
+  const delimiter =
+    tabCount >= semiCount && tabCount >= commaCount && tabCount > 0
+      ? '\t'
+      : semiCount >= commaCount && semiCount > 0
+        ? ';'
+        : ',';
+
+  return lines.map((line) => splitDelimitedRow(line, delimiter));
 }
 
 function normalizeHeaderKey(h: unknown): string {
@@ -5573,7 +5630,7 @@ export function parseInventoryWeightToKg(
   fallbackKg: number
 ): number {
   const rawStr = String(rawCell ?? '').trim().toLowerCase();
-  const parsed = parseFlexibleNumberBr(rawCell, 0);
+  const parsed = parseNumeroBR(rawCell, 0);
   if (!(parsed > 0)) {
     return Number(Math.max(0.05, fallbackKg).toFixed(2));
   }
@@ -5605,27 +5662,128 @@ export function parseInventoryWeightToKg(
   } else if (headerExplicitKg) {
     kgVal = parsed;
   } else if (parsed >= 60) {
-    // Cabeçalho genérico ("Peso", "Peso Líquido", "Peso Bruto") com valores >= 60 indica gramas (ex: 350, 850, 1500, 15000)
     kgVal = parsed / 1000;
   }
 
   return Number(Math.max(0.05, kgVal).toFixed(2));
 }
 
-export function parseInventoryRowsMatrix(
-  matrix: unknown[][],
-  usuario: string
-): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
-  const nonEmptyRows = matrix
-    .map((row) =>
-      Array.isArray(row) ? row.map((cell) => cell ?? '') : []
-    )
-    .filter((row) => row.some((c) => String(c).trim() !== ''));
-  if (nonEmptyRows.length === 0) return [];
+export type InventoryWeightUnitMode = 'auto' | 'g' | 'kg';
 
+export interface InventoryColumnMapping {
+  tituloCol: number;
+  skuCol: number;
+  custoCol: number;
+  estoqueCol: number;
+  pesoCol: number;
+  precoVendaCol: number;
+  categoriaCol: number;
+  marketplaceCol: number;
+  impostoCol: number;
+  urlCol: number;
+  pesoUnitMode: InventoryWeightUnitMode;
+}
+
+export interface PreparedInventoryImportTable {
+  headers: string[];
+  rows: unknown[][];
+  hasDetectedHeader: boolean;
+  suggestedMapping: InventoryColumnMapping;
+}
+
+interface ColumnShapeStats {
+  nonEmpty: number;
+  currencyOrDecimalHits: number;
+  integerHits: number;
+  descriptiveTextHits: number;
+  skuLikeHits: number;
+  avgLen: number;
+}
+
+function analyzeColumnShape(rows: unknown[][], colIdx: number): ColumnShapeStats {
+  let nonEmpty = 0;
+  let currencyOrDecimalHits = 0;
+  let integerHits = 0;
+  let descriptiveTextHits = 0;
+  let skuLikeHits = 0;
+  let totalLen = 0;
+
+  for (const row of rows.slice(0, 12)) {
+    const raw = row[colIdx];
+    const s = String(raw ?? '').replace(/\u00A0/g, ' ').trim();
+    if (!s) continue;
+    nonEmpty += 1;
+    totalLen += s.length;
+
+    const hasLetters = /[a-zA-ZÀ-ÿ]/.test(s);
+    const hasCurrencyOrDecimal =
+      /R\$/i.test(s) ||
+      /^\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{1,2}\s*$/i.test(s) ||
+      /^\s*\d+[.,]\d{1,2}\s*$/.test(s);
+    const isPureInteger = /^\s*\d{1,6}\s*$/.test(s);
+
+    if (hasCurrencyOrDecimal) {
+      currencyOrDecimalHits += 1;
+    } else if (isPureInteger) {
+      integerHits += 1;
+    } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+      if (Number.isInteger(raw)) integerHits += 1;
+      else currencyOrDecimalHits += 1;
+    }
+
+    if (hasLetters && !/^R\$/i.test(s)) {
+      if (s.length >= 7 && (/\s/.test(s) || s.length >= 12)) {
+        descriptiveTextHits += 1;
+      } else if (s.length <= 20) {
+        skuLikeHits += 1;
+      }
+    } else if (isPureInteger && s.length <= 8) {
+      skuLikeHits += 1;
+    }
+  }
+
+  return {
+    nonEmpty,
+    currencyOrDecimalHits,
+    integerHits,
+    descriptiveTextHits,
+    skuLikeHits,
+    avgLen: nonEmpty > 0 ? totalLen / nonEmpty : 0,
+  };
+}
+
+export function prepareInventoryImportTable(
+  matrix: unknown[][]
+): PreparedInventoryImportTable {
+  const nonEmptyRows = matrix
+    .map((row) => (Array.isArray(row) ? row.map((cell) => cell ?? '') : []))
+    .filter((row) => row.some((c) => String(c).trim() !== ''));
+  if (nonEmptyRows.length === 0) {
+    return {
+      headers: [],
+      rows: [],
+      hasDetectedHeader: false,
+      suggestedMapping: {
+        tituloCol: -1,
+        skuCol: -1,
+        custoCol: -1,
+        estoqueCol: -1,
+        pesoCol: -1,
+        precoVendaCol: -1,
+        categoriaCol: -1,
+        marketplaceCol: -1,
+        impostoCol: -1,
+        urlCol: -1,
+        pesoUnitMode: 'auto',
+      },
+    };
+  }
+
+  const maxCols = Math.max(...nonEmptyRows.map((r) => r.length), 1);
   const recognitionAliases = [
     'sku',
     'codigo',
+    'cod',
     'id',
     'ref',
     'titulo',
@@ -5661,8 +5819,7 @@ export function parseInventoryRowsMatrix(
   for (let r = 0; r < Math.min(10, nonEmptyRows.length); r += 1) {
     const normRow = nonEmptyRows[r].map(normalizeHeaderKey);
     const score = normRow.reduce(
-      (acc, h) =>
-        acc + (headerMatchesAlias(h, recognitionAliases) ? 1 : 0),
+      (acc, h) => acc + (headerMatchesAlias(h, recognitionAliases) ? 1 : 0),
       0
     );
     if (score >= 2 && score > bestScore) {
@@ -5671,16 +5828,31 @@ export function parseInventoryRowsMatrix(
     }
   }
 
-  const hasHeader = headerRowIdx >= 0;
-  const rawHeaders = hasHeader
-    ? nonEmptyRows[headerRowIdx].map((c) => String(c ?? '').trim())
-    : [];
-  const normalizedHeaders = rawHeaders.map(normalizeHeaderKey);
-  const dataRows = hasHeader
-    ? nonEmptyRows.slice(headerRowIdx + 1)
-    : nonEmptyRows;
+  const hasDetectedHeader = headerRowIdx >= 0;
+  const rawHeaderCells = hasDetectedHeader ? nonEmptyRows[headerRowIdx] : [];
+  const headers = Array.from({ length: maxCols }, (_, i) => {
+    const cell = String(rawHeaderCells[i] ?? '').trim();
+    return cell || `Coluna ${i + 1}`;
+  });
+  const rows = (
+    hasDetectedHeader ? nonEmptyRows.slice(headerRowIdx + 1) : nonEmptyRows
+  ).map((r) =>
+    Array.from({ length: maxCols }, (_, i) => (i < r.length ? r[i] ?? '' : ''))
+  );
 
-  const idxSku = hasHeader
+  const normalizedHeaders = headers.map(normalizeHeaderKey);
+  const shapes = Array.from({ length: maxCols }, (_, i) =>
+    analyzeColumnShape(rows, i)
+  );
+
+  let idxTitulo = hasDetectedHeader
+    ? findColumnIndexByAliases(
+        normalizedHeaders,
+        ['titulo', 'produto', 'nome', 'nome_produto', 'descricao', 'item'],
+        ['sku', 'codigo']
+      )
+    : -1;
+  let idxSku = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, [
         'sku',
         'codigo',
@@ -5689,39 +5861,15 @@ export function parseInventoryRowsMatrix(
         'referencia',
         'id',
       ])
-    : 0;
-  const idxTitulo = hasHeader
-    ? findColumnIndexByAliases(normalizedHeaders, [
-        'titulo',
-        'produto',
-        'nome',
-        'nome_produto',
-        'descricao',
-        'item',
-      ])
-    : 1;
-  const idxCategoria = hasHeader
-    ? findColumnIndexByAliases(normalizedHeaders, ['categoria', 'nicho', 'grupo'])
-    : 2;
-  const idxMkt = hasHeader
-    ? findColumnIndexByAliases(normalizedHeaders, [
-        'marketplace',
-        'canal',
-        'plataforma',
-        'loja',
-      ])
-    : 3;
-  const idxEstoque = hasHeader
-    ? findColumnIndexByAliases(normalizedHeaders, [
-        'estoque_atual',
-        'estoque',
-        'saldo',
-        'quantidade',
-        'qtd',
-        'disponivel',
-      ])
-    : 4;
-  const idxCusto = hasHeader
+    : -1;
+  let idxEstoque = hasDetectedHeader
+    ? findColumnIndexByAliases(
+        normalizedHeaders,
+        ['estoque_atual', 'estoque', 'saldo', 'quantidade', 'qtd', 'disponivel'],
+        ['custo', 'valor', 'preco']
+      )
+    : -1;
+  let idxCusto = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
         [
@@ -5735,8 +5883,8 @@ export function parseInventoryRowsMatrix(
         ],
         ['total']
       )
-    : 5;
-  const idxPeso = hasHeader
+    : -1;
+  let idxPeso = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, [
         'peso_volumetria_g',
         'peso_g',
@@ -5746,16 +5894,27 @@ export function parseInventoryRowsMatrix(
         'peso',
         'volumetria',
       ])
-    : 6;
-  const idxImposto = hasHeader
+    : -1;
+  const idxCategoria = hasDetectedHeader
+    ? findColumnIndexByAliases(normalizedHeaders, ['categoria', 'nicho', 'grupo'])
+    : -1;
+  const idxMkt = hasDetectedHeader
+    ? findColumnIndexByAliases(normalizedHeaders, [
+        'marketplace',
+        'canal',
+        'plataforma',
+        'loja',
+      ])
+    : -1;
+  const idxImposto = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, [
         'imposto_pct',
         'imposto',
         'aliquota',
         'taxa_fiscal',
       ])
-    : 7;
-  const idxPreco = hasHeader
+    : -1;
+  const idxPreco = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
         [
@@ -5770,12 +5929,137 @@ export function parseInventoryRowsMatrix(
         ],
         ['custo', 'total']
       )
-    : 8;
-  const idxUrl = hasHeader
+    : -1;
+  const idxUrl = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, ['url', 'link', 'url_anuncio'])
-    : 9;
+    : -1;
 
-  const pesoHeaderRaw = idxPeso >= 0 ? rawHeaders[idxPeso] || '' : '';
+  // Proteção contra coluna de Título apontando para coluna puramente numérica
+  if (
+    idxTitulo < 0 ||
+    (shapes[idxTitulo]?.nonEmpty > 0 &&
+      shapes[idxTitulo].descriptiveTextHits === 0 &&
+      (shapes[idxTitulo].currencyOrDecimalHits > 0 || shapes[idxTitulo].integerHits > 0))
+  ) {
+    const bestTextCol = shapes
+      .map((st, i) => ({ i, st }))
+      .filter(({ st }) => st.descriptiveTextHits > 0)
+      .sort(
+        (a, b) =>
+          b.st.descriptiveTextHits - a.st.descriptiveTextHits ||
+          b.st.avgLen - a.st.avgLen
+      )[0];
+    if (bestTextCol) idxTitulo = bestTextCol.i;
+  }
+
+  // Proteção: nunca colocar coluna de moeda/decimal (ex: R$ 1.699,00) no Estoque quando há coluna inteira
+  if (
+    idxEstoque >= 0 &&
+    shapes[idxEstoque] &&
+    shapes[idxEstoque].currencyOrDecimalHits > shapes[idxEstoque].integerHits
+  ) {
+    if (idxCusto < 0) idxCusto = idxEstoque;
+    idxEstoque = -1;
+  }
+
+  if (idxCusto < 0) {
+    const currencyCandidates = shapes
+      .map((st, i) => ({ i, st }))
+      .filter(
+        ({ i, st }) =>
+          i !== idxTitulo &&
+          i !== idxSku &&
+          i !== idxPreco &&
+          i !== idxEstoque &&
+          st.currencyOrDecimalHits > 0
+      )
+      .sort((a, b) => b.st.currencyOrDecimalHits - a.st.currencyOrDecimalHits);
+    if (currencyCandidates[0]) idxCusto = currencyCandidates[0].i;
+  }
+
+  if (idxEstoque < 0) {
+    const intCandidates = shapes
+      .map((st, i) => ({ i, st }))
+      .filter(
+        ({ i, st }) =>
+          i !== idxTitulo &&
+          i !== idxSku &&
+          i !== idxCusto &&
+          i !== idxPeso &&
+          i !== idxPreco &&
+          st.integerHits > 0 &&
+          st.currencyOrDecimalHits === 0
+      )
+      .sort((a, b) => b.st.integerHits - a.st.integerHits);
+    if (intCandidates[0]) idxEstoque = intCandidates[0].i;
+  }
+
+  if (idxSku < 0) {
+    const skuCand = shapes
+      .map((st, i) => ({ i, st }))
+      .filter(
+        ({ i, st }) =>
+          i !== idxTitulo &&
+          i !== idxCusto &&
+          i !== idxEstoque &&
+          i !== idxPeso &&
+          st.skuLikeHits > 0
+      )
+      .sort((a, b) => b.st.skuLikeHits - a.st.skuLikeHits);
+    if (skuCand[0]) idxSku = skuCand[0].i;
+  }
+
+  const pesoHeaderRaw = idxPeso >= 0 ? headers[idxPeso] || '' : '';
+  const pesoHeaderNorm = normalizeHeaderKey(pesoHeaderRaw);
+  const pesoUnitMode: InventoryWeightUnitMode =
+    pesoHeaderNorm.includes('peso_kg') ||
+    pesoHeaderNorm.includes('_kg') ||
+    /\(kg\)/i.test(pesoHeaderRaw)
+      ? 'kg'
+      : pesoHeaderNorm === 'peso_g' ||
+          pesoHeaderNorm.endsWith('_g') ||
+          pesoHeaderNorm.includes('volumetria_g') ||
+          pesoHeaderNorm.includes('grama') ||
+          /\(g\)/i.test(pesoHeaderRaw)
+        ? 'g'
+        : 'auto';
+
+  return {
+    headers,
+    rows,
+    hasDetectedHeader,
+    suggestedMapping: {
+      tituloCol: idxTitulo,
+      skuCol: idxSku,
+      custoCol: idxCusto,
+      estoqueCol: idxEstoque,
+      pesoCol: idxPeso,
+      precoVendaCol: idxPreco,
+      categoriaCol: idxCategoria,
+      marketplaceCol: idxMkt,
+      impostoCol: idxImposto,
+      urlCol: idxUrl,
+      pesoUnitMode,
+    },
+  };
+}
+
+export function applyConfirmedInventoryMapping(params: {
+  rows: unknown[][];
+  headers: string[];
+  mapping: InventoryColumnMapping;
+  usuario: string;
+}): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
+  const { rows, headers, mapping, usuario } = params;
+  const pesoHeaderRaw =
+    mapping.pesoCol >= 0 && mapping.pesoCol < headers.length
+      ? headers[mapping.pesoCol] || ''
+      : mapping.pesoUnitMode === 'g'
+        ? 'Peso (g)'
+        : mapping.pesoUnitMode === 'kg'
+          ? 'Peso (kg)'
+          : '';
+
   const nowBr = new Date().toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
     day: '2-digit',
@@ -5786,21 +6070,23 @@ export function parseInventoryRowsMatrix(
   });
 
   const out: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
-  for (let i = 0; i < dataRows.length; i += 1) {
-    const cells = dataRows[i];
+  for (let i = 0; i < rows.length; i += 1) {
+    const cells = rows[i] || [];
     const getCellRaw = (idx: number): unknown =>
       idx >= 0 && idx < cells.length ? cells[idx] : '';
     const getCellStr = (idx: number): string => String(getCellRaw(idx) ?? '').trim();
 
-    const rawTitulo = getCellStr(idxTitulo);
-    const rawSku = getCellStr(idxSku);
-    const titulo = rawTitulo || rawSku;
+    // Sempre ler o título REAL da coluna mapeada — nunca fabricar "Produto 23" ou trocar por SKU numérico
+    const rawTitulo = getCellStr(mapping.tituloCol);
+    const rawSku = getCellStr(mapping.skuCol);
+    const titulo = rawTitulo;
     if (!titulo || titulo.length < 2) continue;
-    if (/^(total|subtotal|soma|resumo)$/i.test(titulo)) continue;
+    if (/^(?:total|subtotal|soma(?:\s+geral)?|resumo)$/i.test(titulo)) continue;
+    if (/^\d+(?:[.,]\d+)?$/.test(titulo)) continue;
 
-    const sku = rawSku || `SKU-${String(i + 1).padStart(3, '0')}`;
-    const url = getCellStr(idxUrl);
-    const mktText = getCellStr(idxMkt).toLowerCase();
+    const sku = rawSku || `SKU-${String(out.length + 1).padStart(3, '0')}`;
+    const url = getCellStr(mapping.urlCol);
+    const mktText = getCellStr(mapping.marketplaceCol).toLowerCase();
     const detectedMkt: MarketplaceName =
       (url && detectBrazilMarketplaceFromUrl(url)) ||
       (mktText.includes('shopee')
@@ -5810,26 +6096,42 @@ export function parseInventoryRowsMatrix(
           : 'Mercado Livre');
 
     const inferredCatWeight = identifyBrazilProductCategoryAndWeight(titulo, url);
-    const rawCat = getCellStr(idxCategoria);
+    const rawCat = getCellStr(mapping.categoriaCol);
     const categoria = (rawCat || inferredCatWeight.categoria) as CompetitorCategoryName;
-    const pesoKg = parseInventoryWeightToKg(
-      getCellRaw(idxPeso),
-      pesoHeaderRaw,
-      inferredCatWeight.pesoVolumetricoKg
-    );
-    const estoqueAtual = Math.max(
-      0,
-      Math.round(parseFlexibleNumberBr(getCellRaw(idxEstoque), 0))
-    );
+
+    const rawPeso = getCellRaw(mapping.pesoCol);
+    let pesoKg: number;
+    if (mapping.pesoUnitMode === 'g') {
+      const parsedG = parseNumeroBR(rawPeso, 0);
+      pesoKg =
+        parsedG > 0
+          ? Number(Math.max(0.05, parsedG / 1000).toFixed(2))
+          : inferredCatWeight.pesoVolumetricoKg;
+    } else if (mapping.pesoUnitMode === 'kg') {
+      const parsedKg = parseNumeroBR(rawPeso, 0);
+      pesoKg =
+        parsedKg > 0
+          ? Number(Math.max(0.05, parsedKg).toFixed(2))
+          : inferredCatWeight.pesoVolumetricoKg;
+    } else {
+      pesoKg = parseInventoryWeightToKg(
+        rawPeso,
+        pesoHeaderRaw,
+        inferredCatWeight.pesoVolumetricoKg
+      );
+    }
+
+    const estoqueRawVal = parseNumeroBR(getCellRaw(mapping.estoqueCol), 0);
+    const estoqueAtual = Math.max(0, Math.round(estoqueRawVal));
     const custoCompra = Number(
-      Math.max(0, parseFlexibleNumberBr(getCellRaw(idxCusto), 0)).toFixed(2)
+      Math.max(0, parseNumeroBR(getCellRaw(mapping.custoCol), 0)).toFixed(2)
     );
-    const impostoRaw = parseFlexibleNumberBr(getCellRaw(idxImposto), 6);
+    const impostoRaw = parseNumeroBR(getCellRaw(mapping.impostoCol), 6);
     const impostoPct = Number(
       Math.max(0, Math.min(35, impostoRaw > 0 ? impostoRaw : 6)).toFixed(1)
     );
     const precoVendaAtual = Number(
-      Math.max(0, parseFlexibleNumberBr(getCellRaw(idxPreco), 0)).toFixed(2)
+      Math.max(0, parseNumeroBR(getCellRaw(mapping.precoVendaCol), 0)).toFixed(2)
     );
 
     out.push({
@@ -5847,40 +6149,28 @@ export function parseInventoryRowsMatrix(
       atualizadoEmBr: nowBr,
     });
   }
+
   return out;
+}
+
+export function parseInventoryRowsMatrix(
+  matrix: unknown[][],
+  usuario: string
+): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
+  const prepared = prepareInventoryImportTable(matrix);
+  return applyConfirmedInventoryMapping({
+    rows: prepared.rows,
+    headers: prepared.headers,
+    mapping: prepared.suggestedMapping,
+    usuario,
+  });
 }
 
 export function parseInventoryCsvText(
   rawText: string,
   usuario: string
 ): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
-  const lines = String(rawText || '')
-    .replace(/\u00A0/g, ' ')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
-
-  const sampleLines = lines.slice(0, 8);
-  let semiCount = 0;
-  let tabCount = 0;
-  let commaCount = 0;
-  for (const ln of sampleLines) {
-    semiCount += (ln.match(/;/g) || []).length;
-    tabCount += (ln.match(/\t/g) || []).length;
-    commaCount += (ln.match(/,/g) || []).length;
-  }
-
-  const delimiter =
-    tabCount >= semiCount && tabCount >= commaCount && tabCount > 0
-      ? '\t'
-      : semiCount >= commaCount && semiCount > 0
-        ? ';'
-        : ',';
-
-  const matrix = lines.map((line) => splitDelimitedRow(line, delimiter));
+  const matrix = splitDelimitedTextToMatrix(rawText);
   return parseInventoryRowsMatrix(matrix, usuario);
 }
 
@@ -5933,6 +6223,162 @@ function buildShortProductHandle(titulo: string): string {
   return words.join(' ') || titulo.slice(0, 28);
 }
 
+export function evaluateMultiChannelAdsFit(params: {
+  titulo: string;
+  categoria: string;
+  pesoKg: number;
+  precoReferencia: number;
+  custoCompra: number;
+  impostoPct: number;
+  fullAtivo: boolean;
+  matchedInCatalog: boolean;
+  channelSignals?: {
+    mercadolivre: number;
+    shopee: number;
+    magalu: number;
+  };
+}): {
+  scores: { mercadolivre: number; shopee: number; magalu: number };
+  winner: 'Mercado Livre Ads' | 'Shopee Ads' | 'Magalu Ads';
+} {
+  const {
+    titulo,
+    categoria,
+    pesoKg,
+    precoReferencia,
+    custoCompra,
+    impostoPct,
+    fullAtivo,
+    matchedInCatalog,
+    channelSignals,
+  } = params;
+
+  const custoOverride = custoCompra > 0 ? custoCompra : undefined;
+  const mlCalc = estimateCompetitorCategoryAndEconomics({
+    titulo,
+    preco: precoReferencia,
+    marketplace: 'Mercado Livre',
+    full: fullAtivo,
+    catalogo: true,
+    custoUnitarioOverride: custoOverride,
+    impostoPctOverride: impostoPct,
+    pesoKgOverride: pesoKg,
+  });
+  const shopeeCalc = estimateCompetitorCategoryAndEconomics({
+    titulo,
+    preco: precoReferencia,
+    marketplace: 'Shopee',
+    full: false,
+    catalogo: false,
+    custoUnitarioOverride: custoOverride,
+    impostoPctOverride: impostoPct,
+    pesoKgOverride: pesoKg,
+  });
+  const magaluCalc = estimateCompetitorCategoryAndEconomics({
+    titulo,
+    preco: precoReferencia,
+    marketplace: 'Magalu',
+    full: false,
+    catalogo: true,
+    custoUnitarioOverride: custoOverride,
+    impostoPctOverride: impostoPct,
+    pesoKgOverride: pesoKg,
+  });
+
+  // Paridade logística realista: Shopee também consome coparticipação/frete grátis acima de R$79
+  const shopeeEffectiveShipCost =
+    precoReferencia >= 79 ? Math.max(8.5, Math.min(18, pesoKg * 2.5)) : 4.5;
+  const shopeeAdjustedMargin =
+    precoReferencia > 0
+      ? Number(
+          (
+            ((precoReferencia * (shopeeCalc.margemLiquidaEstimadaPct / 100) -
+              shopeeEffectiveShipCost) /
+              precoReferencia) *
+            100
+          ).toFixed(1)
+        )
+      : shopeeCalc.margemLiquidaEstimadaPct;
+
+  const titleNorm = titulo
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const catNorm = categoria
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  // Pontuação base equilibrada (0..100) por aderência de busca, ticket e logística no Brasil
+  let mlFit = 52 + Math.max(-12, Math.min(20, mlCalc.margemLiquidaEstimadaPct * 0.7));
+  let shopeeFit = 48 + Math.max(-12, Math.min(20, shopeeAdjustedMargin * 0.7));
+  let magaluFit = 46 + Math.max(-12, Math.min(20, magaluCalc.margemLiquidaEstimadaPct * 0.7));
+
+  if (precoReferencia >= 80 && precoReferencia <= 550) mlFit += 14;
+  else if (precoReferencia > 550) mlFit += 10;
+
+  if (precoReferencia > 0 && precoReferencia < 78) shopeeFit += 16;
+  else if (precoReferencia >= 78 && precoReferencia <= 130 && pesoKg <= 2.2) shopeeFit += 6;
+  else if (precoReferencia > 150) shopeeFit -= 8;
+
+  if (precoReferencia >= 135) magaluFit += 14;
+  if (pesoKg >= 3.5) {
+    magaluFit += 14; // Magalu Entregas muito competitivo em itens pesados/volumosos
+    shopeeFit -= 10;
+  }
+  if (fullAtivo || matchedInCatalog) mlFit += 8;
+
+  if (
+    /\b(racao|antipulga|simparic|bravecto|nexgard|tapete|eletronic|ferramenta|cafeteira|monitor)\b/.test(
+      `${titleNorm} ${catNorm}`
+    )
+  ) {
+    mlFit += 9;
+  }
+  if (
+    /\b(kit|sache|petisco|brinquedo|coleira|guia|organiz|acessorio|lindo|pelucia)\b/.test(
+      `${titleNorm} ${catNorm}`
+    )
+  ) {
+    shopeeFit += 10;
+  }
+  if (
+    /\b(casa|eletro|cama|caminha|arranhador|caixa\s+transporte|15kg|20kg|panela|aspirador|movel)\b/.test(
+      `${titleNorm} ${catNorm}`
+    )
+  ) {
+    magaluFit += 12;
+  }
+
+  // Se houver sinais ao vivo de busca (ML BR, Shopee BR, Magalu BR + Google Trends), combina 55% sinal real + 45% aderência estrutural
+  if (channelSignals) {
+    mlFit = Math.round(channelSignals.mercadolivre * 0.55 + mlFit * 0.45);
+    shopeeFit = Math.round(channelSignals.shopee * 0.55 + shopeeFit * 0.45);
+    magaluFit = Math.round(channelSignals.magalu * 0.55 + magaluFit * 0.45);
+  }
+
+  const scores = {
+    mercadolivre: Math.max(18, Math.min(98, Math.round(mlFit))),
+    shopee: Math.max(18, Math.min(98, Math.round(shopeeFit))),
+    magalu: Math.max(18, Math.min(98, Math.round(magaluFit))),
+  };
+
+  const candidates: Array<{
+    canal: 'Mercado Livre Ads' | 'Shopee Ads' | 'Magalu Ads';
+    score: number;
+  }> = [
+    { canal: 'Mercado Livre Ads', score: scores.mercadolivre },
+    { canal: 'Shopee Ads', score: scores.shopee },
+    { canal: 'Magalu Ads', score: scores.magalu },
+  ];
+  candidates.sort((a, b) => b.score - a.score);
+
+  return {
+    scores,
+    winner: candidates[0].canal,
+  };
+}
+
 function buildIndividualChannelReason(params: {
   item: InventoryCostItem;
   canal: AdsBoostChannel;
@@ -5940,31 +6386,35 @@ function buildIndividualChannelReason(params: {
   margemPct: number;
   lucroUnitario: number;
   fullAtivo: boolean;
+  scores?: { mercadolivre: number; shopee: number; magalu: number };
 }): string {
-  const { item, canal, precoReferencia, margemPct, lucroUnitario, fullAtivo } =
+  const { item, canal, precoReferencia, margemPct, lucroUnitario, fullAtivo, scores } =
     params;
   const shortName = buildShortProductHandle(item.titulo);
   const ticketTxt = formatBrl(precoReferencia);
   const lucroTxt = formatBrl(lucroUnitario);
+  const scoresSuffix = scores
+    ? ` (Intensidade 3 canais: ML ${scores.mercadolivre} · Shopee ${scores.shopee} · Magalu ${scores.magalu})`
+    : '';
 
   if (canal === 'Otimizar Oferta Antes') {
-    return `O item "${shortName}" (${item.categoria}) opera com margem líquida de ${margemPct.toFixed(1)}% (${lucroTxt}/un.) a ${ticketTxt}. Ajuste preço ou monte kit econômico antes de pagar CPC em Ads.`;
+    return `O item "${shortName}" (${item.categoria}) opera com margem líquida de ${margemPct.toFixed(1)}% (${lucroTxt}/un.) a ${ticketTxt}. Ajuste preço ou monte kit econômico antes de pagar CPC em Ads.${scoresSuffix}`;
   }
   if (canal === 'Mercado Livre Ads') {
     const campaignType =
       precoReferencia >= 120 || fullAtivo
         ? 'Product Ads (Lances em Busca Exata + Envio Full)'
         : 'Product Ads (Campanha Rentabilidade c/ ACOS teto 12%)';
-    return `Para "${shortName}" (${ticketTxt}, ${item.pesoKg}kg, lucro ${lucroTxt}/un.), ative ${campaignType} no Mercado Livre Ads para capturar compradores de alta intenção em ${item.categoria}.`;
+    return `Para "${shortName}" (${ticketTxt}, ${item.pesoKg}kg, lucro ${lucroTxt}/un.), ative ${campaignType} no Mercado Livre Ads para capturar compradores de alta intenção em ${item.categoria}.${scoresSuffix}`;
   }
   if (canal === 'Shopee Ads') {
     const campaignType =
       precoReferencia < 79
         ? 'Ads de Busca + Cupom Seguidor/Combo'
         : 'Ads de Descoberta + Palavra-Chave Longa';
-    return `Em "${shortName}" (${ticketTxt}, ${item.pesoKg}kg, margem ${margemPct.toFixed(1)}%), o ${campaignType} na Shopee Ads acelera o giro das ${item.estoqueAtual} un. em estoque com menor CPA.`;
+    return `Em "${shortName}" (${ticketTxt}, ${item.pesoKg}kg, margem ${margemPct.toFixed(1)}%), o ${campaignType} na Shopee Ads acelera o giro das ${item.estoqueAtual} un. em estoque com menor CPA.${scoresSuffix}`;
   }
-  return `Para "${shortName}" (${item.categoria}, ${item.pesoKg}kg a ${ticketTxt}), utilize Vitrine Patrocinada no Magalu Ads aproveitando frete competitivo do Magalu Entregas e lucro de ${lucroTxt}/un.`;
+  return `Para "${shortName}" (${item.categoria}, ${item.pesoKg}kg a ${ticketTxt}), utilize Vitrine Patrocinada no Magalu Ads aproveitando frete competitivo do Magalu Entregas e lucro de ${lucroTxt}/un.${scoresSuffix}`;
 }
 
 function buildIndividualInnovationIdeas(params: {
@@ -6085,23 +6535,42 @@ export function buildInventoryProfitInsights(params: {
         item.marketplace ||
         'Mercado Livre';
 
-      // Prioriza preço importado explícito quando não há match exato por URL/MLB/SKU, evitando distorcer cálculos da planilha
+      const override = thermometerOverrides.find(
+        (ov) =>
+          ov.skuOrTitle.toLowerCase() === item.sku.toLowerCase() ||
+          ov.skuOrTitle.toLowerCase() === item.titulo.toLowerCase() ||
+          computeListingTitleSimilarity(ov.skuOrTitle, item.titulo) >= 0.72
+      );
+
       const precoAtivo =
         exactListingMatch && matchedListing && matchedListing.preco > 0
           ? matchedListing.preco
           : item.precoVendaAtual > 0
             ? item.precoVendaAtual
-            : (matchedListing && matchedListing.preco > 0
-                ? matchedListing.preco
-                : matchedCat && matchedCat.preco > 0
-                  ? matchedCat.preco
-                  : 0);
+            : matchedListing && matchedListing.preco > 0
+              ? matchedListing.preco
+              : matchedCat && matchedCat.preco > 0
+                ? matchedCat.preco
+                : 0;
 
       const custoCompra = Math.max(0, item.custoCompra);
-      const precoReferencia =
-        precoAtivo > 0
-          ? Number(precoAtivo.toFixed(2))
-          : Number((custoCompra > 0 ? custoCompra * 2.15 : 89.9).toFixed(2));
+
+      // Elimina R$ 89,90 inventado: prioriza preço explícito/catálogo, depois Média Real das Plataformas BR, depois projeção pelo custo/título
+      let precoReferencia = 0;
+      let precoReferenciaOrigem: DataOriginType = 'estimativa';
+      if (precoAtivo > 0) {
+        precoReferencia = Number(precoAtivo.toFixed(2));
+        precoReferenciaOrigem = 'leitura_direta';
+      } else if (override?.precoMercadoMedio && override.precoMercadoMedio > 0) {
+        precoReferencia = Number(override.precoMercadoMedio.toFixed(2));
+        precoReferenciaOrigem = override.precoMercadoOrigem ?? 'estimativa';
+      } else if (custoCompra > 0) {
+        precoReferencia = Number((custoCompra * 1.95).toFixed(2));
+        precoReferenciaOrigem = 'estimativa';
+      } else {
+        precoReferencia = estimateBrazilFallbackPriceFromTitle(item.titulo);
+        precoReferenciaOrigem = 'estimativa';
+      }
 
       const fullAtivo = Boolean(matchedListing?.full ?? matchedCat?.full ?? false);
       const catAtivo = Boolean(
@@ -6161,80 +6630,43 @@ export function buildInventoryProfitInsights(params: {
       else if (breakdown.margemPct >= 10) rankScore += 4;
       rankScore = Math.max(15, Math.min(98, rankScore));
 
-      const override = thermometerOverrides.find(
-        (ov) =>
-          ov.skuOrTitle.toLowerCase() === item.sku.toLowerCase() ||
-          ov.skuOrTitle.toLowerCase() === item.titulo.toLowerCase() ||
-          computeListingTitleSimilarity(ov.skuOrTitle, item.titulo) >= 0.72
-      );
-
-      // 3) Termômetro de Impulsionamento + Recomendação de Canal Ads individualizada por SKU
-      const mlCalc = estimateCompetitorCategoryAndEconomics({
+      // 3) Termômetro Multi-Canal Real (Mercado Livre Ads, Shopee Ads e Magalu Ads)
+      const multiChannelFit = evaluateMultiChannelAdsFit({
         titulo: item.titulo,
-        preco: precoReferencia,
-        marketplace: 'Mercado Livre',
-        full: fullAtivo,
-        catalogo: true,
-        custoUnitarioOverride: custoCompra > 0 ? custoCompra : undefined,
-        impostoPctOverride: item.impostoPct,
-        pesoKgOverride: item.pesoKg,
-      });
-      const shopeeCalc = estimateCompetitorCategoryAndEconomics({
-        titulo: item.titulo,
-        preco: precoReferencia,
-        marketplace: 'Shopee',
-        full: false,
-        catalogo: false,
-        custoUnitarioOverride: custoCompra > 0 ? custoCompra : undefined,
-        impostoPctOverride: item.impostoPct,
-        pesoKgOverride: item.pesoKg,
-      });
-      const magaluCalc = estimateCompetitorCategoryAndEconomics({
-        titulo: item.titulo,
-        preco: precoReferencia,
-        marketplace: 'Magalu',
-        full: false,
-        catalogo: true,
-        custoUnitarioOverride: custoCompra > 0 ? custoCompra : undefined,
-        impostoPctOverride: item.impostoPct,
-        pesoKgOverride: item.pesoKg,
+        categoria: item.categoria,
+        pesoKg: item.pesoKg,
+        precoReferencia,
+        custoCompra,
+        impostoPct: item.impostoPct,
+        fullAtivo,
+        matchedInCatalog,
+        channelSignals: override?.scoresPorCanal,
       });
 
-      const bestPlatformMargin = [
-        {
-          canal: 'Mercado Livre Ads' as AdsBoostChannel,
-          score:
-            mlCalc.margemLiquidaEstimadaPct +
-            (precoReferencia >= 95 ? 4 : 0) +
-            (fullAtivo ? 5 : 0),
-        },
-        {
-          canal: 'Shopee Ads' as AdsBoostChannel,
-          score:
-            shopeeCalc.margemLiquidaEstimadaPct +
-            (precoReferencia < 85 && item.pesoKg <= 2.5 ? 6 : 0),
-        },
-        {
-          canal: 'Magalu Ads' as AdsBoostChannel,
-          score:
-            magaluCalc.margemLiquidaEstimadaPct +
-            (item.pesoKg >= 4 || precoReferencia >= 180 ? 5 : 0),
-        },
-      ].sort((a, b) => b.score - a.score)[0];
+      const scoresPorCanal = override?.scoresPorCanal ?? multiChannelFit.scores;
 
       let thermScore = override
         ? override.intensidadeBusca
-        : 46 +
-          (matchedInCatalog ? 14 : 0) +
-          (breakdown.margemPct >= 18 ? 18 : breakdown.margemPct >= 10 ? 10 : -12) +
-          (item.estoqueAtual >= 15 ? 10 : item.estoqueAtual > 0 ? 4 : -15) +
-          (fullAtivo ? 8 : 0);
+        : Math.round(
+            Math.max(
+              scoresPorCanal.mercadolivre,
+              scoresPorCanal.shopee,
+              scoresPorCanal.magalu
+            ) *
+              0.65 +
+              (matchedInCatalog ? 12 : 0) +
+              (breakdown.margemPct >= 18 ? 14 : breakdown.margemPct >= 10 ? 8 : -6) +
+              (item.estoqueAtual >= 15 ? 8 : item.estoqueAtual > 0 ? 4 : -10)
+          );
       thermScore = Math.max(12, Math.min(99, Math.round(thermScore)));
 
       const canalRecomendadoAds: AdsBoostChannel =
-        breakdown.margemPct < 6
+        custoCompra > 0 && breakdown.margemPct < 4
           ? 'Otimizar Oferta Antes'
-          : override?.canalSugerido || bestPlatformMargin.canal;
+          : override?.canalSugerido &&
+              override.canalSugerido !== 'Otimizar Oferta Antes'
+            ? override.canalSugerido
+            : multiChannelFit.winner;
 
       const motivoCanalAds =
         override?.motivoBusca ||
@@ -6245,6 +6677,7 @@ export function buildInventoryProfitInsights(params: {
           margemPct: breakdown.margemPct,
           lucroUnitario: breakdown.lucroLiquido,
           fullAtivo,
+          scores: scoresPorCanal,
         });
 
       const defaultIdeas = buildIndividualInnovationIdeas({
@@ -6271,6 +6704,11 @@ export function buildInventoryProfitInsights(params: {
         matchedListingTitle,
         matchedListingUrl,
         precoReferencia,
+        precoReferenciaOrigem,
+        precoMercadoMedio: override?.precoMercadoMedio,
+        precoMercadoOrigem: override?.precoMercadoOrigem,
+        fontesMercado: override?.fontesMercado,
+        scoresPorCanal,
         comissaoPct,
         taxaFixa,
         freteEstimado,

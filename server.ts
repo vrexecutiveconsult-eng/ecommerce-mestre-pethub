@@ -38,6 +38,7 @@ import {
   estimateCompetitorApproxRoas,
   estimateCompetitorCategoryAndEconomics,
   estimateListingMonthlyVisits,
+  evaluateMultiChannelAdsFit,
   extractJsonBlockFromText,
   extractMercadoLivreCustId,
   extractMlbItemIdFromUrl,
@@ -60,6 +61,8 @@ import {
   parseInventoryCsvText,
   parseInventoryRowsMatrix,
   parseInventoryWeightToKg,
+  parseNumeroBR,
+  prepareInventoryImportTable,
   RADAR_PLATFORM_TABS,
   scaleCompetitorSalesForPeriod,
   summarizeHourlyCurveStats,
@@ -7110,7 +7113,10 @@ async function handleAdsAnalyze(
       scraped?.titulo && !isGenericMarketplaceTitle(scraped.titulo)
         ? scraped.titulo
         : extractProductSlugTitleFromUrl(rawUrl);
-    const preco = scraped && scraped.preco > 0 ? scraped.preco : 89.9;
+    const preco =
+      scraped && scraped.preco > 0
+        ? scraped.preco
+        : estimateBrazilFallbackPriceFromTitle(titulo);
     const full = Boolean(scraped?.full);
     const catalogo = Boolean(scraped?.catalogo);
     const fotos = scraped?.fotos || 4;
@@ -7370,7 +7376,9 @@ async function handleAdsAnalyze(
       if ((!titulo || isGenericMarketplaceTitle(titulo)) && firstMatch?.titulo) {
         titulo = firstMatch.titulo;
       }
-      preco = firstMatch?.preco || 89.9;
+      preco =
+        firstMatch?.preco ||
+        estimateBrazilFallbackPriceFromTitle(titulo || slugTitle);
     }
 
     const enriched = enrichItemsWithRoas([
@@ -8591,7 +8599,7 @@ function mapInventorySheetRowsForUser(
         sheetRow,
         usuario: String(r.Usuario || usuario).trim(),
         sku: String(r.SKU || `SKU-${idx + 1}`).trim(),
-        titulo: titulo || `Produto ${idx + 1}`,
+        titulo: titulo || String(r.SKU || `Item ${idx + 1}`).trim(),
         categoria,
         marketplace,
         estoqueAtual: Math.max(0, Math.round(parseSheetNum(r.Estoque_Atual, 0))),
@@ -8934,6 +8942,7 @@ async function handleParseInventoryPdf(
 
   let extractedText = '';
   let tableExtractedItems: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
+  let bestRawMatrix: unknown[][] | null = null;
 
   const parser = new PDFParse({ data: pdfBuffer });
   try {
@@ -8951,6 +8960,7 @@ async function handleParseInventoryPdf(
           const parsedFromTable = parseInventoryRowsMatrix(tbl, user.usuario);
           if (parsedFromTable.length > tableExtractedItems.length) {
             tableExtractedItems = parsedFromTable;
+            bestRawMatrix = tbl;
           }
         }
       }
@@ -8984,6 +8994,7 @@ async function handleParseInventoryPdf(
         matrixCandidate.some((it) => it.custoCompra > 0 || it.estoqueAtual > 0)
       ) {
         tableExtractedItems = matrixCandidate;
+        bestRawMatrix = colLines;
       }
     }
   }
@@ -9005,7 +9016,8 @@ ${truncatedText}
 """
 
 REGRAS ESTRITAS:
-- Converta valores monetários brasileiros (ex: "R$ 1.250,50" -> 1250.5, "12,50" -> 12.5) e quantidades reais exatas.
+- Converta valores monetários brasileiros (ex: "R$ 1.699,00" -> 1699, "12,50" -> 12.5) e quantidades reais exatas. Nunca jogue o preço/custo na coluna de estoque.
+- Extraia sempre o nome/título real de cada produto (nunca invente "Produto 1" ou "Produto 23").
 - Se peso estiver em gramas (g), converta para kg (ex: 350g -> 0.35).
 - Nunca invente produtos que não estejam no texto acima.
 - Responda EXCLUSIVAMENTE com JSON válido:
@@ -9025,7 +9037,7 @@ REGRAS ESTRITAS:
   ]
 }`,
         systemInstruction:
-          'Você é um extrator contábil e de estoque no Brasil. Retorne apenas JSON válido preservando valores exatos em R$ e quantidades.',
+          'Você é um extrator contábil e de estoque no Brasil. Retorne apenas JSON válido preservando nomes reais e valores exatos em R$ e quantidades.',
       });
       const parsedAi = extractJsonObjectFromText(response.text || '');
       const rawArr = Array.isArray(parsedAi?.items) ? parsedAi.items : [];
@@ -9035,11 +9047,11 @@ REGRAS ESTRITAS:
         .map((x, idx) => {
           const titulo = String(x.titulo || '').trim();
           const inferred = identifyBrazilProductCategoryAndWeight(titulo, '');
-          const custo = Number(Math.max(0, parseFlexibleNumberBr(x.custoCompra, 0)).toFixed(2));
-          const preco = Number(Math.max(0, parseFlexibleNumberBr(x.precoVendaAtual, 0)).toFixed(2));
-          const estoque = Math.max(0, Math.round(parseFlexibleNumberBr(x.estoqueAtual, 0)));
+          const custo = Number(Math.max(0, parseNumeroBR(x.custoCompra, 0)).toFixed(2));
+          const preco = Number(Math.max(0, parseNumeroBR(x.precoVendaAtual, 0)).toFixed(2));
+          const estoque = Math.max(0, Math.round(parseNumeroBR(x.estoqueAtual, 0)));
           const pesoKg = parseInventoryWeightToKg(x.pesoKg, 'Peso_Kg', inferred.pesoVolumetricoKg);
-          const impRaw = parseFlexibleNumberBr(x.impostoPct, 6);
+          const impRaw = parseNumeroBR(x.impostoPct, 6);
           return {
             usuario: user.usuario,
             sku: String(x.sku || `PDF-${String(idx + 1).padStart(3, '0')}`).trim(),
@@ -9056,10 +9068,11 @@ REGRAS ESTRITAS:
             atualizadoEmBr: nowBr,
           };
         })
-        .filter((it) => it.titulo.length >= 2);
+        .filter((it) => it.titulo.length >= 2 && !/^\d+(?:[.,]\d+)?$/.test(it.titulo));
 
       if (aiItems.length > 0) {
         finalItems = aiItems;
+        bestRawMatrix = null;
         parseSource = `PDF + Gemini (${modelUsed})`;
       }
     } catch {
@@ -9075,9 +9088,44 @@ REGRAS ESTRITAS:
     return;
   }
 
+  const formatPtBrDecimal = (val: number, decimals = 2): string =>
+    val.toLocaleString('pt-BR', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+
+  const matrixForPreview: unknown[][] =
+    bestRawMatrix && bestRawMatrix.length >= 2
+      ? bestRawMatrix.slice(0, 201)
+      : [
+          [
+            'SKU',
+            'Produto / Título',
+            'Custo Unitário (R$)',
+            'Estoque (Unidades)',
+            'Peso (kg)',
+            'Preço Atual (R$)',
+            'Categoria',
+            'Marketplace',
+          ],
+          ...finalItems.slice(0, 200).map((it) => [
+            it.sku,
+            it.titulo,
+            formatPtBrDecimal(it.custoCompra, 2),
+            it.estoqueAtual,
+            formatPtBrDecimal(it.pesoKg, 2),
+            it.precoVendaAtual > 0 ? formatPtBrDecimal(it.precoVendaAtual, 2) : '',
+            it.categoria,
+            it.marketplace,
+          ]),
+        ];
+
+  const previewTable = prepareInventoryImportTable(matrixForPreview);
+
   res.status(200).json({
     ok: true,
     items: finalItems.slice(0, 200),
+    previewTable,
     source: parseSource,
   });
 }
@@ -9351,12 +9399,15 @@ async function handleInventoryThermometer(
       sku: String(x.sku || '').trim(),
       titulo: String(x.titulo || '').trim(),
       categoria: String(x.categoria || '').trim(),
-      precoReferencia: Math.max(0, Number(x.precoReferencia) || 0),
-      custoCompra: Math.max(0, Number(x.custoCompra) || 0),
-      pesoKg: Math.max(0.05, Number(x.pesoKg) || 1),
-      estoqueAtual: Math.max(0, Math.round(Number(x.estoqueAtual) || 0)),
+      precoReferencia: Math.max(0, parseNumeroBR(x.precoReferencia, 0)),
+      custoCompra: Math.max(0, parseNumeroBR(x.custoCompra, 0)),
+      pesoKg: Math.max(0.05, parseNumeroBR(x.pesoKg, 1)),
+      estoqueAtual: Math.max(0, Math.round(parseNumeroBR(x.estoqueAtual, 0))),
+      impostoPct: Math.max(0, Math.min(35, parseNumeroBR(x.impostoPct, 6))),
       margemRealPct: Number(x.margemRealPct) || 0,
       lucroUnitarioReal: Number(x.lucroUnitarioReal) || 0,
+      matchedInCatalog: Boolean(x.matchedInCatalog),
+      fullAtivo: Boolean(x.fullAtivo),
     }))
     .filter((x) => x.titulo.length >= 2);
 
@@ -9367,29 +9418,239 @@ async function handleInventoryThermometer(
     return;
   }
 
-  // Coleta sinal real de demanda para os 4 primeiros itens mais representativos
-  const liveDemandSignals: Record<string, number> = {};
-  for (const item of cleanItems.slice(0, 4)) {
-    const shortQ = item.titulo.split(/\s+/).slice(0, 4).join(' ');
-    try {
-      const [mlRes, magaluRes] = await Promise.all([
-        fetchMercadoLivrePublicHtml(shortQ, 12),
-        fetchMagaluPublicHtml(shortQ, 8),
-      ]);
-      const combined = [...mlRes, ...magaluRes];
-      if (combined.length > 0) {
-        const avgReviews =
-          combined.reduce((s, c) => s + (c.avaliacoes || 0), 0) / combined.length;
-        const score = Math.min(
-          97,
-          Math.max(48, Math.round(52 + Math.min(30, combined.length * 1.5) + Math.min(18, avgReviews / 18)))
-        );
-        liveDemandSignals[item.sku || item.titulo] = score;
-      }
-    } catch {
-      // Segue sem interromper
-    }
+  interface LiveMarketLookupResult {
+    precoMercadoMedio: number;
+    precoMercadoOrigem: DataOriginType;
+    fontesMercado: string[];
+    intensidadeLive: number;
+    channelSignals: {
+      mercadolivre: number;
+      shopee: number;
+      magalu: number;
+    };
   }
+
+  const STOPWORDS_PT = new Set([
+    'para',
+    'com',
+    'sem',
+    'dos',
+    'das',
+    'nos',
+    'nas',
+    'uma',
+    'uns',
+    'por',
+    'kit',
+    'pack',
+    'combo',
+    'unidade',
+    'unidades',
+  ]);
+
+  const extractMeaningfulTokens = (text: string): string[] =>
+    text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !STOPWORDS_PT.has(t));
+
+  const filterRelevantPrices = (
+    candidates: RawCandidateItem[],
+    skuTokens: string[],
+    custoCompra: number
+  ): number[] => {
+    const valid = candidates.filter((c) => {
+      if (!(c.preco > 0)) return false;
+      if (custoCompra > 0 && c.preco < custoCompra * 0.55) return false;
+      if (skuTokens.length === 0) return true;
+      const candNorm = c.titulo
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const hits = skuTokens.filter((tk) => candNorm.includes(tk)).length;
+      return hits >= (skuTokens.length >= 2 ? 1 : 1);
+    });
+    const prices = valid.map((c) => c.preco).sort((a, b) => a - b);
+    if (prices.length <= 2) return prices;
+    const median = prices[Math.floor(prices.length / 2)];
+    const trimmed = prices.filter((p) => p >= median * 0.35 && p <= median * 2.8);
+    return trimmed.length > 0 ? trimmed : prices;
+  };
+
+  // Busca real em lote (Mercado Livre BR, Shopee BR, Magalu BR + Google Trends BR) sem bloquear muito tempo
+  const liveByQuery = new Map<string, LiveMarketLookupResult>();
+  const lookupItems = cleanItems.slice(0, 12);
+
+  for (let i = 0; i < lookupItems.length; i += 4) {
+    const chunk = lookupItems.slice(i, i + 4);
+    await Promise.all(
+      chunk.map(async (item) => {
+        const shortQ = item.titulo
+          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 5)
+          .join(' ');
+        const qKey = shortQ.toLowerCase();
+        if (!qKey || liveByQuery.has(qKey)) return;
+
+        const skuTokens = extractMeaningfulTokens(shortQ);
+        try {
+          const [mlRes, shRes, mgRes, trendsRes] = await Promise.all([
+            fetchMercadoLivrePublicHtml(shortQ, 8).catch(() => []),
+            fetchShopeePublicHtml(shortQ, 8).catch(() => []),
+            fetchMagaluPublicHtml(shortQ, 6).catch(() => []),
+            i < 4
+              ? Promise.race([
+                  fetchBrazilGoogleTrendsPeakData(shortQ, 'todos'),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+                ]).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+
+          const mlPrices = filterRelevantPrices(mlRes, skuTokens, item.custoCompra);
+          const shPrices = filterRelevantPrices(shRes, skuTokens, item.custoCompra);
+          const mgPrices = filterRelevantPrices(mgRes, skuTokens, item.custoCompra);
+          const allPrices = [...mlPrices, ...shPrices, ...mgPrices];
+
+          const fontesMercado: string[] = [];
+          if (mlPrices.length > 0) fontesMercado.push('Mercado Livre BR');
+          if (shPrices.length > 0) fontesMercado.push('Shopee BR');
+          if (mgPrices.length > 0) fontesMercado.push('Magalu BR');
+
+          const precoMercadoMedio =
+            allPrices.length > 0
+              ? Number(
+                  (allPrices.reduce((s, p) => s + p, 0) / allPrices.length).toFixed(2)
+                )
+              : 0;
+
+          const calcMarketplaceSignal = (
+            arr: RawCandidateItem[],
+            trendsPct: number | undefined,
+            baseFallback: number
+          ): number => {
+            if (arr.length === 0 && trendsPct === undefined) return baseFallback;
+            const avgRev =
+              arr.length > 0
+                ? arr.reduce((s, x) => s + (x.avaliacoes || 0), 0) / arr.length
+                : 0;
+            const scrapeScore =
+              arr.length > 0
+                ? 50 + Math.min(26, arr.length * 3.2) + Math.min(18, avgRev / 15)
+                : baseFallback;
+            if (typeof trendsPct === 'number' && trendsPct > 0) {
+              const trendScaled = Math.min(96, Math.max(38, 42 + trendsPct * 0.72));
+              return Math.round(
+                arr.length > 0 ? scrapeScore * 0.6 + trendScaled * 0.4 : trendScaled
+              );
+            }
+            return Math.min(97, Math.max(36, Math.round(scrapeScore)));
+          };
+
+          const structuralSeed = evaluateMultiChannelAdsFit({
+            titulo: item.titulo,
+            categoria: item.categoria,
+            pesoKg: item.pesoKg,
+            precoReferencia:
+              precoMercadoMedio > 0
+                ? precoMercadoMedio
+                : item.precoReferencia > 0
+                  ? item.precoReferencia
+                  : item.custoCompra > 0
+                    ? item.custoCompra * 1.95
+                    : estimateBrazilFallbackPriceFromTitle(item.titulo),
+            custoCompra: item.custoCompra,
+            impostoPct: item.impostoPct,
+            fullAtivo: item.fullAtivo,
+            matchedInCatalog: item.matchedInCatalog,
+          });
+
+          const trendsShare = trendsRes?.share;
+          const mlSig = calcMarketplaceSignal(
+            mlRes,
+            trendsShare?.mercadoLivrePct,
+            structuralSeed.scores.mercadolivre
+          );
+          const shSig = calcMarketplaceSignal(
+            shRes,
+            trendsShare?.shopeePct,
+            structuralSeed.scores.shopee
+          );
+          const mgSig = calcMarketplaceSignal(
+            mgRes,
+            trendsShare?.magaluPct,
+            structuralSeed.scores.magalu
+          );
+
+          const rawFit = evaluateMultiChannelAdsFit({
+            titulo: item.titulo,
+            categoria: item.categoria,
+            pesoKg: item.pesoKg,
+            precoReferencia:
+              precoMercadoMedio > 0
+                ? precoMercadoMedio
+                : item.precoReferencia > 0
+                  ? item.precoReferencia
+                  : item.custoCompra > 0
+                    ? item.custoCompra * 1.95
+                    : estimateBrazilFallbackPriceFromTitle(item.titulo),
+            custoCompra: item.custoCompra,
+            impostoPct: item.impostoPct,
+            fullAtivo: item.fullAtivo,
+            matchedInCatalog: item.matchedInCatalog,
+            channelSignals: {
+              mercadolivre: mlSig,
+              shopee: shSig,
+              magalu: mgSig,
+            },
+          });
+
+          const intensidadeLive = Math.min(
+            98,
+            Math.max(
+              40,
+              Math.round(
+                Math.max(
+                  rawFit.scores.mercadolivre,
+                  rawFit.scores.shopee,
+                  rawFit.scores.magalu
+                ) *
+                  0.85 +
+                  Math.min(12, allPrices.length)
+              )
+            )
+          );
+
+          liveByQuery.set(qKey, {
+            precoMercadoMedio,
+            precoMercadoOrigem: precoMercadoMedio > 0 ? 'leitura_direta' : 'estimativa',
+            fontesMercado,
+            intensidadeLive,
+            channelSignals: rawFit.scores,
+          });
+        } catch {
+          // Mantém fluxo com fallback estrutural + Gemini
+        }
+      })
+    );
+  }
+
+  const getLookupForItem = (item: (typeof cleanItems)[number]): LiveMarketLookupResult | undefined => {
+    const shortQ = item.titulo
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 5)
+      .join(' ')
+      .toLowerCase();
+    return liveByQuery.get(shortQ);
+  };
 
   const ai = getServerGeminiClient();
   const overrides: InventoryThermometerOverride[] = [];
@@ -9398,24 +9659,38 @@ async function handleInventoryThermometer(
     for (let offset = 0; offset < cleanItems.length; offset += 15) {
       const batch = cleanItems.slice(offset, offset + 15);
       const listText = batch
-        .map(
-          (it, i) =>
-            `${offset + i + 1}. SKU="${it.sku}" | Título="${it.titulo}" | Categoria=${it.categoria} | Preço=R$${it.precoReferencia.toFixed(2)} | Custo=R$${it.custoCompra.toFixed(2)} | LucroUnit=R$${it.lucroUnitarioReal.toFixed(2)} (${it.margemRealPct.toFixed(1)}%) | Peso=${it.pesoKg}kg | Estoque=${it.estoqueAtual}un | SinalLive=${liveDemandSignals[it.sku || it.titulo] ?? 'calibrar'}`
-        )
+        .map((it, i) => {
+          const live = getLookupForItem(it);
+          const marketTxt =
+            live && live.precoMercadoMedio > 0
+              ? `MédiaRealBR=R$${live.precoMercadoMedio.toFixed(2)} (${live.fontesMercado.join('+')})`
+              : 'MédiaRealBR=estimar';
+          const scoreTxt = live
+            ? `Sinais3Canais(ML=${live.channelSignals.mercadolivre},Shopee=${live.channelSignals.shopee},Magalu=${live.channelSignals.magalu})`
+            : 'calibrar ML/Shopee/Magalu';
+          return `${offset + i + 1}. SKU="${it.sku}" | Título="${it.titulo}" | Categoria=${it.categoria} | Custo=R$${it.custoCompra.toFixed(2)} | Peso=${it.pesoKg}kg | Estoque=${it.estoqueAtual}un | ${marketTxt} | ${scoreTxt}`;
+        })
         .join('\n');
 
       const prompt = `
-Analise INDIVIDUALMENTE cada um dos produtos abaixo nos marketplaces brasileiros (Mercado Livre BR, Shopee BR e Magalu BR):
+Analise INDIVIDUALMENTE cada um dos produtos abaixo nos 3 principais marketplaces brasileiros (Mercado Livre BR, Shopee BR e Magalu BR):
 ${listText}
 
 REGRAS ESTRITAS (LEIA COM ATENÇÃO):
-1. É TERMINANTEMENTE PROIBIDO repetir ou copiar o mesmo texto entre SKUs diferentes! Cada item deve ter recomendação única baseada no SEU título, categoria, peso (${batch[0]?.pesoKg ?? 1}kg etc.), ticket em R$ e margem %.
-2. Para cada item, retorne um objeto JSON com:
+1. É TERMINANTEMENTE PROIBIDO inventar preço padrão R$ 89,90 ou repetir o mesmo texto entre SKUs! Estime o preço real de mercado no Brasil para cada SKU específico quando MédiaRealBR="estimar", ou respeite MédiaRealBR quando informada.
+2. Avalie a intensidade real de demanda nas 3 plataformas ("scoresPorCanal": { "mercadolivre": 0..98, "shopee": 0..98, "magalu": 0..98 }) SEM empurrar todos os itens para Shopee Ads:
+   - Mercado Livre Ads vence em buscas de alta intenção, produtos técnicos/veterinários/pet/eletrônicos de ticket médio/alto (R$ 80+) e envio Full.
+   - Shopee Ads vence em itens de entrada/descoberta/kits leves (< R$ 79 e peso <= 2kg).
+   - Magalu Ads vence em itens volumosos/pesados (3.5kg+) ou ticket alto (R$ 140+) com frete vantajoso no Magalu Entregas.
+   - Use "Otimizar Oferta Antes" APENAS se o custo informado inviabilizar margem líquida positiva.
+3. Para cada item, retorne JSON com:
 - "skuOrTitle": exatamente o SKU informado (ex: "${batch[0]?.sku || batch[0]?.titulo}")
-- "intensidadeBusca": número inteiro de 30 a 98 refletindo a intensidade atual de pesquisas no Brasil para esse produto específico
+- "precoMercadoMedio": número realista em R$ no varejo BR atual (nunca 89.90 genérico)
+- "intensidadeBusca": número inteiro de 30 a 98
+- "scoresPorCanal": { "mercadolivre": number, "shopee": number, "magalu": number }
 - "canalSugerido": exatamente um de ["Mercado Livre Ads", "Shopee Ads", "Magalu Ads", "Otimizar Oferta Antes"]
-- "motivoBusca": texto EXCLUSIVO deste SKU informando: (a) a plataforma ideal e tipo de campanha recomendada (ex: ML Product Ads Busca Exata + Full; Shopee Ads c/ Cupom e Descoberta; Magalu Ads Vitrine) e (b) justificativa prática ligando o ticket R$, peso e margem deste produto exato
-- "ideiasInovacao": array com 2 ações EXCLUSIVAS e concretas para ESTE produto exato (ex: kit econômico de X unidades, variação de sabor/tamanho, brinde complementar compatível com o uso real do produto ou destaque técnico para ganhar Buy Box)
+- "motivoBusca": texto EXCLUSIVO deste SKU citando canal líder, tipo de campanha, preço/margem e peso real
+- "ideiasInovacao": array com 2 ações EXCLUSIVAS e concretas para ESTE produto exato
 
 Responda EXCLUSIVAMENTE com um array JSON válido (pt-BR) contendo ${batch.length} objetos.
 `.trim();
@@ -9445,12 +9720,36 @@ Responda EXCLUSIVAMENTE com um array JSON válido (pt-BR) contendo ${batch.lengt
                 .filter(Boolean)
                 .slice(0, 3)
             : undefined;
+          const rawScores =
+            obj.scoresPorCanal && typeof obj.scoresPorCanal === 'object'
+              ? (obj.scoresPorCanal as Record<string, unknown>)
+              : null;
+          const scoresPorCanal = rawScores
+            ? {
+                mercadolivre: Math.max(
+                  18,
+                  Math.min(98, Math.round(parseNumeroBR(rawScores.mercadolivre, 62)))
+                ),
+                shopee: Math.max(
+                  18,
+                  Math.min(98, Math.round(parseNumeroBR(rawScores.shopee, 58)))
+                ),
+                magalu: Math.max(
+                  18,
+                  Math.min(98, Math.round(parseNumeroBR(rawScores.magalu, 54)))
+                ),
+              }
+            : undefined;
+          const aiMarketPrice = Math.max(0, parseNumeroBR(obj.precoMercadoMedio, 0));
           overrides.push({
             skuOrTitle,
             intensidadeBusca: Math.max(
               25,
-              Math.min(98, Math.round(Number(obj.intensidadeBusca) || 68))
+              Math.min(98, Math.round(parseNumeroBR(obj.intensidadeBusca, 68)))
             ),
+            precoMercadoMedio: aiMarketPrice > 0 ? Number(aiMarketPrice.toFixed(2)) : undefined,
+            precoMercadoOrigem: 'estimativa',
+            scoresPorCanal,
             canalSugerido,
             motivoBusca: String(obj.motivoBusca || '').trim() || undefined,
             ideiasInovacao: ideias,
@@ -9462,81 +9761,157 @@ Responda EXCLUSIVAMENTE com um array JSON válido (pt-BR) contendo ${batch.lengt
     }
   }
 
-  // Garante individualização estrita (zero textos duplicados) e cobre todos os SKUs enviados
   const usedReasons = new Set<string>();
   const usedFirstIdeas = new Set<string>();
 
   const buildUniqueReasonForSku = (
     it: (typeof cleanItems)[number],
-    canal: AdsBoostChannel
+    canal: AdsBoostChannel,
+    refPrice: number,
+    scores: { mercadolivre: number; shopee: number; magalu: number }
   ): string => {
     const shortTitle = it.titulo.split(/\s+/).slice(0, 4).join(' ');
+    const scoreTag = `(Demanda 3 canais: ML ${scores.mercadolivre} · Shopee ${scores.shopee} · Magalu ${scores.magalu})`;
     if (canal === 'Otimizar Oferta Antes') {
-      return `"${shortTitle}" (${it.sku}) opera a R$ ${it.precoReferencia.toFixed(2)} com margem de ${it.margemRealPct.toFixed(1)}% (R$ ${it.lucroUnitarioReal.toFixed(2)}/un.). Ajuste preço ou crie kit antes de investir em Ads.`;
+      return `"${shortTitle}" (${it.sku}) opera a R$ ${refPrice.toFixed(2)} com margem apertada frente ao custo de R$ ${it.custoCompra.toFixed(2)}. Reajuste preço ou monte kit antes de investir em Ads. ${scoreTag}`;
     }
     if (canal === 'Shopee Ads') {
-      return `Ative Shopee Ads (Busca + Cupom de Descoberta) para "${shortTitle}" (${it.sku}): ticket R$ ${it.precoReferencia.toFixed(2)} e ${it.pesoKg}kg favorecem conversão rápida das ${it.estoqueAtual} un.`;
+      return `Ative Shopee Ads (Busca + Cupom de Descoberta) para "${shortTitle}" (${it.sku}): ticket R$ ${refPrice.toFixed(2)} e ${it.pesoKg}kg favorecem conversão rápida das ${it.estoqueAtual} un. ${scoreTag}`;
     }
     if (canal === 'Magalu Ads') {
-      return `Use Magalu Ads (Vitrine Patrocinada + Magalu Entregas) em "${shortTitle}" (${it.sku}): frete para ${it.pesoKg}kg e lucro de R$ ${it.lucroUnitarioReal.toFixed(2)}/un. protegem sua margem em ${it.categoria}.`;
+      return `Use Magalu Ads (Vitrine Patrocinada + Magalu Entregas) em "${shortTitle}" (${it.sku}): frete competitivo para ${it.pesoKg}kg a R$ ${refPrice.toFixed(2)} protege sua margem em ${it.categoria}. ${scoreTag}`;
     }
-    return `Rode Mercado Livre Product Ads (Busca Exata + Full) para "${shortTitle}" (${it.sku}): ticket de R$ ${it.precoReferencia.toFixed(2)} em ${it.categoria} entrega ACOS saudável com ${it.margemRealPct.toFixed(1)}% de margem.`;
+    return `Rode Mercado Livre Product Ads (Busca Exata + Full) para "${shortTitle}" (${it.sku}): ticket de R$ ${refPrice.toFixed(2)} em ${it.categoria} maximiza intenção de compra com ${it.estoqueAtual} un. ${scoreTag}`;
   };
 
-  const buildUniqueIdeasForSku = (it: (typeof cleanItems)[number]): string[] => {
+  const buildUniqueIdeasForSku = (
+    it: (typeof cleanItems)[number],
+    refPrice: number
+  ): string[] => {
     const shortTitle = it.titulo.split(/\s+/).slice(0, 4).join(' ');
-    const kitCount = it.precoReferencia < 45 ? 3 : 2;
+    const kitCount = refPrice < 45 ? 3 : 2;
     return [
-      `Monte Kit c/ ${kitCount}x de "${shortTitle}" (${it.sku}) na faixa de R$ ${(it.precoReferencia * kitCount * 0.93).toFixed(2)} para diluir taxa fixa e ganhar destaque de frete grátis.`,
+      `Monte Kit c/ ${kitCount}x de "${shortTitle}" (${it.sku}) na faixa de R$ ${(refPrice * kitCount * 0.93).toFixed(2)} para diluir taxa fixa e ganhar destaque de frete grátis.`,
       `Crie variação exclusiva de embalagem/brinde para "${shortTitle}" (${it.pesoKg}kg) destacando rendimento e garantia com Nota Fiscal para dominar a Buy Box em ${it.categoria}.`,
     ];
   };
 
   for (const it of cleanItems) {
     const key = it.sku || it.titulo;
+    const live = getLookupForItem(it);
     let existing = overrides.find(
       (o) =>
         o.skuOrTitle.toLowerCase() === key.toLowerCase() ||
         o.skuOrTitle.toLowerCase() === it.titulo.toLowerCase()
     );
-    const defaultCanal: AdsBoostChannel =
-      it.margemRealPct < 6
+
+    const effectiveMarketPrice =
+      live && live.precoMercadoMedio > 0
+        ? live.precoMercadoMedio
+        : existing?.precoMercadoMedio && existing.precoMercadoMedio > 0
+          ? existing.precoMercadoMedio
+          : it.precoReferencia > 0
+            ? it.precoReferencia
+            : it.custoCompra > 0
+              ? Number((it.custoCompra * 1.95).toFixed(2))
+              : estimateBrazilFallbackPriceFromTitle(it.titulo);
+
+    const blendedSignals = live?.channelSignals ?? existing?.scoresPorCanal;
+    const multiFit = evaluateMultiChannelAdsFit({
+      titulo: it.titulo,
+      categoria: it.categoria,
+      pesoKg: it.pesoKg,
+      precoReferencia: effectiveMarketPrice,
+      custoCompra: it.custoCompra,
+      impostoPct: it.impostoPct,
+      fullAtivo: it.fullAtivo,
+      matchedInCatalog: it.matchedInCatalog,
+      channelSignals: blendedSignals,
+    });
+
+    const econCheck = estimateCompetitorCategoryAndEconomics({
+      titulo: it.titulo,
+      preco: effectiveMarketPrice,
+      marketplace:
+        multiFit.winner === 'Shopee Ads'
+          ? 'Shopee'
+          : multiFit.winner === 'Magalu Ads'
+            ? 'Magalu'
+            : 'Mercado Livre',
+      full: it.fullAtivo,
+      catalogo: true,
+      custoUnitarioOverride: it.custoCompra > 0 ? it.custoCompra : undefined,
+      impostoPctOverride: it.impostoPct,
+      pesoKgOverride: it.pesoKg,
+    });
+
+    const finalCanal: AdsBoostChannel =
+      it.custoCompra > 0 && econCheck.margemLiquidaEstimadaPct < 4
         ? 'Otimizar Oferta Antes'
-        : it.precoReferencia < 85 && it.pesoKg <= 2.5
-          ? 'Shopee Ads'
-          : it.pesoKg >= 5 && it.precoReferencia >= 160
-            ? 'Magalu Ads'
-            : 'Mercado Livre Ads';
+        : existing?.canalSugerido &&
+            existing.canalSugerido !== 'Otimizar Oferta Antes' &&
+            !(live && live.channelSignals)
+          ? existing.canalSugerido
+          : multiFit.winner;
+
+    const finalScores = live?.channelSignals ?? multiFit.scores;
+    const finalOrigin: DataOriginType =
+      live && live.precoMercadoMedio > 0 ? 'leitura_direta' : 'estimativa';
 
     if (!existing) {
       existing = {
         skuOrTitle: key,
         intensidadeBusca:
-          liveDemandSignals[key] ??
+          live?.intensidadeLive ??
           Math.max(
             38,
             Math.min(
-              95,
-              Math.round(52 + Math.min(22, it.margemRealPct) + (it.estoqueAtual >= 15 ? 8 : 0))
+              96,
+              Math.round(
+                Math.max(finalScores.mercadolivre, finalScores.shopee, finalScores.magalu) *
+                  0.85 +
+                  (it.estoqueAtual >= 15 ? 8 : 0)
+              )
             )
           ),
-        canalSugerido: defaultCanal,
-        motivoBusca: buildUniqueReasonForSku(it, defaultCanal),
-        ideiasInovacao: buildUniqueIdeasForSku(it),
+        precoMercadoMedio: Number(effectiveMarketPrice.toFixed(2)),
+        precoMercadoOrigem: finalOrigin,
+        fontesMercado: live?.fontesMercado,
+        scoresPorCanal: finalScores,
+        canalSugerido: finalCanal,
+        motivoBusca: buildUniqueReasonForSku(it, finalCanal, effectiveMarketPrice, finalScores),
+        ideiasInovacao: buildUniqueIdeasForSku(it, effectiveMarketPrice),
       };
       overrides.push(existing);
+    } else {
+      existing.precoMercadoMedio = Number(effectiveMarketPrice.toFixed(2));
+      existing.precoMercadoOrigem = finalOrigin;
+      if (live?.fontesMercado && live.fontesMercado.length > 0) {
+        existing.fontesMercado = live.fontesMercado;
+      }
+      existing.scoresPorCanal = finalScores;
+      existing.canalSugerido = finalCanal;
+      if (live?.intensidadeLive) {
+        existing.intensidadeBusca = Math.round(
+          live.intensidadeLive * 0.7 + existing.intensidadeBusca * 0.3
+        );
+      }
     }
 
-    const effectiveCanal = existing.canalSugerido || defaultCanal;
     const normReason = (existing.motivoBusca || '').trim().toLowerCase();
     if (!normReason || usedReasons.has(normReason)) {
-      existing.motivoBusca = buildUniqueReasonForSku(it, effectiveCanal);
+      existing.motivoBusca = buildUniqueReasonForSku(
+        it,
+        finalCanal,
+        effectiveMarketPrice,
+        finalScores
+      );
     }
     usedReasons.add((existing.motivoBusca || '').trim().toLowerCase());
 
     const firstIdea = (existing.ideiasInovacao?.[0] || '').trim().toLowerCase();
     if (!firstIdea || usedFirstIdeas.has(firstIdea)) {
-      existing.ideiasInovacao = buildUniqueIdeasForSku(it);
+      existing.ideiasInovacao = buildUniqueIdeasForSku(it, effectiveMarketPrice);
     }
     usedFirstIdeas.add((existing.ideiasInovacao?.[0] || '').trim().toLowerCase());
   }
@@ -9739,7 +10114,7 @@ async function handleMarketTrendsBr(
           termo: term,
           crescimentoPct: 165 - i * 18,
           marketplaceDominante: items[i]?.marketplace || (platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre'),
-          ticketMedioBrl: items[i]?.preco || 89.9 + i * 15,
+          ticketMedioBrl: items[i]?.preco || estimateBrazilFallbackPriceFromTitle(term),
           motivoAlta:
             'Aceleração semanal de pesquisas com forte adesão em kits e entrega rápida no Brasil.',
         })),
@@ -9747,7 +10122,7 @@ async function handleMarketTrendsBr(
           termo: term,
           intensidadeBusca: 96 - i * 6,
           marketplace: items[i]?.marketplace || (platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre'),
-          ticketMedioBrl: items[i]?.preco || 99.9 + i * 12,
+          ticketMedioBrl: items[i]?.preco || estimateBrazilFallbackPriceFromTitle(term),
           pctFullCatalogo: Math.max(35, 85 - i * 8),
         })),
         oportunidadesBaixaConcorrencia: seedFallback.slice(0, 4).map((term, i) => ({
@@ -9755,7 +10130,9 @@ async function handleMarketTrendsBr(
           categoria: category,
           scoreOportunidade: 88 - i * 5,
           marketplaceSugerido: platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre',
-          ticketMedioBrl: Number(((items[i]?.preco || 79.9) * 1.45).toFixed(2)),
+          ticketMedioBrl: Number(
+            ((items[i]?.preco || estimateBrazilFallbackPriceFromTitle(term)) * 1.45).toFixed(2)
+          ),
           margemEstimadaPct: 24.5 - i * 1.5,
           lacunaCompetitiva:
             'Alta procura por versões em kit/multipack com poucos anúncios bem estruturados em Full e ficha técnica completa.',
