@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "E-Commerce Mestre - Leitor Direto ML",
+  "version": "1.0.0",
+  "description": "Envia os dados reais da aba aberta do Mercado Livre para o painel com isolamento por Usuario + conta_id.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*.mercadolivre.com.br/*",
+    "https://*.mercadolibre.com/*",
+    "https://api.mercadolibre.com/*",
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_title": "Enviar aba aberta do Mercado Livre",
+    "default_popup": "popup.html"
+  }
+}

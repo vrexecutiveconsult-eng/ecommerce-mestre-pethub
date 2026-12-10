@@ -2781,7 +2781,357 @@ test('parseMercadoLivrePerformanceMatrix skips 5 top info rows, parses BRL/perce
   assert.equal(execReport.anunciosProblemasSaude.visitasDesperdicadas, 210);
 });
 
+test('prepareInventoryImportTable & mergeInventoryBatchWithExisting merge sequential UpSeller and Cost/Stock sheets by SKU without duplication or zeroing saved costs', async () => {
+  const {
+    prepareInventoryImportTable,
+    applyConfirmedInventoryMapping,
+    mergeInventoryBatchWithExisting,
+    parseUpsellerSkuMapMatrix,
+  } = await import('./ecommerceLogic.js');
 
+  const upsellerMatrix: unknown[][] = [
+    [
+      'SKU',
+      'Mapeado SKU do Anúncio',
+      'Variante',
+      'ID do Anúncio',
+      'ID da Variante',
+      'Nome da Loja',
+      'Atualizado',
+    ],
+    [
+      'PET-RAC-15',
+      'PET-RAC-15-ML',
+      '15kg Frango',
+      'MLB3910001122',
+      '10998877',
+      'PlacePet Mercado Livre',
+      '2026-12-01',
+    ],
+    [
+      'PET-RAC-15',
+      'PET-RAC-15-SHP',
+      '15kg Frango',
+      '2288991100',
+      '99887766',
+      'PlacePet Shopee Oficial',
+      '2026-12-01',
+    ],
+  ];
 
+  // 1) Guardas de coluna no SKU_Map_Relationship: IDs nunca viram Estoque/Custo e Nome da Loja não vira Título
+  const preparedUp = prepareInventoryImportTable(upsellerMatrix);
+  assert.equal(preparedUp.suggestedMapping.tituloCol, -1);
+  assert.equal(preparedUp.suggestedMapping.skuCol, 0);
+  assert.equal(preparedUp.suggestedMapping.estoqueCol, -1);
+  assert.equal(preparedUp.suggestedMapping.custoCol, -1);
+  assert.equal(preparedUp.suggestedMapping.marketplaceCol, 5);
+  assert.equal(preparedUp.suggestedMapping.urlCol, 3);
 
+  const upsellerDrafts = applyConfirmedInventoryMapping({
+    rows: preparedUp.rows,
+    headers: preparedUp.headers,
+    mapping: preparedUp.suggestedMapping,
+    usuario: 'PlacePet',
+  });
+  assert.equal(upsellerDrafts.length, 2);
+  assert.equal(upsellerDrafts[0].providedFields?.titulo, false);
+  assert.equal(upsellerDrafts[0].providedFields?.custoCompra, false);
+  assert.equal(upsellerDrafts[0].providedFields?.estoqueAtual, false);
+  assert.equal(
+    upsellerDrafts[0].url,
+    'https://produto.mercadolivre.com.br/MLB-3910001122'
+  );
 
+  // Deduplica linhas do mesmo SKU na mesma importação
+  const firstStep = mergeInventoryBatchWithExisting({
+    existingRows: [],
+    incomingItems: upsellerDrafts,
+  });
+  assert.equal(firstStep.toUpdate.length, 0);
+  assert.equal(firstStep.toAppend.length, 1);
+  assert.equal(firstStep.toAppend[0].sku, 'PET-RAC-15');
+  assert.equal(
+    firstStep.toAppend[0].url,
+    'https://produto.mercadolivre.com.br/MLB-3910001122'
+  );
+
+  // Simula registro salvo na planilha com sheetRow = 2 e depois upload de Custo e Saldo
+  const savedAfterStep1 = [
+    {
+      ...firstStep.toAppend[0],
+      sheetRow: 2,
+    },
+  ];
+
+  const costStockMatrix: unknown[][] = [
+    ['SKU', 'Produto', 'Custo Unitário (R$)', 'Saldo', 'Peso (kg)', 'Preço Venda'],
+    ['PET-RAC-15', 'Ração Golden Special 15kg Frango', 'R$ 92,50', '28', '15', '159,90'],
+  ];
+  const preparedCost = prepareInventoryImportTable(costStockMatrix);
+  const costDrafts = applyConfirmedInventoryMapping({
+    rows: preparedCost.rows,
+    headers: preparedCost.headers,
+    mapping: preparedCost.suggestedMapping,
+    usuario: 'PlacePet',
+  });
+
+  const secondStep = mergeInventoryBatchWithExisting({
+    existingRows: savedAfterStep1,
+    incomingItems: costDrafts,
+  });
+  assert.equal(secondStep.toAppend.length, 0);
+  assert.equal(secondStep.toUpdate.length, 1);
+  assert.equal(secondStep.toUpdate[0].sheetRow, 2);
+  assert.equal(secondStep.toUpdate[0].item.titulo, 'Ração Golden Special 15kg Frango');
+  assert.equal(secondStep.toUpdate[0].item.custoCompra, 92.5);
+  assert.equal(secondStep.toUpdate[0].item.estoqueAtual, 28);
+  assert.equal(secondStep.toUpdate[0].item.pesoKg, 15);
+  assert.equal(secondStep.toUpdate[0].item.precoVendaAtual, 159.9);
+  assert.equal(
+    secondStep.toUpdate[0].item.url,
+    'https://produto.mercadolivre.com.br/MLB-3910001122'
+  );
+
+  // 2) Ordem inversa: Custo e Saldo já salvos -> depois sobe SKU_Map_Relationship sem zerar custos/estoque/título!
+  const reverseMerge = mergeInventoryBatchWithExisting({
+    existingRows: [
+      {
+        id: 'inv-5',
+        sheetRow: 5,
+        usuario: 'PlacePet',
+        sku: 'PET-RAC-15',
+        titulo: 'Ração Golden Special 15kg Frango',
+        categoria: 'Ração',
+        marketplace: 'Mercado Livre',
+        estoqueAtual: 28,
+        custoCompra: 92.5,
+        pesoKg: 15,
+        impostoPct: 6,
+        precoVendaAtual: 159.9,
+        url: '',
+        atualizadoEmBr: '02/12/2026 09:00',
+      },
+    ],
+    incomingItems: upsellerDrafts,
+  });
+  assert.equal(reverseMerge.toAppend.length, 0);
+  assert.equal(reverseMerge.toUpdate.length, 1);
+  const mergedRev = reverseMerge.toUpdate[0].item;
+  assert.equal(mergedRev.titulo, 'Ração Golden Special 15kg Frango');
+  assert.equal(mergedRev.custoCompra, 92.5);
+  assert.equal(mergedRev.estoqueAtual, 28);
+  assert.equal(mergedRev.pesoKg, 15);
+  assert.equal(mergedRev.precoVendaAtual, 159.9);
+  assert.equal(
+    mergedRev.url,
+    'https://produto.mercadolivre.com.br/MLB-3910001122'
+  );
+
+  // 3) Cruzamento via Mapa_SKUs_UpSeller quando a planilha traz o SKU mapeado do anúncio (PET-RAC-15-ML)
+  const upsellerRows = parseUpsellerSkuMapMatrix(
+    upsellerMatrix,
+    'PlacePet',
+    '02/12/2026 09:30'
+  );
+  const mappedAliasMerge = mergeInventoryBatchWithExisting({
+    existingRows: [
+      {
+        ...mergedRev,
+        sheetRow: 5,
+        custoCompra: 92.5,
+        estoqueAtual: 28,
+      },
+    ],
+    incomingItems: [
+      {
+        usuario: 'PlacePet',
+        sku: 'PET-RAC-15-ML',
+        titulo: 'PET-RAC-15-ML',
+        categoria: 'Ração',
+        marketplace: 'Mercado Livre',
+        estoqueAtual: 42,
+        custoCompra: 0,
+        pesoKg: 1.5,
+        impostoPct: 6,
+        precoVendaAtual: 164.9,
+        url: '',
+        atualizadoEmBr: '02/12/2026 09:40',
+        providedFields: {
+          titulo: false,
+          sku: true,
+          estoqueAtual: true,
+          custoCompra: false,
+          pesoKg: false,
+          precoVendaAtual: true,
+        },
+      },
+    ],
+    upsellerSkuMap: upsellerRows,
+  });
+
+  assert.equal(mappedAliasMerge.toAppend.length, 0);
+  assert.equal(mappedAliasMerge.toUpdate.length, 1);
+  assert.equal(mappedAliasMerge.toUpdate[0].item.sku, 'PET-RAC-15');
+  assert.equal(
+    mappedAliasMerge.toUpdate[0].item.titulo,
+    'Ração Golden Special 15kg Frango'
+  );
+  assert.equal(mappedAliasMerge.toUpdate[0].item.custoCompra, 92.5);
+  assert.equal(mappedAliasMerge.toUpdate[0].item.estoqueAtual, 42);
+  assert.equal(mappedAliasMerge.toUpdate[0].item.pesoKg, 15);
+  assert.equal(mappedAliasMerge.toUpdate[0].item.precoVendaAtual, 164.9);
+});
+
+test('parseMercadoLivreExtensionItem extracts ML attributes, validates UNITS_PER_PACK against title, tags Leitura Direta, and never uses sold_quantity for 7d/30d', async () => {
+  const {
+    parseMercadoLivreExtensionItem,
+    computeListingChangelogDiffs,
+  } = await import('./ecommerceLogic.js');
+
+  // 1) Kit real onde UNITS_PER_PACK=1 no ML mas título informa "Kit 3 Unidades", além de sold_quantity alto (vitalício)
+  const kitParsed = parseMercadoLivreExtensionItem(
+    {
+      id: 'MLB3910008899',
+      title: 'Kit 3 Tapetes Higiênicos Super Premium 80x60cm',
+      permalink: 'https://produto.mercadolivre.com.br/MLB-3910008899-kit-3-tapetes',
+      status: 'active',
+      seller_id: 3661150964,
+      category_id: 'MLB1234',
+      price: 189.9,
+      available_quantity: 42,
+      sold_quantity: 4820,
+      listing_type_id: 'gold_pro',
+      pictures: [
+        { id: '1', secure_url: 'https://http2.mlstatic.com/1.jpg' },
+        { id: '2', secure_url: 'https://http2.mlstatic.com/2.jpg' },
+        { id: '3', secure_url: 'https://http2.mlstatic.com/3.jpg' },
+      ],
+      catalog_listing: true,
+      catalog_product_id: 'MLBCP9988',
+      shipping: {
+        mode: 'me2',
+        logistic_type: 'fulfillment',
+        free_shipping: true,
+        dimensions: null,
+      },
+      attributes: [
+        { id: 'SELLER_SKU', value_name: 'PET-TAP-KIT3' },
+        { id: 'SALE_FORMAT', value_name: 'Kit' },
+        { id: 'UNITS_PER_PACK', value_name: '1' },
+        { id: 'SELLER_PACKAGE_WEIGHT', value_struct: { number: 2450, unit: 'g' } },
+        { id: 'SELLER_PACKAGE_HEIGHT', value_struct: { number: 18, unit: 'cm' } },
+        { id: 'SELLER_PACKAGE_WIDTH', value_struct: { number: 32, unit: 'cm' } },
+        { id: 'SELLER_PACKAGE_LENGTH', value_struct: { number: 40, unit: 'cm' } },
+      ],
+    },
+    { contaId: 'ML-PLACEPET-01', nowBr: '2026-12-10 13:30:00' }
+  );
+
+  assert.equal(kitParsed.id, 'MLB3910008899');
+  assert.equal(kitParsed.contaId, 'ML-PLACEPET-01');
+  assert.equal(kitParsed.sellerId, '3661150964');
+  assert.equal(kitParsed.categoryId, 'MLB1234');
+  assert.equal(kitParsed.sellerSku, 'PET-TAP-KIT3');
+  assert.equal(kitParsed.saleFormat, 'Kit');
+  assert.equal(kitParsed.unitsPerPack, 3);
+  assert.equal(kitParsed.unitsValidationStatus, 'ajustado_pelo_titulo');
+  assert.equal(kitParsed.packageWeightKg, 2.45);
+  assert.equal(kitParsed.packageDimensions.formattedCm, '18x32x40 cm');
+  assert.equal(kitParsed.qtdFotos, 3);
+  assert.equal(kitParsed.full, true);
+  assert.equal(kitParsed.freeShipping, true);
+  assert.equal(kitParsed.catalogListing, true);
+  assert.equal(kitParsed.catalogProductId, 'MLBCP9988');
+  assert.equal(kitParsed.tipoAnuncio, 'Premium');
+  assert.equal(kitParsed.origemDados, 'leitura_direta');
+  assert.equal(kitParsed.origemDadosLabel, '🟢 Leitura Direta');
+  // Regra crítica: sold_quantity NUNCA vira venda de 7d ou 30d
+  assert.equal(kitParsed.soldQuantityHistorico, 4820);
+  assert.equal(kitParsed.vendas7d, 0);
+  assert.equal(kitParsed.vendas30d, 0);
+
+  // 2) Produto unitário 15kg com UNITS_PER_PACK incorreto = 15 no ML -> corrigido para 1 unidade
+  const singleUnitParsed = parseMercadoLivreExtensionItem({
+    id: 'MLB44556677',
+    title: 'Ração Golden Formula Cães Adultos Frango 15kg',
+    price: 169.9,
+    available_quantity: 12,
+    sold_quantity: 950,
+    listing_type_id: 'gold_special',
+    pictures: [{ url: 'https://http2.mlstatic.com/racao.jpg' }],
+    shipping: {
+      mode: 'me2',
+      logistic_type: 'xd_drop_off',
+      free_shipping: true,
+      dimensions: '20x40x60,15200',
+    },
+    attributes: [
+      { id: 'SELLER_SKU', value_name: 'PET-RAC-15' },
+      { id: 'SALE_FORMAT', value_name: 'Unidade' },
+      { id: 'UNITS_PER_PACK', value_name: '15' },
+    ],
+  });
+
+  assert.equal(singleUnitParsed.unitsPerPack, 1);
+  assert.equal(singleUnitParsed.unitsValidationStatus, 'corrigido_para_unitario');
+  assert.equal(singleUnitParsed.packageWeightKg, 15.2);
+  assert.equal(singleUnitParsed.packageDimensions.formattedCm, '20x40x60 cm');
+  assert.equal(singleUnitParsed.vendas7d, 0);
+  assert.equal(singleUnitParsed.vendas30d, 0);
+
+  // 3) Diffs de preço, estoque, logística, título, fotos e status para Changelog_Anuncios
+  const initDiff = computeListingChangelogDiffs(null, {
+    preco: 189.9,
+    estoque: 42,
+    logistica: 'FULL | Frete Grátis (me2)',
+    titulo: 'Kit 3 Tapetes Higiênicos',
+    qtdFotos: 3,
+    status: 'active',
+  });
+  assert.equal(initDiff.length, 1);
+  assert.equal(initDiff[0].campo, 'Importacao_Inicial');
+
+  const noDiff = computeListingChangelogDiffs(
+    {
+      preco: 189.9,
+      estoque: 42,
+      logistica: 'FULL | Frete Grátis (me2)',
+      titulo: 'Kit 3 Tapetes Higiênicos',
+      qtdFotos: 3,
+      status: 'active',
+    },
+    {
+      preco: 189.9,
+      estoque: 42,
+      logistica: 'FULL | Frete Grátis (me2)',
+      titulo: 'Kit 3 Tapetes Higiênicos',
+      qtdFotos: 3,
+      status: 'active',
+    }
+  );
+  assert.equal(noDiff.length, 0);
+
+  const fullDiffs = computeListingChangelogDiffs(
+    {
+      preco: 189.9,
+      estoque: 42,
+      logistica: 'FULL | Frete Grátis (me2)',
+      titulo: 'Kit 3 Tapetes Higiênicos',
+      qtdFotos: 3,
+      status: 'active',
+    },
+    {
+      preco: 179.9,
+      estoque: 35,
+      logistica: 'xd_drop_off | Frete Pago (me2)',
+      titulo: 'Kit 3 Tapetes Higiênicos Super Premium 80x60cm',
+      qtdFotos: 6,
+      status: 'paused',
+    }
+  );
+  assert.deepEqual(
+    fullDiffs.map((d) => d.campo),
+    ['Preco', 'Estoque', 'Logistica', 'Titulo', 'Qtd_Fotos', 'Status']
+  );
+});

@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Leitor Direto ML - E-Commerce Mestre</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      body {
+        margin: 0;
+        width: 360px;
+        background: #0f172a;
+        color: #f8fafc;
+        padding: 14px;
+        box-sizing: border-box;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      .title-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .logo-icon {
+        width: 24px;
+        height: 24px;
+        background: linear-gradient(135deg, #0284c7, #38bdf8);
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 700;
+        margin: 0;
+        color: #f8fafc;
+      }
+      .badges {
+        display: flex;
+        gap: 4px;
+      }
+      .badge {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 3px 6px;
+        border-radius: 6px;
+      }
+      .badge-green {
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+        border: 1px solid rgba(16, 185, 129, 0.35);
+      }
+      .badge-blue {
+        background: rgba(56, 189, 248, 0.16);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.35);
+      }
+      .tab-box {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 11px;
+        color: #cbd5e1;
+        margin-bottom: 12px;
+        word-break: break-word;
+        line-height: 1.4;
+      }
+      .tab-box strong {
+        color: #38bdf8;
+      }
+      .field {
+        margin-bottom: 10px;
+      }
+      label {
+        display: block;
+        font-size: 11px;
+        font-weight: 600;
+        color: #94a3b8;
+        margin-bottom: 4px;
+      }
+      input,
+      select,
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 12px;
+        outline: none;
+      }
+      input:focus,
+      select:focus,
+      textarea:focus {
+        border-color: #38bdf8;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .btn {
+        cursor: pointer;
+        border: none;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 8px 12px;
+        transition: all 0.15s ease;
+      }
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .btn-secondary {
+        background: #1e293b;
+        color: #e2e8f0;
+        border: 1px solid #334155;
+        white-space: nowrap;
+      }
+      .btn-secondary:hover:not(:disabled) {
+        background: #334155;
+      }
+      .btn-primary {
+        width: 100%;
+        background: linear-gradient(135deg, #0284c7, #2563eb);
+        color: #ffffff;
+        padding: 10px 14px;
+        font-size: 13px;
+        margin-top: 6px;
+        box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25);
+      }
+      .btn-primary:hover:not(:disabled) {
+        background: linear-gradient(135deg, #0369a1, #1d4ed8);
+      }
+      .status {
+        margin-top: 10px;
+        padding: 9px 11px;
+        border-radius: 8px;
+        font-size: 11px;
+        line-height: 1.45;
+        display: none;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .status.visible {
+        display: block;
+      }
+      .status.ok {
+        background: rgba(16, 185, 129, 0.15);
+        border: 1px solid rgba(16, 185, 129, 0.4);
+        color: #a7f3d0;
+      }
+      .status.err {
+        background: rgba(244, 63, 94, 0.15);
+        border: 1px solid rgba(244, 63, 94, 0.4);
+        color: #fecdd3;
+      }
+      .status.info {
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #bae6fd;
+      }
+      details {
+        margin-top: 10px;
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 11px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: #94a3b8;
+        outline: none;
+        user-select: none;
+      }
+      summary:hover {
+        color: #38bdf8;
+      }
+      .preview-body {
+        margin-top: 8px;
+      }
+      textarea.json-preview {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 10px;
+        height: 120px;
+        resize: vertical;
+        background: #0b1120;
+        color: #93c5fd;
+      }
+      .preview-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .btn-xs {
+        font-size: 10px;
+        padding: 4px 8px;
+        border-radius: 6px;
+      }
+      .footer-note {
+        margin-top: 12px;
+        font-size: 10px;
+        color: #64748b;
+        line-height: 1.4;
+        text-align: center;
+      }
+      .footer-note span {
+        color: #10b981;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div class="title-group">
+        <div class="logo-icon">📦</div>
+        <h1 class="title">Leitor Direto ML</h1>
+      </div>
+      <div class="badges">
+        <span class="badge badge-green">🟢 Leitura Direta</span>
+        <span class="badge badge-blue">MV3</span>
+      </div>
+    </div>
+
+    <div class="tab-box" id="activeTabInfo">
+      Verificando aba aberta...
+    </div>
+
+    <div class="field">
+      <label for="serverUrlInput">URL do Servidor (Painel)</label>
+      <input
+        id="serverUrlInput"
+        type="url"
+        placeholder="http://localhost:3000"
+        autocomplete="off"
+      />
+    </div>
+
+    <div class="field">
+      <label for="tokenInput">Token de Integração</label>
+      <div class="row">
+        <input
+          id="tokenInput"
+          type="password"
+          placeholder="Cole o token de integração do usuário"
+          autocomplete="off"
+        />
+        <button id="toggleTokenBtn" type="button" class="btn btn-secondary btn-xs" title="Exibir/Ocultar token">
+          👁️
+        </button>
+        <button id="loadAccountsBtn" type="button" class="btn btn-secondary">
+          Buscar Contas
+        </button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="accountSelect">Conta Conectada (conta_id)</label>
+      <select id="accountSelect">
+        <option value="">Carregue suas contas ou informe abaixo</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="manualContaIdInput">Ou digite o conta_id manualmente</label>
+      <input
+        id="manualContaIdInput"
+        type="text"
+        placeholder="Ex: ML-PLACEPET-01"
+        autocomplete="off"
+      />
+    </div>
+
+    <button id="sendTabBtn" type="button" class="btn btn-primary">
+      🚀 Enviar JSON da Aba Atual
+    </button>
+
+    <div id="statusBox" class="status" role="status" aria-live="polite"></div>
+
+    <details id="jsonPreviewDetails">
+      <summary>🔍 Ver JSON da Aba Atual</summary>
+      <div class="preview-body">
+        <textarea id="jsonPreviewArea" class="json-preview" readonly placeholder="Nenhum JSON capturado ainda..."></textarea>
+        <div class="preview-actions">
+          <button id="refreshPreviewBtn" type="button" class="btn btn-secondary btn-xs">
+            🔄 Atualizar Prévia
+          </button>
+          <button id="copyJsonBtn" type="button" class="btn btn-secondary btn-xs">
+            📋 Copiar JSON
+          </button>
+        </div>
+      </div>
+    </details>
+
+    <p class="footer-note">
+      <span>🔒 Seguro:</span> Envia apenas os dados públicos do anúncio da aba ativa usando o token de integração.
+      <strong>Sem capturar senhas nem automatizar login.</strong>
+    </p>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

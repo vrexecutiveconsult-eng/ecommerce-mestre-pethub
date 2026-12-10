@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ExternalLink,
   Layers,
+  LayoutGrid,
+  LayoutList,
   Lightbulb,
   Pencil,
   Plus,
@@ -81,6 +83,7 @@ export function ListingsManagerView({
 }: ListingsManagerViewProps) {
   const [subTab, setSubTab] = useState<ManagerSubTab>('listings');
   const [searchTerm, setSearchTerm] = useState('');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [tipoFilter, setTipoFilter] = useState<'Todos' | 'Meu Anuncio' | 'Concorrente'>(
     'Todos'
   );
@@ -123,10 +126,19 @@ export function ListingsManagerView({
     return listings.filter((item) => {
       if (tipoFilter !== 'Todos' && item.tipo !== tipoFilter) return false;
       if (!q) return true;
+      const sku = String(item.grupoProduto || '').toLowerCase();
+      const id = String(item.id || '').toLowerCase();
+      const titulo = String(item.titulo || '').toLowerCase();
+      const mkt = String(item.marketplace || '').toLowerCase();
+      const url = String(item.url || '').toLowerCase();
+      const vendedor = String(item.vendedor || '').toLowerCase();
       return (
-        item.grupoProduto.toLowerCase().includes(q) ||
-        item.titulo.toLowerCase().includes(q) ||
-        item.marketplace.toLowerCase().includes(q)
+        sku.includes(q) ||
+        id.includes(q) ||
+        titulo.includes(q) ||
+        mkt.includes(q) ||
+        url.includes(q) ||
+        vendedor.includes(q)
       );
     });
   }, [listings, searchTerm, tipoFilter]);
@@ -651,28 +663,99 @@ export function ListingsManagerView({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Coluna Esquerda (8 cols): Lista CRUD */}
         <div className="space-y-4 lg:col-span-8">
-          <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
-            <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
-            <div className="relative min-w-[210px] flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar grupo ou título..."
-                aria-label="Filtrar anúncios cadastrados"
-                className="min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/75 pl-10 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-              />
+          {/* Barra de Busca em Tempo Real por SKU / Título + Filtros */}
+          <div className="glass-card space-y-3 rounded-2xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
+                <span className="text-xs text-slate-400">
+                  <strong className="text-slate-200">{filteredListings.length}</strong> de {listings.length} anúncios
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Alternador Tabela / Cards */}
+                <div className="flex items-center gap-0.5 rounded-xl border border-[#334155] bg-slate-900/80 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('table')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      viewMode === 'table'
+                        ? 'bg-sky-500 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="Visualizar em Tabela Executiva"
+                  >
+                    <LayoutList className="h-3.5 w-3.5" />
+                    <span>Tabela</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('cards')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      viewMode === 'cards'
+                        ? 'bg-sky-500 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="Visualizar em Cards Detalhados"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span>Cards</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenAddModal('meu_cust_id')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
+                >
+                  <Store className="h-3.5 w-3.5" />
+                  Importar ID da Loja
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenAddModal('anuncio_unico')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-4 w-4" />
+                  Novo Anúncio
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/75 p-1">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              {/* Campo de Busca em Tempo Real por SKU ou Título */}
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-400" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Buscar por SKU, Código MLB ou Título do anúncio em tempo real..."
+                  aria-label="Filtrar por SKU ou título"
+                  className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/90 pl-10 pr-9 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:ring-1 focus:ring-sky-400 focus:outline-none transition-all"
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchTerm('')}
+                    aria-label="Limpar busca"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Filtro por Tipo */}
+              <div className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/80 p-1 shrink-0">
                 {(['Todos', 'Meu Anuncio', 'Concorrente'] as const).map((tp) => (
                   <button
                     key={tp}
                     type="button"
                     onClick={() => setTipoFilter(tp)}
-                    className={`min-h-[32px] rounded-lg px-2.5 py-1 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                    className={`min-h-[32px] rounded-lg px-2.5 py-1 text-xs font-semibold transition whitespace-nowrap ${
                       tipoFilter === tp
                         ? 'bg-sky-500 text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -682,25 +765,28 @@ export function ListingsManagerView({
                   </button>
                 ))}
               </div>
-
-              <button
-                type="button"
-                onClick={() => onOpenAddModal('meu_cust_id')}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
-              >
-                <Store className="h-3.5 w-3.5" />
-                Importar ID da Loja
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenAddModal('anuncio_unico')}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-4 w-4" />
-                Novo Anúncio
-              </button>
             </div>
+
+            {/* Tags de feedback rápido quando há busca ativa */}
+            {searchTerm.trim() && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                <span className="text-slate-400">Filtrando por SKU ou título:</span>
+                <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-300">
+                  {searchTerm}
+                  <button
+                    type="button"
+                    onClick={() => setSearchTerm('')}
+                    className="hover:text-rose-300"
+                    title="Remover filtro"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+                <span className="text-slate-400">
+                  ({filteredListings.length} {filteredListings.length === 1 ? 'anúncio encontrado' : 'anúncios encontrados'})
+                </span>
+              </div>
+            )}
           </div>
 
           {filteredListings.length === 0 ? (
@@ -708,14 +794,191 @@ export function ListingsManagerView({
               <h2 className="font-display text-base font-bold text-slate-100">
                 {listings.length === 0
                   ? 'Nenhum anúncio cadastrado para este usuário'
-                  : 'Nenhum anúncio encontrado no filtro atual'}
+                  : 'Nenhum anúncio encontrado para esta busca'}
               </h2>
               <p className="mt-1.5 text-xs text-slate-400">
-                Cadastre seus anúncios e concorrentes brasileiros (.com.br) para gerenciar preços,
-                custos e sugestões de Buy Box em tempo real.
+                {searchTerm
+                  ? `Nenhum anúncio corresponde ao termo "${searchTerm}". Verifique o SKU ou título digitado.`
+                  : 'Cadastre seus anúncios e concorrentes brasileiros (.com.br) para gerenciar preços, custos e sugestões de Buy Box em tempo real.'}
               </p>
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Limpar Busca
+                </button>
+              )}
+            </div>
+          ) : viewMode === 'table' ? (
+            /* Visualização em Tabela Executiva de Anúncios Monitorados */
+            <div className="glass-card overflow-hidden rounded-2xl">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#334155] bg-slate-900/60 text-slate-400">
+                      <th className="py-3 pl-4 pr-3 font-semibold">SKU / ID</th>
+                      <th className="px-3 py-3 font-semibold">Anúncio & Canal</th>
+                      <th className="px-3 py-3 font-semibold">Tipo</th>
+                      <th className="px-3 py-3 text-right font-semibold">Preço Venda</th>
+                      <th className="px-3 py-3 text-right font-semibold">Custo / Margem</th>
+                      <th className="px-3 py-3 text-center font-semibold">Estoque</th>
+                      <th className="px-3 py-3 text-center font-semibold">Vendas Hoje</th>
+                      <th className="py-3 pl-3 pr-4 text-right font-semibold">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#334155]/60 text-slate-200">
+                    {filteredListings.map((item) => {
+                      const breakdown = calculatePricingBreakdown({
+                        precoVenda: item.preco,
+                        meuCusto: item.meuCusto,
+                        impostoPct: item.impostoPct,
+                        comissaoPct: item.comissaoPct,
+                        taxaFixa: item.taxaFixa,
+                        freteEstimado: item.freteEstimado,
+                      });
+                      const isConfirmingDelete = confirmDeleteId === item.id;
+                      const isBusy = busyId === item.id;
+
+                      return (
+                        <tr
+                          key={item.id}
+                          data-testid={`managed-listing-row-${item.id}`}
+                          className="hover:bg-slate-800/40 transition-colors"
+                        >
+                          <td className="py-3 pl-4 pr-3 font-tabular">
+                            <span className="inline-block rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-300">
+                              {item.grupoProduto || item.id}
+                            </span>
+                          </td>
+                          <td className="max-w-xs px-3 py-3">
+                            <div className="truncate font-semibold text-slate-100" title={item.titulo || item.grupoProduto}>
+                              {item.titulo || item.grupoProduto}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                              <span className="text-sky-300 font-medium">{item.marketplace}</span>
+                              <span>·</span>
+                              <span>{item.full ? 'Full' : 'Normal'}</span>
+                              {item.catalogo && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-amber-300 font-medium">Catálogo</span>
+                                </>
+                              )}
+                              {item.url && (
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ml-1 inline-flex items-center text-slate-400 hover:text-sky-300"
+                                  title="Abrir anúncio original"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <span
+                              className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                item.tipo === 'Meu Anuncio'
+                                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                              }`}
+                            >
+                              {item.tipo === 'Meu Anuncio' ? 'Meu Anúncio' : 'Concorrente'}
+                            </span>
+                          </td>
+                          <td className="font-tabular px-3 py-3 text-right font-bold text-sky-300">
+                            {formatBrl(item.preco)}
+                          </td>
+                          <td className="font-tabular px-3 py-3 text-right">
+                            {item.tipo === 'Meu Anuncio' ? (
+                              <div>
+                                <div className="text-slate-300">{formatBrl(item.meuCusto)}</div>
+                                <div
+                                  className={`text-[11px] font-semibold ${
+                                    breakdown.lucroLiquido >= 0
+                                      ? 'text-emerald-400'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  {formatBrl(breakdown.lucroLiquido)} ({breakdown.margemPct.toFixed(1)}%)
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                          </td>
+                          <td className="font-tabular px-3 py-3 text-center">
+                            <span
+                              className={`font-semibold ${
+                                item.estoqueAtual <= 5 ? 'text-rose-400' : 'text-slate-100'
+                              }`}
+                            >
+                              {item.estoqueAtual} un.
+                            </span>
+                          </td>
+                          <td className="font-tabular px-3 py-3 text-center text-emerald-400 font-semibold">
+                            {item.vendasHoje} un.
+                          </td>
+                          <td className="py-3 pl-3 pr-4 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(item)}
+                                data-testid={`edit-listing-btn-${item.id}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#334155] bg-slate-900/80 px-2.5 py-1 text-xs font-semibold text-sky-300 hover:border-sky-400 hover:text-white"
+                                title="Editar anúncio"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                <span className="hidden sm:inline">Editar</span>
+                              </button>
+                              {!isConfirmingDelete ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(item.id)}
+                                  data-testid={`delete-listing-btn-${item.id}`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/20"
+                                  title="Excluir anúncio"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span className="hidden sm:inline">Excluir</span>
+                                </button>
+                              ) : (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleConfirmDelete(item)}
+                                    data-testid={`confirm-delete-btn-${item.id}`}
+                                    className="rounded bg-rose-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-rose-400 disabled:opacity-60"
+                                  >
+                                    {isBusy ? '...' : 'Confirmar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded border border-[#334155] px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ) : (
+            /* Visualização em Cards */
             <div className="space-y-3">
               {filteredListings.map((item) => {
                 const breakdown = calculatePricingBreakdown({
@@ -750,9 +1013,9 @@ export function ListingsManagerView({
                               : 'Concorrente'}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="text-sky-300">{item.marketplace}</span>
+                          <span className="text-sky-300 font-medium">{item.marketplace}</span>
                           <span aria-hidden="true">·</span>
-                          <span>{item.grupoProduto}</span>
+                          <span className="font-mono text-sky-300 font-semibold">SKU: {item.grupoProduto || item.id}</span>
                           <span aria-hidden="true">·</span>
                           <span>{item.full ? 'Full' : 'Envio Normal'}</span>
                           <span aria-hidden="true">·</span>

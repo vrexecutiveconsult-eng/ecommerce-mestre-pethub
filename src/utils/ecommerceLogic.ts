@@ -5682,8 +5682,27 @@ export interface InventoryColumnMapping {
   marketplaceCol: number;
   impostoCol: number;
   urlCol: number;
+  mappedSkuCol?: number;
   pesoUnitMode: InventoryWeightUnitMode;
 }
+
+export interface InventoryProvidedFields {
+  titulo?: boolean;
+  sku?: boolean;
+  categoria?: boolean;
+  marketplace?: boolean;
+  estoqueAtual?: boolean;
+  custoCompra?: boolean;
+  pesoKg?: boolean;
+  impostoPct?: boolean;
+  precoVendaAtual?: boolean;
+  url?: boolean;
+}
+
+export type InventoryImportDraft = Omit<InventoryCostItem, 'id' | 'sheetRow'> & {
+  providedFields?: InventoryProvidedFields;
+  mappedSkuAlt?: string;
+};
 
 export interface PreparedInventoryImportTable {
   headers: string[];
@@ -5753,6 +5772,44 @@ function analyzeColumnShape(rows: unknown[][], colIdx: number): ColumnShapeStats
   };
 }
 
+function isNonQuantityIdentifierHeader(normHeader: string): boolean {
+  if (!normHeader) return false;
+  return (
+    normHeader === 'id' ||
+    normHeader.includes('id_') ||
+    normHeader.includes('_id') ||
+    normHeader.includes('variante') ||
+    normHeader.includes('variacao') ||
+    normHeader.includes('anuncio') ||
+    normHeader.includes('mlb') ||
+    normHeader.includes('sku') ||
+    normHeader.includes('codigo') ||
+    normHeader.includes('ean') ||
+    normHeader.includes('gtin') ||
+    normHeader.includes('ncm') ||
+    normHeader.includes('cep') ||
+    normHeader.includes('cnpj') ||
+    normHeader.includes('cpf')
+  );
+}
+
+function isNonProductTitleHeader(normHeader: string): boolean {
+  if (!normHeader) return false;
+  return (
+    normHeader.includes('loja') ||
+    normHeader.includes('canal') ||
+    normHeader.includes('plataforma') ||
+    normHeader.includes('marketplace') ||
+    normHeader.includes('variante') ||
+    normHeader.includes('variacao') ||
+    normHeader.includes('url') ||
+    normHeader.includes('link') ||
+    normHeader.includes('categoria') ||
+    normHeader.includes('atualizado') ||
+    isNonQuantityIdentifierHeader(normHeader)
+  );
+}
+
 export function prepareInventoryImportTable(
   matrix: unknown[][]
 ): PreparedInventoryImportTable {
@@ -5775,6 +5832,7 @@ export function prepareInventoryImportTable(
         marketplaceCol: -1,
         impostoCol: -1,
         urlCol: -1,
+        mappedSkuCol: -1,
         pesoUnitMode: 'auto',
       },
     };
@@ -5783,9 +5841,16 @@ export function prepareInventoryImportTable(
   const maxCols = Math.max(...nonEmptyRows.map((r) => r.length), 1);
   const recognitionAliases = [
     'sku',
+    'mapeado_sku_do_anuncio',
+    'mapeado_sku',
     'codigo',
     'cod',
     'id',
+    'id_do_anuncio',
+    'id_anuncio',
+    'id_da_variante',
+    'nome_da_loja',
+    'variante',
     'ref',
     'titulo',
     'produto',
@@ -5849,18 +5914,29 @@ export function prepareInventoryImportTable(
   let idxTitulo = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
-        ['titulo', 'produto', 'nome', 'nome_produto', 'descricao', 'item'],
-        ['sku', 'codigo']
+        ['titulo', 'produto', 'nome_produto', 'nome', 'descricao', 'item', 'anuncio'],
+        ['sku', 'codigo', 'loja', 'id', 'variante']
       )
     : -1;
   let idxSku = hasDetectedHeader
+    ? findColumnIndexByAliases(
+        normalizedHeaders,
+        ['sku', 'sku_mestre', 'codigo', 'cod', 'ref', 'referencia', 'id'],
+        ['mapeado', 'anuncio', 'variante', 'venda', 'preco', 'custo', 'valor', 'mercado']
+      )
+    : -1;
+  if (idxSku < 0 && hasDetectedHeader) {
+    idxSku = findColumnIndexByAliases(normalizedHeaders, [
+      'mapeado_sku_do_anuncio',
+      'mapeado_sku',
+    ]);
+  }
+  const idxMappedSku = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, [
-        'sku',
-        'codigo',
-        'cod',
-        'ref',
-        'referencia',
-        'id',
+        'mapeado_sku_do_anuncio',
+        'mapeado_sku',
+        'sku_do_anuncio',
+        'sku_anuncio',
       ])
     : -1;
   let idxEstoque = hasDetectedHeader
@@ -5904,7 +5980,9 @@ export function prepareInventoryImportTable(
         'marketplace',
         'canal',
         'plataforma',
+        'nome_da_loja',
         'loja',
+        'conta',
       ])
     : -1;
   const idxImposto = hasDetectedHeader
@@ -5931,11 +6009,18 @@ export function prepareInventoryImportTable(
         ['custo', 'total']
       )
     : -1;
-  const idxUrl = hasDetectedHeader
+  let idxUrl = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, ['url', 'link', 'url_anuncio'])
     : -1;
+  if (idxUrl < 0 && hasDetectedHeader) {
+    idxUrl = findColumnIndexByAliases(normalizedHeaders, [
+      'id_do_anuncio',
+      'id_anuncio',
+      'mlb',
+    ]);
+  }
 
-  // Proteção contra coluna de Título apontando para coluna puramente numérica
+  // Proteção contra coluna de Título apontando para coluna puramente numérica ou não-título (ex: Nome da Loja)
   if (
     idxTitulo < 0 ||
     (shapes[idxTitulo]?.nonEmpty > 0 &&
@@ -5944,7 +6029,11 @@ export function prepareInventoryImportTable(
   ) {
     const bestTextCol = shapes
       .map((st, i) => ({ i, st }))
-      .filter(({ st }) => st.descriptiveTextHits > 0)
+      .filter(
+        ({ i, st }) =>
+          st.descriptiveTextHits > 0 &&
+          (!hasDetectedHeader || !isNonProductTitleHeader(normalizedHeaders[i]))
+      )
       .sort(
         (a, b) =>
           b.st.descriptiveTextHits - a.st.descriptiveTextHits ||
@@ -5972,6 +6061,9 @@ export function prepareInventoryImportTable(
           i !== idxSku &&
           i !== idxPreco &&
           i !== idxEstoque &&
+          i !== idxUrl &&
+          i !== idxMappedSku &&
+          (!hasDetectedHeader || !isNonQuantityIdentifierHeader(normalizedHeaders[i])) &&
           st.currencyOrDecimalHits > 0
       )
       .sort((a, b) => b.st.currencyOrDecimalHits - a.st.currencyOrDecimalHits);
@@ -5988,6 +6080,9 @@ export function prepareInventoryImportTable(
           i !== idxCusto &&
           i !== idxPeso &&
           i !== idxPreco &&
+          i !== idxUrl &&
+          i !== idxMappedSku &&
+          (!hasDetectedHeader || !isNonQuantityIdentifierHeader(normalizedHeaders[i])) &&
           st.integerHits > 0 &&
           st.currencyOrDecimalHits === 0
       )
@@ -6040,9 +6135,29 @@ export function prepareInventoryImportTable(
       marketplaceCol: idxMkt,
       impostoCol: idxImposto,
       urlCol: idxUrl,
+      mappedSkuCol: idxMappedSku,
       pesoUnitMode,
     },
   };
+}
+
+function buildMarketplaceUrlFromCell(rawUrlOrAdId: string): string {
+  const trimmed = String(rawUrlOrAdId || '').trim();
+  if (!trimmed) return '';
+  if (isAllowedBrazilMarketplaceUrl(trimmed)) return trimmed;
+  const mlbMatch = trimmed.toUpperCase().match(/^MLB[-_]?(\d{5,15})$/);
+  if (mlbMatch) {
+    return `https://produto.mercadolivre.com.br/MLB-${mlbMatch[1]}`;
+  }
+  return '';
+}
+
+function isSummaryOrInvalidInventoryText(text: string): boolean {
+  const t = String(text || '').trim();
+  if (!t || t.length < 2) return true;
+  if (/^(?:total|subtotal|soma(?:\s+geral)?|resumo)$/i.test(t)) return true;
+  if (/^\d+(?:[.,]\d+)?$/.test(t)) return true;
+  return false;
 }
 
 export function applyConfirmedInventoryMapping(params: {
@@ -6050,7 +6165,7 @@ export function applyConfirmedInventoryMapping(params: {
   headers: string[];
   mapping: InventoryColumnMapping;
   usuario: string;
-}): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
+}): InventoryImportDraft[] {
   const { rows, headers, mapping, usuario } = params;
   const pesoHeaderRaw =
     mapping.pesoCol >= 0 && mapping.pesoCol < headers.length
@@ -6061,6 +6176,15 @@ export function applyConfirmedInventoryMapping(params: {
           ? 'Peso (kg)'
           : '';
 
+  const mappedSkuCol =
+    typeof mapping.mappedSkuCol === 'number'
+      ? mapping.mappedSkuCol
+      : headers.findIndex((h) =>
+          ['mapeado_sku_do_anuncio', 'mapeado_sku', 'sku_do_anuncio', 'sku_anuncio'].includes(
+            normalizeHeaderKey(h)
+          )
+        );
+
   const nowBr = new Date().toLocaleString('pt-BR', {
     timeZone: 'America/Sao_Paulo',
     day: '2-digit',
@@ -6070,84 +6194,132 @@ export function applyConfirmedInventoryMapping(params: {
     minute: '2-digit',
   });
 
-  const out: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> = [];
+  const out: InventoryImportDraft[] = [];
   for (let i = 0; i < rows.length; i += 1) {
     const cells = rows[i] || [];
     const getCellRaw = (idx: number): unknown =>
       idx >= 0 && idx < cells.length ? cells[idx] : '';
     const getCellStr = (idx: number): string => String(getCellRaw(idx) ?? '').trim();
 
-    // Sempre ler o título REAL da coluna mapeada — nunca fabricar "Produto 23" ou trocar por SKU numérico
+    // Sempre ler o título REAL da coluna mapeada — ou aceitar atualização por SKU quando a planilha (ex: SKU_Map_Relationship) não possui coluna de Título
     const rawTitulo = getCellStr(mapping.tituloCol);
     const rawSku = getCellStr(mapping.skuCol);
-    const titulo = rawTitulo;
-    if (!titulo || titulo.length < 2) continue;
-    if (/^(?:total|subtotal|soma(?:\s+geral)?|resumo)$/i.test(titulo)) continue;
-    if (/^\d+(?:[.,]\d+)?$/.test(titulo)) continue;
+    const rawMappedSku = getCellStr(mappedSkuCol);
+    const hasRealTitulo =
+      mapping.tituloCol >= 0 && !isSummaryOrInvalidInventoryText(rawTitulo);
+    const hasRealSku =
+      (mapping.skuCol >= 0 && rawSku.length >= 1 && !/^(?:total|subtotal|resumo)$/i.test(rawSku)) ||
+      (mappedSkuCol >= 0 && rawMappedSku.length >= 1);
 
-    const sku = rawSku || `SKU-${String(out.length + 1).padStart(3, '0')}`;
-    const url = getCellStr(mapping.urlCol);
+    if (!hasRealTitulo && !hasRealSku) continue;
+    if (hasRealTitulo && isSummaryOrInvalidInventoryText(rawTitulo)) continue;
+    if (!hasRealTitulo && /^(?:total|subtotal|soma(?:\s+geral)?|resumo)$/i.test(rawSku)) continue;
+
+    const sku = rawSku || rawMappedSku || `SKU-${String(out.length + 1).padStart(3, '0')}`;
+    const titulo = hasRealTitulo ? rawTitulo : sku;
+
+    const rawUrlCell = getCellStr(mapping.urlCol);
+    const resolvedUrl = buildMarketplaceUrlFromCell(rawUrlCell);
     const mktText = getCellStr(mapping.marketplaceCol).toLowerCase();
-    const detectedMkt: MarketplaceName =
-      (url && detectBrazilMarketplaceFromUrl(url)) ||
-      (mktText.includes('shopee')
-        ? 'Shopee'
-        : mktText.includes('magalu') || mktText.includes('magazine')
-          ? 'Magalu'
-          : 'Mercado Livre');
+    const adIdLooksShopee = /^\d{8,14}$/.test(rawUrlCell.trim());
+    const explicitMarketplaceDetected =
+      (resolvedUrl ? detectBrazilMarketplaceFromUrl(resolvedUrl) : null) ||
+      (mktText.includes('shopee') || mktText.includes('shp')
+        ? ('Shopee' as MarketplaceName)
+        : mktText.includes('magalu') || mktText.includes('magazine') || mktText.includes('luiza')
+          ? ('Magalu' as MarketplaceName)
+          : mktText.includes('mercado') || mktText === 'ml' || mktText.includes('_ml')
+            ? ('Mercado Livre' as MarketplaceName)
+            : adIdLooksShopee
+              ? ('Shopee' as MarketplaceName)
+              : null);
+    const detectedMkt: MarketplaceName = explicitMarketplaceDetected || 'Mercado Livre';
 
-    const inferredCatWeight = identifyBrazilProductCategoryAndWeight(titulo, url);
+    const inferredCatWeight = identifyBrazilProductCategoryAndWeight(titulo, resolvedUrl);
     const rawCat = getCellStr(mapping.categoriaCol);
+    const hasCategoria = mapping.categoriaCol >= 0 && rawCat.length > 0;
     const categoria = (rawCat || inferredCatWeight.categoria) as CompetitorCategoryName;
 
-    const rawPeso = getCellRaw(mapping.pesoCol);
+    const rawPesoCell = getCellRaw(mapping.pesoCol);
+    const rawPesoStr = getCellStr(mapping.pesoCol);
+    const parsedPesoDirect = parseNumeroBR(rawPesoCell, 0);
+    const hasPeso = mapping.pesoCol >= 0 && rawPesoStr !== '' && parsedPesoDirect > 0;
     let pesoKg: number;
     if (mapping.pesoUnitMode === 'g') {
-      const parsedG = parseNumeroBR(rawPeso, 0);
       pesoKg =
-        parsedG > 0
-          ? Number(Math.max(0.05, parsedG / 1000).toFixed(2))
+        parsedPesoDirect > 0
+          ? Number(Math.max(0.05, parsedPesoDirect / 1000).toFixed(2))
           : inferredCatWeight.pesoVolumetricoKg;
     } else if (mapping.pesoUnitMode === 'kg') {
-      const parsedKg = parseNumeroBR(rawPeso, 0);
       pesoKg =
-        parsedKg > 0
-          ? Number(Math.max(0.05, parsedKg).toFixed(2))
+        parsedPesoDirect > 0
+          ? Number(Math.max(0.05, parsedPesoDirect).toFixed(2))
           : inferredCatWeight.pesoVolumetricoKg;
     } else {
       pesoKg = parseInventoryWeightToKg(
-        rawPeso,
+        rawPesoCell,
         pesoHeaderRaw,
         inferredCatWeight.pesoVolumetricoKg
       );
     }
 
+    const rawEstoqueStr = getCellStr(mapping.estoqueCol);
+    const hasEstoque =
+      mapping.estoqueCol >= 0 &&
+      rawEstoqueStr !== '' &&
+      rawEstoqueStr !== '-' &&
+      rawEstoqueStr !== '—';
     const estoqueRawVal = parseNumeroBR(getCellRaw(mapping.estoqueCol), 0);
     const estoqueAtual = Math.max(0, Math.round(estoqueRawVal));
-    const custoCompra = Number(
+
+    const rawCustoStr = getCellStr(mapping.custoCol);
+    const parsedCusto = Number(
       Math.max(0, parseNumeroBR(getCellRaw(mapping.custoCol), 0)).toFixed(2)
     );
+    const hasCusto = mapping.custoCol >= 0 && rawCustoStr !== '' && parsedCusto > 0;
+
+    const rawImpostoStr = getCellStr(mapping.impostoCol);
     const impostoRaw = parseNumeroBR(getCellRaw(mapping.impostoCol), 6);
+    const hasImposto = mapping.impostoCol >= 0 && rawImpostoStr !== '' && impostoRaw > 0;
     const impostoPct = Number(
       Math.max(0, Math.min(35, impostoRaw > 0 ? impostoRaw : 6)).toFixed(1)
     );
+
+    const rawPrecoStr = getCellStr(mapping.precoVendaCol);
     const precoVendaAtual = Number(
       Math.max(0, parseNumeroBR(getCellRaw(mapping.precoVendaCol), 0)).toFixed(2)
     );
+    const hasPreco = mapping.precoVendaCol >= 0 && rawPrecoStr !== '' && precoVendaAtual > 0;
 
     out.push({
       usuario,
       sku,
+      mappedSkuAlt:
+        rawMappedSku && normalizeSkuKey(rawMappedSku) !== normalizeSkuKey(sku)
+          ? rawMappedSku
+          : undefined,
       titulo,
       categoria,
       marketplace: detectedMkt,
       estoqueAtual,
-      custoCompra,
+      custoCompra: parsedCusto,
       pesoKg,
       impostoPct,
       precoVendaAtual,
-      url: isAllowedBrazilMarketplaceUrl(url) ? url : '',
+      url: isAllowedBrazilMarketplaceUrl(resolvedUrl) ? resolvedUrl : '',
       atualizadoEmBr: nowBr,
+      providedFields: {
+        titulo: hasRealTitulo,
+        sku: hasRealSku,
+        categoria: hasCategoria,
+        marketplace: Boolean(explicitMarketplaceDetected),
+        estoqueAtual: hasEstoque,
+        custoCompra: hasCusto,
+        pesoKg: hasPeso,
+        impostoPct: hasImposto,
+        precoVendaAtual: hasPreco,
+        url: Boolean(resolvedUrl && isAllowedBrazilMarketplaceUrl(resolvedUrl)),
+      },
     });
   }
 
@@ -6157,7 +6329,7 @@ export function applyConfirmedInventoryMapping(params: {
 export function parseInventoryRowsMatrix(
   matrix: unknown[][],
   usuario: string
-): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
+): InventoryImportDraft[] {
   const prepared = prepareInventoryImportTable(matrix);
   return applyConfirmedInventoryMapping({
     rows: prepared.rows,
@@ -6170,9 +6342,318 @@ export function parseInventoryRowsMatrix(
 export function parseInventoryCsvText(
   rawText: string,
   usuario: string
-): Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>> {
+): InventoryImportDraft[] {
   const matrix = splitDelimitedTextToMatrix(rawText);
   return parseInventoryRowsMatrix(matrix, usuario);
+}
+
+function isAutoGeneratedSku(sku: string): boolean {
+  return /^SKU-\d{1,5}$/i.test(String(sku || '').trim());
+}
+
+function isPlaceholderOnlyTitle(titulo: string, sku: string): boolean {
+  const cleanTitle = String(titulo || '').trim();
+  if (!cleanTitle || cleanTitle.length < 2) return true;
+  if (sku && normalizeSkuKey(cleanTitle) === normalizeSkuKey(sku)) return true;
+  return false;
+}
+
+export function mergeInventoryCostItemRecords(
+  existing: InventoryCostItem,
+  incoming: InventoryImportDraft
+): InventoryCostItem {
+  const pf = incoming.providedFields;
+
+  const existingRealSku = !isAutoGeneratedSku(existing.sku) ? existing.sku.trim() : '';
+  const incomingRealSku = !isAutoGeneratedSku(incoming.sku) ? incoming.sku.trim() : '';
+  const mergedSku = existingRealSku || incomingRealSku || incoming.sku || existing.sku;
+
+  const incomingHasRealTitle =
+    (pf ? pf.titulo === true : true) &&
+    !isPlaceholderOnlyTitle(incoming.titulo, mergedSku) &&
+    !isSummaryOrInvalidInventoryText(incoming.titulo);
+  const existingHasRealTitle =
+    !isPlaceholderOnlyTitle(existing.titulo, mergedSku) &&
+    !isSummaryOrInvalidInventoryText(existing.titulo);
+
+  const mergedTitulo = incomingHasRealTitle
+    ? incoming.titulo.trim()
+    : existingHasRealTitle
+      ? existing.titulo.trim()
+      : incoming.titulo.trim() || existing.titulo.trim() || mergedSku;
+
+  const mergedUrl =
+    incoming.url && isAllowedBrazilMarketplaceUrl(incoming.url)
+      ? incoming.url
+      : existing.url && isAllowedBrazilMarketplaceUrl(existing.url)
+        ? existing.url
+        : '';
+
+  const mergedMarketplace: MarketplaceName =
+    pf?.marketplace === true && incoming.marketplace
+      ? incoming.marketplace
+      : existing.marketplace || incoming.marketplace || 'Mercado Livre';
+
+  const mergedCategoria: CompetitorCategoryName =
+    pf?.categoria === true && incoming.categoria
+      ? incoming.categoria
+      : existingHasRealTitle && !incomingHasRealTitle
+        ? existing.categoria
+        : incomingHasRealTitle
+          ? (identifyBrazilProductCategoryAndWeight(mergedTitulo, mergedUrl).categoria as CompetitorCategoryName)
+          : existing.categoria || incoming.categoria;
+
+  // Nunca zerar custo já salvo caso a nova planilha (ex: SKU_Map_Relationship ou saldo) não traga custo
+  const mergedCusto =
+    incoming.custoCompra > 0 ? incoming.custoCompra : existing.custoCompra;
+
+  // Atualizar estoque apenas quando a planilha realmente informou a coluna de estoque/saldo;
+  // caso contrário (ex: SKU_Map_Relationship sem coluna de estoque), preservar saldo salvo
+  const mergedEstoque =
+    pf?.estoqueAtual === true
+      ? incoming.estoqueAtual
+      : pf?.estoqueAtual === false
+        ? existing.estoqueAtual
+        : incoming.estoqueAtual > 0
+          ? incoming.estoqueAtual
+          : existing.estoqueAtual;
+
+  const mergedPeso =
+    (pf ? pf.pesoKg === true : incoming.pesoKg > 0) && incoming.pesoKg > 0
+      ? incoming.pesoKg
+      : existing.pesoKg > 0
+        ? existing.pesoKg
+        : incoming.pesoKg;
+
+  const mergedImposto =
+    (pf ? pf.impostoPct === true : false) && incoming.impostoPct > 0
+      ? incoming.impostoPct
+      : existing.impostoPct > 0
+        ? existing.impostoPct
+        : incoming.impostoPct;
+
+  const mergedPreco =
+    incoming.precoVendaAtual > 0
+      ? incoming.precoVendaAtual
+      : existing.precoVendaAtual;
+
+  return {
+    ...existing,
+    usuario: existing.usuario || incoming.usuario,
+    sku: mergedSku,
+    titulo: mergedTitulo,
+    categoria: mergedCategoria,
+    marketplace: mergedMarketplace,
+    estoqueAtual: mergedEstoque,
+    custoCompra: mergedCusto,
+    pesoKg: mergedPeso,
+    impostoPct: mergedImposto,
+    precoVendaAtual: mergedPreco,
+    url: mergedUrl,
+    atualizadoEmBr: incoming.atualizadoEmBr || existing.atualizadoEmBr,
+  };
+}
+
+export function mergeInventoryBatchWithExisting(params: {
+  existingRows: InventoryCostItem[];
+  incomingItems: InventoryImportDraft[];
+  upsellerSkuMap?: UpsellerSkuMapRow[];
+}): {
+  toUpdate: Array<{ sheetRow: number; item: InventoryCostItem }>;
+  toAppend: InventoryCostItem[];
+} {
+  const { existingRows, incomingItems, upsellerSkuMap = [] } = params;
+
+  // Mapa de equivalência SKU <-> Mapeado SKU do Anúncio via UpSeller
+  const skuClusterLookup = new Map<string, Set<string>>();
+  const upsellerRowsBySku = new Map<string, UpsellerSkuMapRow[]>();
+  const registerSkuPair = (a: string, b: string) => {
+    const ka = normalizeSkuKey(a);
+    const kb = normalizeSkuKey(b);
+    if (!ka) return;
+    const setA = skuClusterLookup.get(ka) || new Set<string>([ka]);
+    if (kb) setA.add(kb);
+    skuClusterLookup.set(ka, setA);
+    if (kb) {
+      const setB = skuClusterLookup.get(kb) || new Set<string>([kb]);
+      setB.add(ka);
+      skuClusterLookup.set(kb, setB);
+    }
+  };
+
+  for (const row of upsellerSkuMap) {
+    const skuKey = normalizeSkuKey(row.sku);
+    const mappedKey = normalizeSkuKey(row.mapeadoSkuAnuncio);
+    if (skuKey) {
+      const arr = upsellerRowsBySku.get(skuKey) || [];
+      arr.push(row);
+      upsellerRowsBySku.set(skuKey, arr);
+    }
+    if (mappedKey && mappedKey !== skuKey) {
+      const arr = upsellerRowsBySku.get(mappedKey) || [];
+      arr.push(row);
+      upsellerRowsBySku.set(mappedKey, arr);
+    }
+    registerSkuPair(row.sku, row.mapeadoSkuAnuncio);
+  }
+
+  const getEquivalentSkuKeys = (sku: string, alt?: string): string[] => {
+    const keys = new Set<string>();
+    for (const raw of [sku, alt || '']) {
+      const k = normalizeSkuKey(raw);
+      if (!k) continue;
+      keys.add(k);
+      const linked = skuClusterLookup.get(k);
+      if (linked) {
+        linked.forEach((lk) => keys.add(lk));
+      }
+    }
+    return Array.from(keys);
+  };
+
+  const enrichWithUpseller = (
+    item: InventoryCostItem,
+    allowMarketplaceOverride = false
+  ): InventoryCostItem => {
+    const keys = getEquivalentSkuKeys(item.sku);
+    for (const k of keys) {
+      const matches = upsellerRowsBySku.get(k);
+      if (!matches || matches.length === 0) continue;
+      const mlMatch = matches.find(
+        (m) => m.marketplace === 'Mercado Livre' || /^MLB\d+/i.test(m.idAnuncio)
+      );
+      const preferred = mlMatch || matches[0];
+      const hasExistingUrl = Boolean(item.url && isAllowedBrazilMarketplaceUrl(item.url));
+      const nextUrl = hasExistingUrl
+        ? item.url
+        : buildMarketplaceUrlFromCell(preferred.idAnuncio);
+      const nextMarketplace =
+        allowMarketplaceOverride && !hasExistingUrl && preferred.marketplace
+          ? preferred.marketplace
+          : item.marketplace || preferred.marketplace || 'Mercado Livre';
+      if (nextUrl !== item.url || nextMarketplace !== item.marketplace) {
+        return {
+          ...item,
+          url: nextUrl,
+          marketplace: nextMarketplace,
+        };
+      }
+      break;
+    }
+    return item;
+  };
+
+  const workingExisting: InventoryCostItem[] = existingRows.map((row) => ({ ...row }));
+  const updatedMap = new Map<number, InventoryCostItem>();
+  const toAppend: InventoryCostItem[] = [];
+
+  const findExistingIndex = (item: InventoryImportDraft): number => {
+    const candidateKeys = getEquivalentSkuKeys(item.sku, item.mappedSkuAlt);
+    if (candidateKeys.length > 0 && !isAutoGeneratedSku(item.sku)) {
+      const bySku = workingExisting.findIndex((ex) => {
+        if (isAutoGeneratedSku(ex.sku)) return false;
+        const exKey = normalizeSkuKey(ex.sku);
+        return candidateKeys.includes(exKey);
+      });
+      if (bySku >= 0) return bySku;
+    }
+
+    const incomingRealTitle =
+      (item.providedFields ? item.providedFields.titulo !== false : true) &&
+      !isPlaceholderOnlyTitle(item.titulo, item.sku);
+    if (incomingRealTitle) {
+      const normTitle = normalizeHeaderKey(item.titulo);
+      if (normTitle.length >= 4) {
+        const byTitle = workingExisting.findIndex(
+          (ex) =>
+            !isPlaceholderOnlyTitle(ex.titulo, ex.sku) &&
+            normalizeHeaderKey(ex.titulo) === normTitle
+        );
+        if (byTitle >= 0) return byTitle;
+      }
+    }
+    return -1;
+  };
+
+  const findPendingAppendIndex = (item: InventoryImportDraft): number => {
+    const candidateKeys = getEquivalentSkuKeys(item.sku, item.mappedSkuAlt);
+    if (candidateKeys.length > 0 && !isAutoGeneratedSku(item.sku)) {
+      const bySku = toAppend.findIndex((ap) => {
+        if (isAutoGeneratedSku(ap.sku)) return false;
+        return candidateKeys.includes(normalizeSkuKey(ap.sku));
+      });
+      if (bySku >= 0) return bySku;
+    }
+    const incomingRealTitle =
+      (item.providedFields ? item.providedFields.titulo !== false : true) &&
+      !isPlaceholderOnlyTitle(item.titulo, item.sku);
+    if (incomingRealTitle) {
+      const normTitle = normalizeHeaderKey(item.titulo);
+      if (normTitle.length >= 4) {
+        return toAppend.findIndex(
+          (ap) =>
+            !isPlaceholderOnlyTitle(ap.titulo, ap.sku) &&
+            normalizeHeaderKey(ap.titulo) === normTitle
+        );
+      }
+    }
+    return -1;
+  };
+
+  for (const rawItem of incomingItems) {
+    if (rawItem.mappedSkuAlt) {
+      registerSkuPair(rawItem.sku, rawItem.mappedSkuAlt);
+    }
+    const noExplicitMkt = rawItem.providedFields?.marketplace === false;
+    const exIdx = findExistingIndex(rawItem);
+    if (exIdx >= 0) {
+      const merged = enrichWithUpseller(
+        mergeInventoryCostItemRecords(workingExisting[exIdx], rawItem),
+        false
+      );
+      workingExisting[exIdx] = merged;
+      if (typeof merged.sheetRow === 'number' && merged.sheetRow >= 2) {
+        updatedMap.set(merged.sheetRow, merged);
+      }
+      continue;
+    }
+
+    const apIdx = findPendingAppendIndex(rawItem);
+    if (apIdx >= 0) {
+      toAppend[apIdx] = enrichWithUpseller(
+        mergeInventoryCostItemRecords(toAppend[apIdx], rawItem),
+        noExplicitMkt && !toAppend[apIdx].url
+      );
+    } else {
+      const initialItem: InventoryCostItem = enrichWithUpseller(
+        {
+          id: `import-${toAppend.length + 1}`,
+          usuario: rawItem.usuario,
+          sku: rawItem.sku,
+          titulo: rawItem.titulo || rawItem.sku,
+          categoria: rawItem.categoria,
+          marketplace: rawItem.marketplace,
+          estoqueAtual: rawItem.estoqueAtual,
+          custoCompra: rawItem.custoCompra,
+          pesoKg: rawItem.pesoKg,
+          impostoPct: rawItem.impostoPct,
+          precoVendaAtual: rawItem.precoVendaAtual,
+          url: rawItem.url,
+          atualizadoEmBr: rawItem.atualizadoEmBr,
+        },
+        noExplicitMkt
+      );
+      toAppend.push(initialItem);
+    }
+  }
+
+  return {
+    toUpdate: Array.from(updatedMap.entries()).map(([sheetRow, item]) => ({
+      sheetRow,
+      item,
+    })),
+    toAppend,
+  };
 }
 
 export function buildInventoryCsvExport(items: InventoryCostItem[]): string {
@@ -9244,6 +9725,593 @@ export function buildStoreReportsExecutiveData(params: {
       todosComProblemas,
     },
   };
+}
+
+export interface MlItemAttributeInput {
+  id?: string | null;
+  name?: string | null;
+  value_id?: string | null;
+  value_name?: string | null;
+  value_struct?: {
+    number?: number | string | null;
+    unit?: string | null;
+  } | null;
+  values?: Array<{
+    id?: string | null;
+    name?: string | null;
+    struct?: {
+      number?: number | string | null;
+      unit?: string | null;
+    } | null;
+  }> | null;
+}
+
+export interface MlExtensionRawItemInput {
+  id?: string | null;
+  title?: string | null;
+  permalink?: string | null;
+  status?: string | null;
+  seller_id?: string | number | null;
+  category_id?: string | null;
+  price?: number | string | null;
+  available_quantity?: number | string | null;
+  sold_quantity?: number | string | null;
+  listing_type_id?: string | null;
+  pictures?: Array<{
+    id?: string | null;
+    url?: string | null;
+    secure_url?: string | null;
+  }> | null;
+  thumbnail?: string | null;
+  secure_thumbnail?: string | null;
+  catalog_listing?: boolean | null;
+  catalog_product_id?: string | null;
+  seller_custom_field?: string | null;
+  shipping?: {
+    mode?: string | null;
+    logistic_type?: string | null;
+    free_shipping?: boolean | null;
+    dimensions?: string | null;
+    tags?: string[] | null;
+  } | null;
+  attributes?: MlItemAttributeInput[] | null;
+}
+
+export type UnitsPerPackValidationStatus =
+  | 'validado'
+  | 'ajustado_pelo_titulo'
+  | 'corrigido_para_unitario'
+  | 'divergente_titulo';
+
+export interface ParsedMlExtensionItem {
+  id: string;
+  contaId: string;
+  sellerId: string;
+  categoryId: string;
+  title: string;
+  permalink: string;
+  status: string;
+  price: number;
+  availableQuantity: number;
+  /** Total acumulado histórico retornado pelo ML; NUNCA usado como vendas 7d/30d */
+  soldQuantityHistorico: number;
+  vendas7d: 0;
+  vendas30d: 0;
+  listingTypeId: string;
+  tipoAnuncio: 'Clássico' | 'Premium';
+  qtdFotos: number;
+  thumbnailUrl: string;
+  catalogListing: boolean;
+  catalogProductId: string;
+  shippingMode: string;
+  logisticType: string;
+  freeShipping: boolean;
+  full: boolean;
+  logisticaResumo: string;
+  sellerSku: string;
+  saleFormat: string;
+  unitsPerPack: number;
+  unitsPerPackRaw: number | null;
+  unitsValidationStatus: UnitsPerPackValidationStatus;
+  unitsValidationNote: string;
+  packageWeightKg: number | null;
+  packageDimensions: {
+    heightCm: number | null;
+    widthCm: number | null;
+    lengthCm: number | null;
+    formattedCm: string;
+  };
+  kitInfo: OfferKitDetection;
+  origemDados: DataOriginType;
+  origemDadosLabel: '🟢 Leitura Direta';
+  atualizadoEmBr: string;
+}
+
+export interface ListingChangelogSnapshot {
+  preco: number;
+  estoque: number;
+  logistica: string;
+  titulo: string;
+  qtdFotos: number;
+  status: string;
+}
+
+export type ChangelogFieldName =
+  | 'Importacao_Inicial'
+  | 'Preco'
+  | 'Estoque'
+  | 'Logistica'
+  | 'Titulo'
+  | 'Qtd_Fotos'
+  | 'Status';
+
+export interface ListingChangelogDiffEntry {
+  campo: ChangelogFieldName;
+  valorAnterior: string;
+  valorNovo: string;
+}
+
+function parseMlMeasurementValue(
+  attr: MlItemAttributeInput | undefined
+): { value: number; unit: string } | null {
+  if (!attr) return null;
+  const structNum = attr.value_struct?.number;
+  const structUnit = String(attr.value_struct?.unit || '').trim().toLowerCase();
+  if (structNum !== undefined && structNum !== null && structNum !== '') {
+    const num =
+      typeof structNum === 'number' ? structNum : parseNumeroBR(structNum, NaN);
+    if (Number.isFinite(num) && num > 0) {
+      return { value: num, unit: structUnit };
+    }
+  }
+  const firstVal = Array.isArray(attr.values) ? attr.values[0] : undefined;
+  if (firstVal?.struct?.number !== undefined && firstVal.struct.number !== null) {
+    const num =
+      typeof firstVal.struct.number === 'number'
+        ? firstVal.struct.number
+        : parseNumeroBR(firstVal.struct.number, NaN);
+    if (Number.isFinite(num) && num > 0) {
+      return {
+        value: num,
+        unit: String(firstVal.struct.unit || '').trim().toLowerCase(),
+      };
+    }
+  }
+  const rawName = String(attr.value_name || firstVal?.name || '').trim();
+  if (!rawName) return null;
+  const match = rawName.match(
+    /(\d+(?:[.,]\d+)?)\s*(kg|g|gr|mg|cm|mm|m|unidades|unid|un\.?|pcs|pecas)?/i
+  );
+  if (!match) return null;
+  const parsed = parseNumeroBR(match[1], NaN);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return {
+    value: parsed,
+    unit: String(match[2] || '').trim().toLowerCase(),
+  };
+}
+
+function convertWeightToKg(
+  measured: { value: number; unit: string } | null
+): number | null {
+  if (!measured || measured.value <= 0) return null;
+  const unit = measured.unit;
+  if (unit === 'kg' || unit === 'quilo' || unit === 'quilos') {
+    return Number(measured.value.toFixed(3));
+  }
+  if (unit === 'mg') {
+    return Number((measured.value / 1_000_000).toFixed(4));
+  }
+  if (unit === 'g' || unit === 'gr' || unit === 'grama' || unit === 'gramas') {
+    return Number((measured.value / 1000).toFixed(3));
+  }
+  if (measured.value > 30) {
+    return Number((measured.value / 1000).toFixed(3));
+  }
+  return Number(measured.value.toFixed(3));
+}
+
+function convertDimensionToCm(
+  measured: { value: number; unit: string } | null
+): number | null {
+  if (!measured || measured.value <= 0) return null;
+  const unit = measured.unit;
+  if (unit === 'mm') return Number((measured.value / 10).toFixed(2));
+  if (unit === 'm' || unit === 'metro' || unit === 'metros') {
+    return Number((measured.value * 100).toFixed(2));
+  }
+  return Number(measured.value.toFixed(2));
+}
+
+function hasExplicitNumericCountInTitle(title: string): boolean {
+  const norm = String(title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const unitBlock =
+    '(?!(?:\\s*(?:kg|g|gr|mg|ml|l|lt|litro|litros|cm|mm|m|w|v|mah|gb|tb|hz|polegadas|anos|meses|dias)\\b))';
+  const explicitPrefix = new RegExp(
+    `(?:kit|combo|pack|lote|fardo|caixa|cx|multipack|leve|levando|contem|c\\/|com)\\s*(?:com\\s+|de\\s+|c\\/\\s+)?\\d{1,3}${unitBlock}\\b`,
+    'i'
+  );
+  const explicitSuffix =
+    /\b\d{1,3}\s*(?:unidades|unid|un\.?|pecas|pcs|itens|saches|latas|frascos|potes|pacotes|pcts|rolos|pares|capsulas|comprimidos)\b/i;
+  const cleanDims = norm
+    .replace(/\b\d+\s*x\s*\d+(?:\s*(?:cm|mm|m))?\b/gi, ' ')
+    .replace(/\b\d+\s*(?:cm|mm|kg|g|ml|l)\b/gi, ' ');
+  const explicitMult = /(?:^|\s)(?:x\d{1,2}|\d{1,2}x)(?=\s|$)/i;
+  const namedCount = /\b(?:dupla|par de|trio|quarteto)\b/i;
+  return (
+    explicitPrefix.test(norm) ||
+    explicitSuffix.test(norm) ||
+    explicitMult.test(cleanDims) ||
+    namedCount.test(norm)
+  );
+}
+
+function titleContainsMeasurementMatchingNumber(
+  title: string,
+  candidateNumber: number
+): boolean {
+  if (!Number.isFinite(candidateNumber) || candidateNumber <= 1) return false;
+  const norm = String(title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const regex = new RegExp(
+    `\\b${Math.round(candidateNumber)}\\s*(?:kg|g|gr|mg|ml|l|lt|cm|mm|m|w|v|mah|gb|tb)\\b`,
+    'i'
+  );
+  return regex.test(norm);
+}
+
+export function parseMercadoLivreExtensionItem(
+  rawItem: MlExtensionRawItemInput,
+  options?: {
+    contaId?: string;
+    nowBr?: string;
+  }
+): ParsedMlExtensionItem {
+  const attrs = Array.isArray(rawItem.attributes) ? rawItem.attributes : [];
+  const findAttr = (attrId: string): MlItemAttributeInput | undefined =>
+    attrs.find(
+      (a) =>
+        a &&
+        typeof a === 'object' &&
+        String(a.id || '').trim().toUpperCase() === attrId.toUpperCase()
+    );
+  const readAttrText = (attr: MlItemAttributeInput | undefined): string => {
+    if (!attr) return '';
+    const direct = String(attr.value_name ?? '').trim();
+    if (direct) return direct;
+    const first = Array.isArray(attr.values) ? attr.values[0] : undefined;
+    return String(first?.name ?? '').trim();
+  };
+
+  const rawPermalink = String(rawItem.permalink || '').trim();
+  const normalizedId =
+    normalizeMlAdId(rawItem.id) ||
+    normalizeMlAdId(rawPermalink) ||
+    '';
+  const title =
+    String(rawItem.title || '').trim() ||
+    normalizedId ||
+    'Anúncio Mercado Livre';
+  const safePermalink = isAllowedBrazilMarketplaceUrl(rawPermalink)
+    ? rawPermalink
+    : normalizedId.startsWith('MLB')
+      ? `https://produto.mercadolivre.com.br/${normalizedId.replace(
+          /^(MLB)(\d+)$/,
+          '$1-$2'
+        )}`
+      : '';
+
+  const priceRaw = rawItem.price;
+  const price =
+    typeof priceRaw === 'number'
+      ? Number(Math.max(0, priceRaw).toFixed(2))
+      : Number(Math.max(0, parseNumeroBR(priceRaw, 0)).toFixed(2));
+  const availableQuantity = Math.max(
+    0,
+    Math.round(
+      typeof rawItem.available_quantity === 'number'
+        ? rawItem.available_quantity
+        : parseNumeroBR(rawItem.available_quantity, 0)
+    )
+  );
+  // IMPORTANTE: sold_quantity do Mercado Livre é histórico vitalício — NUNCA mapear para vendas7d/vendas30d
+  const soldQuantityHistorico = Math.max(
+    0,
+    Math.round(
+      typeof rawItem.sold_quantity === 'number'
+        ? rawItem.sold_quantity
+        : parseNumeroBR(rawItem.sold_quantity, 0)
+    )
+  );
+
+  const listingTypeId = String(rawItem.listing_type_id || '')
+    .trim()
+    .toLowerCase();
+  const tipoAnuncio: 'Clássico' | 'Premium' =
+    listingTypeId === 'gold_pro' ? 'Premium' : 'Clássico';
+
+  const pictures = Array.isArray(rawItem.pictures)
+    ? rawItem.pictures.filter((p) => Boolean(p && (p.secure_url || p.url)))
+    : [];
+  const thumbnailUrl = String(
+    pictures[0]?.secure_url ||
+      pictures[0]?.url ||
+      rawItem.secure_thumbnail ||
+      rawItem.thumbnail ||
+      ''
+  ).trim();
+  const qtdFotos =
+    pictures.length > 0 ? pictures.length : thumbnailUrl ? 1 : 0;
+
+  const shipping = rawItem.shipping || {};
+  const shippingMode = String(shipping.mode || '').trim();
+  const logisticType = String(shipping.logistic_type || '').trim();
+  const freeShipping = Boolean(shipping.free_shipping);
+  const shippingTags = Array.isArray(shipping.tags)
+    ? shipping.tags.map((t) => String(t).toLowerCase())
+    : [];
+  const full =
+    logisticType.toLowerCase() === 'fulfillment' ||
+    shippingTags.some((t) => t.includes('fulfillment'));
+  const logisticaLabel = full
+    ? 'FULL'
+    : logisticType
+      ? logisticType
+      : shippingMode || 'Normal';
+  const logisticaResumo = `${logisticaLabel} | ${
+    freeShipping ? 'Frete Grátis' : 'Frete Pago'
+  }${shippingMode ? ` (${shippingMode})` : ''}`;
+
+  const sellerSku =
+    normalizeSkuKey(readAttrText(findAttr('SELLER_SKU'))) ||
+    normalizeSkuKey(rawItem.seller_custom_field || '');
+  const saleFormat = readAttrText(findAttr('SALE_FORMAT'));
+  const saleFormatNorm = normalizeHeaderKey(saleFormat);
+
+  // Extração & Validação de UNITS_PER_PACK contra o título
+  const rawUnitsMeasured = parseMlMeasurementValue(findAttr('UNITS_PER_PACK'));
+  const unitsPerPackRaw =
+    rawUnitsMeasured && Number.isFinite(rawUnitsMeasured.value)
+      ? Math.max(1, Math.round(rawUnitsMeasured.value))
+      : null;
+
+  const titleKitBase = detectOfferKitVsUnit(title, '', price);
+  const explicitTitleQty = hasExplicitNumericCountInTitle(title);
+
+  let unitsPerPack = 1;
+  let unitsValidationStatus: UnitsPerPackValidationStatus = 'validado';
+  let unitsValidationNote = 'Unidade unitária consistente com o título.';
+
+  if (titleKitBase.isKit && titleKitBase.kitQuantidade >= 2) {
+    if (!unitsPerPackRaw || unitsPerPackRaw <= 1) {
+      unitsPerPack = titleKitBase.kitQuantidade;
+      unitsValidationStatus = 'ajustado_pelo_titulo';
+      unitsValidationNote = `UNITS_PER_PACK ausente ou 1 no ML; ajustado para ${unitsPerPack} un. conforme título.`;
+    } else if (explicitTitleQty && unitsPerPackRaw !== titleKitBase.kitQuantidade) {
+      unitsPerPack = titleKitBase.kitQuantidade;
+      unitsValidationStatus = 'ajustado_pelo_titulo';
+      unitsValidationNote = `UNITS_PER_PACK (${unitsPerPackRaw}) diverge do título (${titleKitBase.kitQuantidade} un.); priorizado o título.`;
+    } else {
+      unitsPerPack = unitsPerPackRaw;
+      unitsValidationStatus = 'validado';
+      unitsValidationNote = `UNITS_PER_PACK (${unitsPerPack} un.) validado com o título.`;
+    }
+  } else {
+    if (unitsPerPackRaw && unitsPerPackRaw > 1) {
+      const conflictsWithMeasure = titleContainsMeasurementMatchingNumber(
+        title,
+        unitsPerPackRaw
+      );
+      if (
+        conflictsWithMeasure ||
+        saleFormatNorm === 'unidade' ||
+        (!saleFormatNorm.includes('kit') && !saleFormatNorm.includes('pack'))
+      ) {
+        unitsPerPack = 1;
+        unitsValidationStatus = 'corrigido_para_unitario';
+        unitsValidationNote = conflictsWithMeasure
+          ? `UNITS_PER_PACK (${unitsPerPackRaw}) coincide com medida/peso no título; corrigido para 1 unidade.`
+          : `Título unitário sem indicação de kit; UNITS_PER_PACK (${unitsPerPackRaw}) corrigido para 1 unidade.`;
+      } else {
+        unitsPerPack = unitsPerPackRaw;
+        unitsValidationStatus = 'divergente_titulo';
+        unitsValidationNote = `SALE_FORMAT indica ${saleFormat || 'Pack/Kit'} (${unitsPerPackRaw} un.), porém o título não informa kit explicitamente.`;
+      }
+    } else {
+      unitsPerPack = 1;
+      unitsValidationStatus = 'validado';
+      unitsValidationNote =
+        'Anúncio unitário (1 un.) confirmado pelo título e atributos.';
+    }
+  }
+
+  let packageWeightKg = convertWeightToKg(
+    parseMlMeasurementValue(findAttr('SELLER_PACKAGE_WEIGHT'))
+  );
+  let heightCm = convertDimensionToCm(
+    parseMlMeasurementValue(findAttr('SELLER_PACKAGE_HEIGHT'))
+  );
+  let widthCm = convertDimensionToCm(
+    parseMlMeasurementValue(findAttr('SELLER_PACKAGE_WIDTH'))
+  );
+  let lengthCm = convertDimensionToCm(
+    parseMlMeasurementValue(findAttr('SELLER_PACKAGE_LENGTH'))
+  );
+
+  const shipDims = String(shipping.dimensions || '').trim();
+  if (shipDims) {
+    const dimMatch = shipDims.match(
+      /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:[.,]\d+)?))?/i
+    );
+    if (dimMatch) {
+      const h = Number(dimMatch[1]);
+      const w = Number(dimMatch[2]);
+      const l = Number(dimMatch[3]);
+      const wg = dimMatch[4] ? parseNumeroBR(dimMatch[4], 0) : 0;
+      if (heightCm === null && Number.isFinite(h) && h > 0) {
+        heightCm = Number(h.toFixed(2));
+      }
+      if (widthCm === null && Number.isFinite(w) && w > 0) {
+        widthCm = Number(w.toFixed(2));
+      }
+      if (lengthCm === null && Number.isFinite(l) && l > 0) {
+        lengthCm = Number(l.toFixed(2));
+      }
+      if (packageWeightKg === null && Number.isFinite(wg) && wg > 0) {
+        packageWeightKg = Number((wg / 1000).toFixed(3));
+      }
+    }
+  }
+
+  const formattedCm =
+    heightCm !== null && widthCm !== null && lengthCm !== null
+      ? `${heightCm}x${widthCm}x${lengthCm} cm`
+      : [heightCm, widthCm, lengthCm].some((v) => v !== null)
+        ? `${heightCm ?? '?'}x${widthCm ?? '?'}x${lengthCm ?? '?'} cm`
+        : '';
+
+  const effectiveKitInfo: OfferKitDetection =
+    unitsPerPack >= 2
+      ? {
+          isKit: true,
+          kitQuantidade: unitsPerPack,
+          tipoOferta: 'KIT',
+          precoPorUnidade:
+            price > 0 ? Number((price / unitsPerPack).toFixed(2)) : 0,
+          badgeLabel: `📦 KIT - ${unitsPerPack} un.`,
+        }
+      : {
+          isKit: false,
+          kitQuantidade: 1,
+          tipoOferta: 'Unitário',
+          precoPorUnidade: price,
+          badgeLabel: '1️⃣ Unitário',
+        };
+
+  return {
+    id: normalizedId,
+    contaId: String(options?.contaId || '').trim(),
+    sellerId: String(rawItem.seller_id ?? '').trim(),
+    categoryId: String(rawItem.category_id ?? '').trim(),
+    title,
+    permalink: safePermalink,
+    status: String(rawItem.status || 'active').trim().toLowerCase(),
+    price,
+    availableQuantity,
+    soldQuantityHistorico,
+    vendas7d: 0,
+    vendas30d: 0,
+    listingTypeId: listingTypeId || 'gold_special',
+    tipoAnuncio,
+    qtdFotos,
+    thumbnailUrl,
+    catalogListing: Boolean(rawItem.catalog_listing),
+    catalogProductId: String(rawItem.catalog_product_id ?? '').trim(),
+    shippingMode,
+    logisticType,
+    freeShipping,
+    full,
+    logisticaResumo,
+    sellerSku,
+    saleFormat,
+    unitsPerPack,
+    unitsPerPackRaw,
+    unitsValidationStatus,
+    unitsValidationNote,
+    packageWeightKg,
+    packageDimensions: {
+      heightCm,
+      widthCm,
+      lengthCm,
+      formattedCm,
+    },
+    kitInfo: effectiveKitInfo,
+    origemDados: 'leitura_direta',
+    origemDadosLabel: '🟢 Leitura Direta',
+    atualizadoEmBr: options?.nowBr || '',
+  };
+}
+
+export function computeListingChangelogDiffs(
+  previous: ListingChangelogSnapshot | null,
+  next: ListingChangelogSnapshot
+): ListingChangelogDiffEntry[] {
+  if (!previous) {
+    return [
+      {
+        campo: 'Importacao_Inicial',
+        valorAnterior: '—',
+        valorNovo: `R$ ${next.preco.toFixed(2)} | Estoque ${next.estoque} | ${next.logistica} | ${next.qtdFotos} foto(s) | ${next.status}`,
+      },
+    ];
+  }
+
+  const diffs: ListingChangelogDiffEntry[] = [];
+
+  if (Math.abs((Number(previous.preco) || 0) - next.preco) >= 0.01) {
+    diffs.push({
+      campo: 'Preco',
+      valorAnterior: `R$ ${(Number(previous.preco) || 0).toFixed(2)}`,
+      valorNovo: `R$ ${next.preco.toFixed(2)}`,
+    });
+  }
+
+  const prevStock = Math.max(0, Math.round(Number(previous.estoque) || 0));
+  const nextStock = Math.max(0, Math.round(next.estoque));
+  if (prevStock !== nextStock) {
+    diffs.push({
+      campo: 'Estoque',
+      valorAnterior: String(prevStock),
+      valorNovo: String(nextStock),
+    });
+  }
+
+  const prevLog = String(previous.logistica || '').trim();
+  const nextLog = String(next.logistica || '').trim();
+  if (prevLog.toLowerCase() !== nextLog.toLowerCase()) {
+    diffs.push({
+      campo: 'Logistica',
+      valorAnterior: prevLog || '—',
+      valorNovo: nextLog || '—',
+    });
+  }
+
+  const prevTitle = String(previous.titulo || '').trim();
+  const nextTitle = String(next.titulo || '').trim();
+  if (prevTitle !== nextTitle) {
+    diffs.push({
+      campo: 'Titulo',
+      valorAnterior: prevTitle || '—',
+      valorNovo: nextTitle || '—',
+    });
+  }
+
+  const prevPhotos = Math.max(0, Math.round(Number(previous.qtdFotos) || 0));
+  const nextPhotos = Math.max(0, Math.round(next.qtdFotos));
+  if (prevPhotos !== nextPhotos) {
+    diffs.push({
+      campo: 'Qtd_Fotos',
+      valorAnterior: String(prevPhotos),
+      valorNovo: String(nextPhotos),
+    });
+  }
+
+  const prevStatus = String(previous.status || '').trim().toLowerCase();
+  const nextStatus = String(next.status || '').trim().toLowerCase();
+  if (prevStatus !== nextStatus) {
+    diffs.push({
+      campo: 'Status',
+      valorAnterior: prevStatus || '—',
+      valorNovo: nextStatus || '—',
+    });
+  }
+
+  return diffs;
 }
 
 

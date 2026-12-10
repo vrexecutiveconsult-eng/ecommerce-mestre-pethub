@@ -43,6 +43,7 @@ import {
   type HelpMePriceAdviceResult,
   type InventoryColumnMapping,
   type InventoryCostItem,
+  type InventoryImportDraft,
   type InventoryProfitInsight,
   type InventoryThermometerOverride,
   type InventoryWeightUnitMode,
@@ -393,7 +394,7 @@ export function InventoryProfitView({
   };
 
   const sendParsedItemsToServer = async (
-    parsedItems: Array<Omit<InventoryCostItem, 'id' | 'sheetRow'>>,
+    parsedItems: InventoryImportDraft[],
     sourceLabel: string
   ) => {
     if (parsedItems.length === 0) {
@@ -476,10 +477,13 @@ export function InventoryProfitView({
 
   const handleConfirmPendingImport = async () => {
     if (!pendingImport) return;
-    if (pendingImport.mapping.tituloCol < 0) {
+    if (
+      pendingImport.mapping.tituloCol < 0 &&
+      pendingImport.mapping.skuCol < 0
+    ) {
       setFeedback({
         type: 'error',
-        text: 'Selecione qual coluna contém o Nome / Título real do Produto antes de salvar.',
+        text: 'Selecione ao menos a coluna de Nome / Título do Produto ou a coluna de SKU antes de salvar.',
       });
       return;
     }
@@ -1082,13 +1086,15 @@ export function InventoryProfitView({
       {/* 5 KPIs Consolidados com Somas Exatas */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Total de Unidades Físicas</span>
+          <div className="text-xs font-medium leading-snug text-slate-400">
+            Total de Unidades Físicas
+          </div>
+          <div className="mt-1.5 flex items-center">
             <DataOriginBadge origin="leitura_direta" detail="Soma Exata" />
           </div>
-          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-white">
+          <div className="font-tabular mt-2.5 flex items-center justify-between text-2xl font-bold text-white">
             <span>{kpis.totalUnidades.toLocaleString('pt-BR')} un.</span>
-            <Boxes className="h-4 w-4 text-sky-400" />
+            <Boxes className="h-4 w-4 shrink-0 text-sky-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             {kpis.totalItens} SKUs · {kpis.vinculados}/{kpis.totalItens} no catálogo
@@ -1096,13 +1102,15 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Capital Investido em Estoque</span>
+          <div className="text-xs font-medium leading-snug text-slate-400">
+            Capital Investido em Estoque
+          </div>
+          <div className="mt-1.5 flex items-center">
             <DataOriginBadge origin="leitura_direta" detail="Estoque_Custos" />
           </div>
-          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-sky-300">
+          <div className="font-tabular mt-2.5 flex items-center justify-between text-2xl font-bold text-sky-300">
             <span>{formatBrl(kpis.totalCustoEstoque)}</span>
-            <BadgeDollarSign className="h-4 w-4 text-sky-400" />
+            <BadgeDollarSign className="h-4 w-4 shrink-0 text-sky-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             Soma exata (custo unit. × unidades)
@@ -1110,13 +1118,15 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Valor Total de Referência de Venda</span>
+          <div className="text-xs font-medium leading-snug text-slate-400">
+            Valor Total de Referência de Venda
+          </div>
+          <div className="mt-1.5 flex items-center">
             <DataOriginBadge origin="leitura_direta" detail="Ref. Venda" />
           </div>
-          <div className="font-tabular mt-2 flex items-center justify-between text-2xl font-bold text-slate-50">
+          <div className="font-tabular mt-2.5 flex items-center justify-between text-2xl font-bold text-slate-50">
             <span>{formatBrl(kpis.totalFaturamentoPotencial)}</span>
-            <Link2 className="h-4 w-4 text-emerald-400" />
+            <Link2 className="h-4 w-4 shrink-0 text-emerald-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             Potencial bruto (preço ref. × estoque)
@@ -1124,17 +1134,19 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Lucro Real do Estoque</span>
+          <div className="text-xs font-medium leading-snug text-slate-400">
+            Lucro Real do Estoque
+          </div>
+          <div className="mt-1.5 flex items-center">
             <DataOriginBadge origin="estimativa" detail="Margem Líquida" />
           </div>
           <div
-            className={`font-tabular mt-2 flex items-center justify-between text-2xl font-bold ${
+            className={`font-tabular mt-2.5 flex items-center justify-between text-2xl font-bold ${
               kpis.totalLucroReal >= 0 ? 'text-emerald-400' : 'text-rose-400'
             }`}
           >
             <span>{formatBrl(kpis.totalLucroReal)}</span>
-            <TrendingUp className="h-4 w-4 text-emerald-400" />
+            <TrendingUp className="h-4 w-4 shrink-0 text-emerald-400" />
           </div>
           <p className="mt-1 text-xs text-slate-400">
             Líquido após comissão, frete e impostos
@@ -1142,11 +1154,13 @@ export function InventoryProfitView({
         </div>
 
         <div className="glass-card rounded-2xl p-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
-            <span>Canal Líder de Impulsionamento</span>
+          <div className="text-xs font-medium leading-snug text-slate-400">
+            Canal Líder de Impulsionamento
+          </div>
+          <div className="mt-1.5 flex items-center">
             <DataOriginBadge origin="estimativa" detail="Termômetro BR" />
           </div>
-          <div className="mt-2 flex items-center justify-between gap-2 text-lg font-bold text-amber-300">
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-lg font-bold text-amber-300">
             <span className="truncate">{kpis.canalLider}</span>
             <Megaphone className="h-4 w-4 shrink-0 text-amber-400" />
           </div>
@@ -2211,10 +2225,10 @@ export function InventoryProfitView({
             </div>
 
             {/* Seletores Claros de Colunas */}
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-sky-300">
-                  Nome / Título do Produto *
+                  Nome / Título do Produto
                 </label>
                 <select
                   value={pendingImport.mapping.tituloCol}
@@ -2233,7 +2247,9 @@ export function InventoryProfitView({
                   }
                   className="min-h-[38px] w-full rounded-xl border border-sky-500/50 bg-slate-900/90 px-3 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
                 >
-                  <option value={-1}>-- Selecione a coluna do Título --</option>
+                  <option value={-1}>
+                    -- Sem título (manter título salvo pelo SKU) --
+                  </option>
                   {pendingImport.table.headers.map((h, i) => (
                     <option key={i} value={i}>
                       Coluna {i + 1}: {h}
@@ -2243,8 +2259,8 @@ export function InventoryProfitView({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  SKU / Código
+                <label className="mb-1 block text-xs font-semibold text-slate-200">
+                  SKU / Código *
                 </label>
                 <select
                   value={pendingImport.mapping.skuCol}
@@ -2293,7 +2309,7 @@ export function InventoryProfitView({
                   }
                   className="min-h-[38px] w-full rounded-xl border border-emerald-500/40 bg-slate-900/90 px-3 text-xs text-slate-100"
                 >
-                  <option value={-1}>Não informado (R$ 0,00)</option>
+                  <option value={-1}>Manter salvo (ou R$ 0,00 se novo)</option>
                   {pendingImport.table.headers.map((h, i) => (
                     <option key={i} value={i}>
                       Coluna {i + 1}: {h}
@@ -2323,7 +2339,7 @@ export function InventoryProfitView({
                   }
                   className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
                 >
-                  <option value={-1}>Não informado (0 un.)</option>
+                  <option value={-1}>Manter salvo (ou 0 un. se novo)</option>
                   {pendingImport.table.headers.map((h, i) => (
                     <option key={i} value={i}>
                       Coluna {i + 1}: {h}
@@ -2354,7 +2370,7 @@ export function InventoryProfitView({
                     }
                     className="min-h-[38px] flex-1 rounded-xl border border-[#334155] bg-slate-900/90 px-2.5 text-xs text-slate-100"
                   >
-                    <option value={-1}>Estimar pelo produto</option>
+                    <option value={-1}>Manter salvo / estimar</option>
                     {pendingImport.table.headers.map((h, i) => (
                       <option key={i} value={i}>
                         Col {i + 1}: {h}
@@ -2409,8 +2425,68 @@ export function InventoryProfitView({
                   className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
                 >
                   <option value={-1}>
-                    Sem preço (usar Termômetro / Média BR)
+                    Manter salvo / usar Termômetro BR
                   </option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Canal / Loja (Marketplace)
+                </label>
+                <select
+                  value={pendingImport.mapping.marketplaceCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              marketplaceCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
+                >
+                  <option value={-1}>Detectar por URL / manter salvo</option>
+                  {pendingImport.table.headers.map((h, i) => (
+                    <option key={i} value={i}>
+                      Coluna {i + 1}: {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  URL ou ID do Anúncio
+                </label>
+                <select
+                  value={pendingImport.mapping.urlCol}
+                  onChange={(e) =>
+                    setPendingImport((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mapping: {
+                              ...prev.mapping,
+                              urlCol: Number(e.target.value),
+                            },
+                          }
+                        : null
+                    )
+                  }
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3 text-xs text-slate-100"
+                >
+                  <option value={-1}>Não informado (manter salvo)</option>
                   {pendingImport.table.headers.map((h, i) => (
                     <option key={i} value={i}>
                       Coluna {i + 1}: {h}
@@ -2460,11 +2536,11 @@ export function InventoryProfitView({
             {/* Prévia Interpretada ao Vivo (com parseNumeroBR) */}
             <div className="mt-4">
               <div className="mb-2 text-xs font-semibold text-emerald-300">
-                Prévia Interpretada em Tempo Real (Como será salvo no Google Sheets)
+                Prévia Interpretada em Tempo Real (Mescla inteligente por SKU no Google Sheets)
               </div>
               {previewMappedItems.length === 0 ? (
                 <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
-                  Ajuste os seletores acima para enxergar os títulos reais e os
+                  Ajuste os seletores acima para enxergar os SKUs/títulos e os
                   valores em R$ interpretados.
                 </div>
               ) : (
@@ -2474,6 +2550,7 @@ export function InventoryProfitView({
                       <tr>
                         <th className="px-3 py-2">SKU</th>
                         <th className="px-3 py-2">Nome / Título Real</th>
+                        <th className="px-3 py-2">Canal</th>
                         <th className="px-3 py-2">Custo Unit. (R$)</th>
                         <th className="px-3 py-2">Estoque (un.)</th>
                         <th className="px-3 py-2">Peso (kg)</th>
@@ -2486,17 +2563,32 @@ export function InventoryProfitView({
                           <td className="font-tabular px-3 py-2 text-slate-300">
                             {it.sku}
                           </td>
-                          <td className="max-w-[260px] truncate px-3 py-2 font-semibold text-white">
-                            {it.titulo}
+                          <td className="max-w-[240px] truncate px-3 py-2 font-semibold text-white">
+                            {it.providedFields?.titulo === false ? (
+                              <span className="text-sky-300">
+                                {it.sku} · (mantém título salvo)
+                              </span>
+                            ) : (
+                              it.titulo
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-slate-300">
+                            {it.marketplace}
                           </td>
                           <td className="font-tabular px-3 py-2 font-semibold text-emerald-300">
-                            {formatBrl(it.custoCompra)}
+                            {it.custoCompra > 0
+                              ? formatBrl(it.custoCompra)
+                              : 'Manter salvo'}
                           </td>
                           <td className="font-tabular px-3 py-2">
-                            {it.estoqueAtual} un.
+                            {it.providedFields?.estoqueAtual === false
+                              ? 'Manter salvo'
+                              : `${it.estoqueAtual} un.`}
                           </td>
                           <td className="font-tabular px-3 py-2">
-                            {it.pesoKg} kg ({Math.round(it.pesoKg * 1000)}g)
+                            {it.providedFields?.pesoKg === false
+                              ? 'Manter salvo'
+                              : `${it.pesoKg} kg (${Math.round(it.pesoKg * 1000)}g)`}
                           </td>
                           <td className="font-tabular px-3 py-2 text-sky-300">
                             {it.precoVendaAtual > 0
@@ -2523,7 +2615,8 @@ export function InventoryProfitView({
                 type="button"
                 disabled={
                   importingCsv ||
-                  pendingImport.mapping.tituloCol < 0 ||
+                  (pendingImport.mapping.tituloCol < 0 &&
+                    pendingImport.mapping.skuCol < 0) ||
                   previewMappedItems.length === 0
                 }
                 onClick={() => void handleConfirmPendingImport()}
@@ -2531,7 +2624,7 @@ export function InventoryProfitView({
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
               >
                 {importingCsv && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Confirmar e Salvar no Google Sheets ({pendingImport.table.rows.length}{' '}
+                Confirmar e Mesclar no Google Sheets ({pendingImport.table.rows.length}{' '}
                 linha(s))
               </button>
             </div>

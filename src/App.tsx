@@ -116,6 +116,15 @@ interface PillarDef {
   tabs: SubTabDef[];
 }
 
+interface ConnectedAccountRecord {
+  id: string;
+  usuario: string;
+  nomeConta: string;
+  marketplace: string;
+  sellerId: string;
+  status: string;
+}
+
 const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'resumo_executivo',
@@ -319,6 +328,10 @@ export default function App() {
     MercadoLivrePerformanceRow[]
   >([]);
   const [upsellerSkuMap, setUpsellerSkuMap] = useState<UpsellerSkuMapRow[]>([]);
+  const [connectedAccounts, setConnectedAccounts] = useState<
+    ConnectedAccountRecord[]
+  >([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('all');
   const [lastUpdatedBr, setLastUpdatedBr] = useState('');
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState('');
@@ -371,6 +384,8 @@ export default function App() {
     setInventoryItems([]);
     setMlPerformance([]);
     setUpsellerSkuMap([]);
+    setConnectedAccounts([]);
+    setSelectedAccountId('all');
     setLastUpdatedBr('');
     setWorkspaceError('');
     setCollectFeedback(null);
@@ -402,6 +417,7 @@ export default function App() {
           inventoryItems?: InventoryCostItem[];
           mlPerformance?: MercadoLivrePerformanceRow[];
           upsellerSkuMap?: UpsellerSkuMapRow[];
+          connectedAccounts?: ConnectedAccountRecord[];
           lastUpdatedBr?: string;
           error?: string;
         }>(endpoint, {
@@ -449,6 +465,19 @@ export default function App() {
         setUpsellerSkuMap(
           Array.isArray(payload.upsellerSkuMap) ? payload.upsellerSkuMap : []
         );
+        const sessionUserNorm = session.user.usuario.trim().toLowerCase();
+        const nextAccounts = Array.isArray(payload.connectedAccounts)
+          ? payload.connectedAccounts.filter(
+              (acc) =>
+                String(acc.usuario || '').trim().toLowerCase() === sessionUserNorm
+            )
+          : [];
+        setConnectedAccounts(nextAccounts);
+        setSelectedAccountId((prevId) =>
+          prevId === 'all' || nextAccounts.some((acc) => acc.id === prevId)
+            ? prevId
+            : 'all'
+        );
         setLastUpdatedBr(payload.lastUpdatedBr || '');
       } catch {
         setWorkspaceError(
@@ -477,24 +506,205 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const userConnectedAccounts = useMemo(() => {
+    if (!authSession) return [];
+    const userNorm = authSession.user.usuario.trim().toLowerCase();
+    return connectedAccounts.filter(
+      (acc) => acc.usuario.trim().toLowerCase() === userNorm
+    );
+  }, [authSession, connectedAccounts]);
+
+  const selectedAccount = useMemo(
+    () =>
+      selectedAccountId === 'all'
+        ? null
+        : userConnectedAccounts.find((acc) => acc.id === selectedAccountId) ??
+          null,
+    [selectedAccountId, userConnectedAccounts]
+  );
+
+  const hasMultipleAccountsInSelectedMkt = useMemo(() => {
+    if (!selectedAccount) return false;
+    const mktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    if (!mktNorm) return userConnectedAccounts.length > 1;
+    return (
+      userConnectedAccounts.filter(
+        (acc) => acc.marketplace.trim().toLowerCase() === mktNorm
+      ).length > 1
+    );
+  }, [selectedAccount, userConnectedAccounts]);
+
+  const scopedUpsellerSkuMap = useMemo(() => {
+    if (!selectedAccount) return upsellerSkuMap;
+    const acctNameNorm = selectedAccount.nomeConta.trim().toLowerCase();
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    const exactStoreMatches = upsellerSkuMap.filter((row) => {
+      const loja = row.nomeDaLoja.trim().toLowerCase();
+      return Boolean(
+        loja &&
+          (loja.includes(acctNameNorm) || acctNameNorm.includes(loja))
+      );
+    });
+    if (exactStoreMatches.length > 0 || hasMultipleAccountsInSelectedMkt) {
+      return exactStoreMatches;
+    }
+    if (!acctMktNorm) return upsellerSkuMap;
+    return upsellerSkuMap.filter(
+      (row) => row.marketplace.trim().toLowerCase() === acctMktNorm
+    );
+  }, [hasMultipleAccountsInSelectedMkt, selectedAccount, upsellerSkuMap]);
+
+  const scopedAccountSkuSet = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of scopedUpsellerSkuMap) {
+      const s1 = row.sku.trim().toUpperCase();
+      const s2 = row.mapeadoSkuAnuncio.trim().toUpperCase();
+      if (s1) keys.add(s1);
+      if (s2) keys.add(s2);
+    }
+    return keys;
+  }, [scopedUpsellerSkuMap]);
+
+  const scopedListings = useMemo(() => {
+    if (!selectedAccount) return listings;
+    const acctNameNorm = selectedAccount.nomeConta.trim().toLowerCase();
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    const acctSellerNorm = selectedAccount.sellerId.trim().toLowerCase();
+
+    return listings.filter((item) => {
+      if (acctSellerNorm && item.url.toLowerCase().includes(acctSellerNorm)) {
+        return true;
+      }
+      if (item.tipo === 'Concorrente') {
+        return acctMktNorm
+          ? item.marketplace.trim().toLowerCase() === acctMktNorm
+          : true;
+      }
+      const vendedorNorm = String(item.vendedor || '').trim().toLowerCase();
+      if (vendedorNorm) {
+        if (
+          vendedorNorm.includes(acctNameNorm) ||
+          acctNameNorm.includes(vendedorNorm)
+        ) {
+          return true;
+        }
+        if (hasMultipleAccountsInSelectedMkt) return false;
+      } else if (hasMultipleAccountsInSelectedMkt) {
+        return false;
+      }
+      return acctMktNorm
+        ? item.marketplace.trim().toLowerCase() === acctMktNorm
+        : true;
+    });
+  }, [hasMultipleAccountsInSelectedMkt, listings, selectedAccount]);
+
+  const scopedStoreCompetitors = useMemo(() => {
+    if (!selectedAccount) return storeCompetitors;
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    if (!acctMktNorm) return storeCompetitors;
+    return storeCompetitors.filter(
+      (comp) => comp.marketplace.trim().toLowerCase() === acctMktNorm
+    );
+  }, [selectedAccount, storeCompetitors]);
+
+  const scopedCatalogAudits = useMemo(() => {
+    if (!selectedAccount) return catalogAudits;
+    const acctNameNorm = selectedAccount.nomeConta.trim().toLowerCase();
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    return catalogAudits.filter((audit) => {
+      if (audit.tipoLoja === 'Concorrente') {
+        return acctMktNorm
+          ? audit.marketplace.trim().toLowerCase() === acctMktNorm
+          : true;
+      }
+      const storeNorm = audit.storeName.trim().toLowerCase();
+      if (
+        storeNorm &&
+        (storeNorm.includes(acctNameNorm) || acctNameNorm.includes(storeNorm))
+      ) {
+        return true;
+      }
+      if (hasMultipleAccountsInSelectedMkt) return false;
+      return acctMktNorm
+        ? audit.marketplace.trim().toLowerCase() === acctMktNorm
+        : true;
+    });
+  }, [catalogAudits, hasMultipleAccountsInSelectedMkt, selectedAccount]);
+
+  const scopedInventoryItems = useMemo(() => {
+    if (!selectedAccount) return inventoryItems;
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    const acctSellerNorm = selectedAccount.sellerId.trim().toLowerCase();
+    return inventoryItems.filter((item) => {
+      if (scopedAccountSkuSet.has(item.sku.trim().toUpperCase())) return true;
+      if (acctSellerNorm && item.url.toLowerCase().includes(acctSellerNorm)) {
+        return true;
+      }
+      if (hasMultipleAccountsInSelectedMkt) return false;
+      return acctMktNorm
+        ? item.marketplace.trim().toLowerCase() === acctMktNorm
+        : true;
+    });
+  }, [
+    hasMultipleAccountsInSelectedMkt,
+    inventoryItems,
+    scopedAccountSkuSet,
+    selectedAccount,
+  ]);
+
+  const scopedMlPerformance = useMemo(() => {
+    if (!selectedAccount) return mlPerformance;
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    if (acctMktNorm && acctMktNorm !== 'mercado livre') return [];
+    if (hasMultipleAccountsInSelectedMkt && scopedAccountSkuSet.size > 0) {
+      return mlPerformance.filter((row) =>
+        scopedAccountSkuSet.has(row.sku.trim().toUpperCase())
+      );
+    }
+    return mlPerformance;
+  }, [
+    hasMultipleAccountsInSelectedMkt,
+    mlPerformance,
+    scopedAccountSkuSet,
+    selectedAccount,
+  ]);
+
+  const scopedFavorites = useMemo(() => {
+    if (!selectedAccount) return favorites;
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    if (!acctMktNorm) return favorites;
+    return favorites.filter(
+      (fav) => fav.marketplace.trim().toLowerCase() === acctMktNorm
+    );
+  }, [favorites, selectedAccount]);
+
+  const scopedMarketSweeps = useMemo(() => {
+    if (!selectedAccount) return marketSweeps;
+    const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
+    if (!acctMktNorm) return marketSweeps;
+    return marketSweeps.filter(
+      (sw) => sw.marketplace.trim().toLowerCase() === acctMktNorm
+    );
+  }, [marketSweeps, selectedAccount]);
+
   const favoriteUrls = useMemo(
     () =>
       new Set(
-        favorites
+        scopedFavorites
           .map((fav) => normalizeFavoriteListingUrl(fav.url))
           .filter(Boolean)
       ),
-    [favorites]
+    [scopedFavorites]
   );
 
   const executiveSummary = useMemo(
-    () => buildExecutiveSummaryData(listings, storeCompetitors),
-    [listings, storeCompetitors]
+    () => buildExecutiveSummaryData(scopedListings, scopedStoreCompetitors),
+    [scopedListings, scopedStoreCompetitors]
   );
 
   const priceAlerts = useMemo(
-    () => evaluatePriceAlerts(listings, priceBandRules),
-    [listings, priceBandRules]
+    () => evaluatePriceAlerts(scopedListings, priceBandRules),
+    [scopedListings, priceBandRules]
   );
 
   if (!authSession) {
@@ -1144,7 +1354,7 @@ export default function App() {
         {/* Área Principal */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Top Bar */}
-          <header className="glass-topbar sticky top-0 z-30 flex items-center justify-between gap-4 px-5 py-3.5 lg:px-8">
+          <header className="glass-topbar sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 px-5 py-3 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
@@ -1181,7 +1391,37 @@ export default function App() {
               </div>
             </div>
 
-            <div className="relative flex items-center gap-2.5">
+            <div className="relative flex flex-wrap items-center gap-2.5">
+              {/* Seletor de Conta (Todas as contas + Contas_Conectadas por Usuário) */}
+              <div className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs font-semibold text-slate-200">
+                <Store className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <select
+                  value={selectedAccount ? selectedAccount.id : 'all'}
+                  onChange={(e) => setSelectedAccountId(e.target.value)}
+                  aria-label="Selecionar conta conectada"
+                  data-testid="account-selector"
+                  className="max-w-[175px] cursor-pointer bg-transparent py-1 pr-1 text-xs font-semibold text-slate-100 focus:outline-none sm:max-w-[230px]"
+                >
+                  <option value="all" className="bg-slate-900 text-slate-100">
+                    Todas as contas
+                    {userConnectedAccounts.length > 0
+                      ? ` (${userConnectedAccounts.length})`
+                      : ''}
+                  </option>
+                  {userConnectedAccounts.map((acc) => (
+                    <option
+                      key={acc.id}
+                      value={acc.id}
+                      className="bg-slate-900 text-slate-100"
+                    >
+                      {acc.marketplace
+                        ? `${acc.nomeConta} (${acc.marketplace})`
+                        : acc.nomeConta}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setAlertsDrawerOpen((prev) => !prev)}
@@ -1312,7 +1552,11 @@ export default function App() {
 
           {/* Barra Fixa Executiva: Minha Loja (Estatísticas Gerais) */}
           <MyStoreStatsBar
-            storeName={authSession.user.nomeExibicao}
+            storeName={
+              selectedAccount
+                ? `${authSession.user.nomeExibicao} · ${selectedAccount.nomeConta}`
+                : authSession.user.nomeExibicao
+            }
             stats={executiveSummary.stats}
             loading={workspaceLoading}
           />
@@ -1378,7 +1622,7 @@ export default function App() {
                 usuario={authSession.user.usuario}
                 summary={executiveSummary}
                 summaryHistory={summaryHistory}
-                marketSweeps={marketSweeps}
+                marketSweeps={scopedMarketSweeps}
                 lastUpdatedBr={lastUpdatedBr}
                 syncing={workspaceLoading}
                 onRefresh={(saveSnap) => void loadWorkspace(authSession, saveSnap)}
@@ -1397,9 +1641,9 @@ export default function App() {
             {activeModule === 'concorrentes' && (
               <CompetitorSummaryView
                 authToken={authSession.token}
-                listings={listings}
-                storeCompetitors={storeCompetitors}
-                catalogAudits={catalogAudits}
+                listings={scopedListings}
+                storeCompetitors={scopedStoreCompetitors}
+                catalogAudits={scopedCatalogAudits}
                 onCompetitorCreated={(created) =>
                   setListings((prev) => [created, ...prev])
                 }
@@ -1424,8 +1668,8 @@ export default function App() {
             {activeModule === 'varredura' && (
               <CompetitiveSweepView
                 authToken={authSession.token}
-                listings={listings}
-                marketSweeps={marketSweeps}
+                listings={scopedListings}
+                marketSweeps={scopedMarketSweeps}
                 onMarketSweepsUpdated={setMarketSweeps}
                 favoriteUrls={favoriteUrls}
                 onToggleFavorite={handleToggleFavorite}
@@ -1434,10 +1678,10 @@ export default function App() {
             )}
             {activeModule === 'gestao' && (
               <ListingsManagerView
-                listings={listings}
-                storeCompetitors={storeCompetitors}
-                favorites={favorites}
-                catalogAudits={catalogAudits}
+                listings={scopedListings}
+                storeCompetitors={scopedStoreCompetitors}
+                favorites={scopedFavorites}
+                catalogAudits={scopedCatalogAudits}
                 onUpdateListing={handleUpdateListing}
                 onDeleteListing={handleDeleteListing}
                 onDeleteFavorite={handleDeleteFavorite}
@@ -1448,8 +1692,8 @@ export default function App() {
             {activeModule === 'ads' && (
               <MyStoreAdsView
                 authToken={authSession.token}
-                listings={listings}
-                catalogAudits={catalogAudits}
+                listings={scopedListings}
+                catalogAudits={scopedCatalogAudits}
                 favoriteUrls={favoriteUrls}
                 onToggleFavorite={handleToggleFavorite}
                 favoriteBusyUrl={favoriteBusyUrl}
@@ -1457,7 +1701,7 @@ export default function App() {
             )}
             {activeModule === 'batalha' && (
               <PeakBattleView
-                listings={listings}
+                listings={scopedListings}
                 onOpenAddModal={() => openAddModal('anuncio_unico')}
                 onForceCollect={handleForceCollectNow}
                 forceCollecting={forceCollecting}
@@ -1467,14 +1711,14 @@ export default function App() {
             {activeModule === 'pico' && (
               <PlatformPeakView
                 authToken={authSession.token}
-                listings={listings}
+                listings={scopedListings}
                 onForceCollect={handleForceCollectNow}
                 forceCollecting={forceCollecting}
               />
             )}
             {activeModule === 'comparativo' && (
               <ComparativeAlertsView
-                listings={listings}
+                listings={scopedListings}
                 priceBandRules={priceBandRules}
                 onSavePriceBandRules={setPriceBandRules}
                 priceAlerts={priceAlerts}
@@ -1512,8 +1756,8 @@ export default function App() {
             {activeModule === 'ranking' && (
               <GeneralRankingView
                 authToken={authSession.token}
-                listings={listings}
-                storeCompetitors={storeCompetitors}
+                listings={scopedListings}
+                storeCompetitors={scopedStoreCompetitors}
                 onExportCsv={handleExportRankingCsv}
                 favoriteUrls={favoriteUrls}
                 onToggleFavorite={handleToggleFavorite}
@@ -1524,9 +1768,9 @@ export default function App() {
               <InventoryProfitView
                 authToken={authSession.token}
                 usuario={authSession.user.usuario}
-                inventoryItems={inventoryItems}
-                listings={listings}
-                catalogAudits={catalogAudits}
+                inventoryItems={scopedInventoryItems}
+                listings={scopedListings}
+                catalogAudits={scopedCatalogAudits}
                 onInventoryUpdated={setInventoryItems}
                 onSendToPricing={(prefill) => {
                   setPricePrefill(prefill);
@@ -1542,11 +1786,11 @@ export default function App() {
               <StoreReportsView
                 authToken={authSession.token}
                 usuario={authSession.user.usuario}
-                mlPerformance={mlPerformance}
-                upsellerSkuMap={upsellerSkuMap}
-                inventoryItems={inventoryItems}
-                listings={listings}
-                catalogAudits={catalogAudits}
+                mlPerformance={scopedMlPerformance}
+                upsellerSkuMap={scopedUpsellerSkuMap}
+                inventoryItems={scopedInventoryItems}
+                listings={scopedListings}
+                catalogAudits={scopedCatalogAudits}
                 onMlPerformanceUpdated={setMlPerformance}
                 onUpsellerSkuMapUpdated={setUpsellerSkuMap}
                 onOptimizeListing={(payload) => {
@@ -1558,7 +1802,7 @@ export default function App() {
             {activeModule === 'precificar' && (
               <HelpMePriceView
                 authToken={authSession.token}
-                inventoryItems={inventoryItems}
+                inventoryItems={scopedInventoryItems}
                 prefill={pricePrefill}
               />
             )}
@@ -1949,17 +2193,21 @@ export default function App() {
             <MasterConsultantView
               authToken={authSession.token}
               usuario={authSession.user.usuario}
-              nomeExibicao={authSession.user.nomeExibicao}
+              nomeExibicao={
+                selectedAccount
+                  ? `${authSession.user.nomeExibicao} (${selectedAccount.nomeConta})`
+                  : authSession.user.nomeExibicao
+              }
               listingsCount={
-                listings.filter((l) => l.tipo === 'Meu Anuncio').length
+                scopedListings.filter((l) => l.tipo === 'Meu Anuncio').length
               }
               competitorsCount={
-                listings.filter((l) => l.tipo === 'Concorrente').length +
-                storeCompetitors.length
+                scopedListings.filter((l) => l.tipo === 'Concorrente').length +
+                scopedStoreCompetitors.length
               }
-              catalogsCount={catalogAudits.length}
-              sweepsCount={marketSweeps.length}
-              inventoryCount={inventoryItems.length}
+              catalogsCount={scopedCatalogAudits.length}
+              sweepsCount={scopedMarketSweeps.length}
+              inventoryCount={scopedInventoryItems.length}
               drawerMode
               onCloseDrawer={() => setConsultantDrawerOpen(false)}
             />
