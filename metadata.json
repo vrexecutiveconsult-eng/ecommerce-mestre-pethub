@@ -1,6 +1,6 @@
 {
   "name": "E-Commerce Mestre",
-  "description": "",
+  "description": "Radar Pet Pro — Inteligência & Gestão de E-commerce para o nicho Pet.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

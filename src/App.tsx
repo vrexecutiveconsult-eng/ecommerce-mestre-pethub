@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Award,
   BadgeDollarSign,
   BarChart3,
@@ -8,12 +9,16 @@ import {
   Bot,
   Boxes,
   Calculator,
+  Check,
   Compass,
+  Copy,
+  ExternalLink,
   FileBarChart2,
   Flame,
   FolderKanban,
   GitCompareArrows,
   LifeBuoy,
+  Link2,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -21,6 +26,7 @@ import {
   Plus,
   Rocket,
   SearchCheck,
+  ShieldCheck,
   Sparkles,
   Store,
   Swords,
@@ -123,6 +129,7 @@ interface ConnectedAccountRecord {
   marketplace: string;
   sellerId: string;
   status: string;
+  modoConexao?: string;
 }
 
 const SIDEBAR_PILLARS: PillarDef[] = [
@@ -160,7 +167,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         id: 'estoque_lucro',
         label: 'Estoque, Lucro & Termômetro',
         subtitle:
-          'Importação/exportação Estoque_Custos, Lucro Real do Estoque e recomendação individual de Ads',
+          'Importação/exportação de estoque, Lucro Real e recomendação individual de Ads',
         icon: Boxes,
       },
       {
@@ -197,7 +204,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         id: 'pico',
         label: 'Pico de Compradores',
         subtitle:
-          'Curva horária 00h–23h por plataforma BR (Google Trends Brasil + Historico_Hora)',
+          'Curva horária 00h–23h por plataforma BR (Google Trends Brasil + Histórico de Vendas)',
         icon: TrendingUp,
       },
     ],
@@ -226,7 +233,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
       {
         id: 'batalha',
         label: 'Batalha de Horário',
-        subtitle: 'Vendas horárias reais (Historico_Hora) e coleta imediata',
+        subtitle: 'Vendas horárias reais (Histórico) e coleta imediata',
         icon: Activity,
       },
       {
@@ -355,6 +362,20 @@ export default function App() {
     Record<string, PriceBandRule>
   >(() => loadPriceBandRules());
   const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
+
+  // Estados para conexão OAuth do Mercado Livre
+  const [connectingMl, setConnectingMl] = useState(false);
+  const [mlSetupModalOpen, setMlSetupModalOpen] = useState(false);
+  const [mlSetupData, setMlSetupData] = useState<{
+    notConfigured?: boolean;
+    error?: string;
+    redirectUri?: string;
+  } | null>(null);
+  const [mlConnectFeedback, setMlConnectFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+  const [copiedRedirectUri, setCopiedRedirectUri] = useState(false);
 
   // Estado do formulário do modal de novo anúncio / importação de catálogo
   const [addMode, setAddMode] = useState<CatalogImportMode>('anuncio_unico');
@@ -505,6 +526,155 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Ouvir mensagens de popup do OAuth do Mercado Livre
+  useEffect(() => {
+    const handleOAuthMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (
+        data.type === 'OAUTH_AUTH_SUCCESS' &&
+        data.provider === 'mercadolibre'
+      ) {
+        setMlConnectFeedback({
+          type: 'ok',
+          text: `Conta Mercado Livre conectada com sucesso! Loja: ${
+            data.nomeConta || data.contaId || ''
+          }.`,
+        });
+        if (authSession) {
+          void loadWorkspace(authSession, false);
+        }
+        setTimeout(() => {
+          setMlConnectFeedback(null);
+        }, 8000);
+      } else if (
+        data.type === 'OAUTH_AUTH_ERROR' &&
+        data.provider === 'mercadolibre'
+      ) {
+        setMlConnectFeedback({
+          type: 'error',
+          text: `Falha na conexão Mercado Livre: ${
+            data.error || 'Erro desconhecido na autorização.'
+          }`,
+        });
+      }
+    };
+    window.addEventListener('message', handleOAuthMessage);
+    return () => window.removeEventListener('message', handleOAuthMessage);
+  }, [authSession, loadWorkspace]);
+
+  // Checar se retornou de redirect direto (caso sem popup)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthStatus = params.get('oauth');
+    if (oauthStatus === 'success') {
+      setMlConnectFeedback({
+        type: 'ok',
+        text: 'Conta oficial do Mercado Livre conectada com sucesso via OAuth!',
+      });
+      window.history.replaceState({}, document.title, window.location.pathname);
+      if (authSession) {
+        void loadWorkspace(authSession, false);
+      }
+    } else if (oauthStatus === 'error') {
+      const err = params.get('error') || 'Falha na autorização OAuth.';
+      setMlConnectFeedback({
+        type: 'error',
+        text: `Falha na conexão Mercado Livre: ${err}`,
+      });
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, [authSession, loadWorkspace]);
+
+  const handleCopyRedirectUri = useCallback((uri: string) => {
+    if (!uri) return;
+    navigator.clipboard
+      .writeText(uri)
+      .then(() => {
+        setCopiedRedirectUri(true);
+        setTimeout(() => setCopiedRedirectUri(false), 2500);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleConnectMercadoLivre = useCallback(async () => {
+    if (!authSession) return;
+    setConnectingMl(true);
+    setMlConnectFeedback(null);
+    try {
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        url?: string;
+        notConfigured?: boolean;
+        redirectUri?: string;
+        error?: string;
+      }>('/api/ml/oauth/start?format=json', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${authSession.token}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+      });
+
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+
+      const data = res.data || {};
+      if (data.notConfigured || !data.ok || !data.url) {
+        setMlSetupData({
+          notConfigured: data.notConfigured ?? true,
+          error:
+            data.error ||
+            'ML_CLIENT_ID e credenciais do Mercado Livre ainda não estão configurados no servidor.',
+          redirectUri:
+            data.redirectUri ||
+            `${window.location.origin}/api/ml/oauth/callback`,
+        });
+        setMlSetupModalOpen(true);
+        return;
+      }
+
+      const popupWidth = 620;
+      const popupHeight = 740;
+      const left = Math.max(
+        0,
+        Math.round(window.screenX + (window.outerWidth - popupWidth) / 2)
+      );
+      const top = Math.max(
+        0,
+        Math.round(window.screenY + (window.outerHeight - popupHeight) / 2)
+      );
+      const popup = window.open(
+        data.url,
+        'ml_oauth_popup',
+        `width=${popupWidth},height=${popupHeight},left=${left},top=${top},status=no,toolbar=no,menubar=no`
+      );
+
+      if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+        setMlConnectFeedback({
+          type: 'error',
+          text: 'O navegador bloqueou a abertura da janela do Mercado Livre. Permita pop-ups neste domínio e tente novamente.',
+        });
+      } else {
+        popup.focus();
+      }
+    } catch (err) {
+      setMlConnectFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao iniciar conexão com Mercado Livre.',
+      });
+    } finally {
+      setConnectingMl(false);
+    }
+  }, [authSession, handleLogout]);
 
   const userConnectedAccounts = useMemo(() => {
     if (!authSession) return [];
@@ -912,7 +1082,7 @@ export default function App() {
       if (data.collectedAtBr) setLastUpdatedBr(data.collectedAtBr);
       setCollectFeedback({
         ok: true,
-        text: `Coleta imediata concluída (${data.collectedCount ?? 0} registros gravados em Historico_Hora às ${data.collectedAtBr || 'agora'}).`,
+        text: `Coleta imediata concluída (${data.collectedCount ?? 0} registros atualizados no histórico às ${data.collectedAtBr || 'agora'}).`,
       });
     } catch {
       setCollectFeedback({
@@ -1029,7 +1199,7 @@ export default function App() {
     if (!res.ok) {
       return {
         ok: false,
-        error: res.error || 'Falha ao remover catálogo da planilha Catalogo_Lojas.',
+        error: res.error || 'Falha ao remover catálogo salvo.',
       };
     }
     if (Array.isArray(res.data?.catalogAudits)) {
@@ -1183,7 +1353,7 @@ export default function App() {
       setFormError('');
       setAddModalOpen(false);
     } catch {
-      setFormError('Erro de conexão ao salvar anúncio na aba Configuracao.');
+      setFormError('Erro de conexão ao salvar anúncio monitorado.');
     } finally {
       setSavingListing(false);
     }
@@ -1205,7 +1375,7 @@ export default function App() {
           >
             {!isCollapsed && (
               <span className="font-display text-[17px] font-extrabold tracking-tight text-slate-50 whitespace-nowrap">
-                E-Commerce Mestre
+                Radar Pet Pro
               </span>
             )}
             {isMobileDrawer ? (
@@ -1367,7 +1537,7 @@ export default function App() {
 
               <div className="flex min-w-0 items-center gap-2 text-sm">
                 <span className="hidden text-slate-400 sm:inline whitespace-nowrap">
-                  E-Commerce Mestre
+                  Radar Pet Pro
                 </span>
                 <span
                   className="hidden text-slate-600 sm:inline"
@@ -1421,6 +1591,27 @@ export default function App() {
                   ))}
                 </select>
               </div>
+
+              {/* Botão Oficial: Conectar Conta Mercado Livre (OAuth) */}
+              <button
+                type="button"
+                onClick={handleConnectMercadoLivre}
+                disabled={connectingMl}
+                title="Conectar sua conta oficial do Mercado Livre via OAuth seguro"
+                data-testid="connect-mercadolivre-oauth-btn"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300 transition hover:border-amber-400 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+              >
+                <Link2
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    connectingMl ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {connectingMl
+                    ? 'Conectando...'
+                    : '🔗 Conectar Conta Mercado Livre'}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -1549,6 +1740,36 @@ export default function App() {
               </button>
             </div>
           </header>
+
+          {/* Alerta de Feedback Conexão Mercado Livre */}
+          {mlConnectFeedback && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border p-3.5 text-xs font-semibold shadow-lg lg:mx-8 ${
+                mlConnectFeedback.type === 'ok'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                {mlConnectFeedback.type === 'ok' ? (
+                  <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                )}
+                <span>{mlConnectFeedback.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMlConnectFeedback(null)}
+                className="rounded p-1 text-slate-400 hover:text-white"
+                aria-label="Dispensar aviso"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Barra Fixa Executiva: Minha Loja (Estatísticas Gerais) */}
           <MyStoreStatsBar
@@ -2157,6 +2378,141 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Conexão / Configuração Mercado Livre OAuth */}
+      {mlSetupModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-ml-setup-title"
+        >
+          <div className="glass-card max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#334155] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-[#334155]/80 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 p-2 text-amber-300">
+                  <Link2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2
+                    id="modal-ml-setup-title"
+                    className="font-display text-base font-bold text-slate-100"
+                  >
+                    Conexão Oficial Mercado Livre (OAuth)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Sincronização segura sem senhas e com tokens criptografados (AES-256-GCM)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMlSetupModalOpen(false)}
+                aria-label="Fechar modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs text-slate-300">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div className="space-y-1">
+                    <p className="font-semibold text-amber-200">
+                      Configuração Inicial de Credenciais (100% Gratuito)
+                    </p>
+                    <p className="text-slate-300 leading-relaxed">
+                      Para autorizar a conta da sua loja no Mercado Livre, registre seu aplicativo no portal oficial do Mercado Livre Developers e adicione as chaves no servidor.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Passo a Passo */}
+              <div className="space-y-3 rounded-xl border border-[#334155] bg-slate-900/60 p-4">
+                <p className="font-semibold text-slate-100">Como configurar em 3 passos:</p>
+
+                <div className="space-y-1.5">
+                  <span className="font-semibold text-sky-400">1. Acessar o Mercado Livre Developers:</span>
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/80 px-3 py-2 text-slate-200">
+                    <span className="truncate">https://developers.mercadolivre.com.br/devcenter</span>
+                    <a
+                      href="https://developers.mercadolivre.com.br/devcenter"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-sky-400 hover:text-sky-300 shrink-0"
+                    >
+                      <span>Abrir</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="font-semibold text-sky-400">2. Adicionar a Redirect URI permitida no seu app ML:</span>
+                  <p className="text-[11px] text-slate-400">
+                    No formulário do app no Mercado Livre Developers, adicione a URL exata de callback:
+                  </p>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[#334155] bg-slate-950/80 px-3 py-2 font-mono text-[11px] text-slate-200">
+                    <span className="break-all">{mlSetupData?.redirectUri || `${window.location.origin}/api/ml/oauth/callback`}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyRedirectUri(
+                          mlSetupData?.redirectUri ||
+                            `${window.location.origin}/api/ml/oauth/callback`
+                        )
+                      }
+                      title="Copiar URL de Retorno"
+                      className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 font-sans text-[11px] font-semibold text-sky-300 hover:bg-slate-700 shrink-0"
+                    >
+                      {copiedRedirectUri ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          <span className="text-emerald-400">Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copiar</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="font-semibold text-sky-400">3. Configurar no arquivo .env do servidor:</span>
+                  <pre className="overflow-x-auto rounded-lg bg-slate-950/90 p-3 font-mono text-[11px] text-emerald-400">
+{`ML_CLIENT_ID="SEU_APP_ID_AQUI"
+ML_CLIENT_SECRET="SUA_SECRET_KEY_AQUI"`}
+                  </pre>
+                </div>
+              </div>
+
+              {/* Garantia de Segurança */}
+              <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-[11px] text-emerald-200">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+                <p>
+                  <strong>Segurança e Isolamento por Usuário:</strong> Os tokens retornados são cifrados com <strong>AES-256-GCM</strong> derivado de chave segura de sessão e gravados exclusivamente na aba <code>Tokens_OAuth_Cifrados</code>. Cada usuário ({authSession.user.usuario}) mantém isolamento absoluto de lojas e tokens, com renovação automática contínua via refresh token.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2.5 border-t border-[#334155]/80 pt-3">
+              <button
+                type="button"
+                onClick={() => setMlSetupModalOpen(false)}
+                className="min-h-[38px] rounded-xl bg-sky-500 px-5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+              >
+                Entendido
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -140,6 +140,7 @@ const TAB_CHAT_HISTORICO = 'Chat_Historico';
 const TAB_DESEMPENHO_ML = 'Desempenho_ML';
 const TAB_MAPA_SKUS_UPSELLER = 'Mapa_SKUs_UpSeller';
 const TAB_CONTAS_CONECTADAS = 'Contas_Conectadas';
+const TAB_TOKENS_OAUTH_CIFRADOS = 'Tokens_OAuth_Cifrados';
 const TAB_CHANGELOG_ANUNCIOS = 'Changelog_Anuncios';
 
 const HEADERS_HISTORICO_HORA = [
@@ -317,6 +318,15 @@ const HEADERS_CONTAS_CONECTADAS = [
   'Marketplace',
   'Seller_ID',
   'Status',
+  'Atualizado_Em',
+  'Modo_Conexao',
+];
+
+const HEADERS_TOKENS_OAUTH_CIFRADOS = [
+  'Usuario',
+  'Conta_ID',
+  'Seller_ID',
+  'Payload_Cifrado',
   'Atualizado_Em',
 ];
 
@@ -10977,6 +10987,7 @@ interface ConnectedAccountRecord {
   sellerId: string;
   status: string;
   atualizadoEmBr?: string;
+  modoConexao?: string;
 }
 
 const FORBIDDEN_ACCOUNT_SECRET_KEY =
@@ -11108,6 +11119,9 @@ function mapConnectedAccountsForUser(
       sellerId,
       status: statusVal || 'Ativo',
       atualizadoEmBr: String(r.Atualizado_Em || '').trim() || undefined,
+      modoConexao:
+        String(r.Modo_Conexao || r.Modo || r.Tipo_Conexao || '').trim() ||
+        undefined,
     });
   }
 
@@ -12560,6 +12574,723 @@ async function handleClearUpsellerMap(
   }
 }
 
+/* =========================================================================
+   MERCADO LIVRE OAUTH 2.0 & ENCRYPTED TOKENS (AES-256-GCM)
+   ========================================================================= */
+
+interface OAuthEncryptedTokenRecord {
+  accessToken: string;
+  refreshToken?: string;
+  tokenType?: string;
+  expiresIn?: number;
+  expiresAtMs: number;
+  sellerId: string;
+  nickname?: string;
+  scope?: string;
+  updatedAtBr: string;
+}
+
+interface MlOAuthStatePayload {
+  usuario: string;
+  iat: number;
+  exp: number;
+  jti: string;
+}
+
+function getAppUrl(): string {
+  const raw = process.env['APP_URL'] || 'http://localhost:3000';
+  return raw.replace(/\/+$/, '');
+}
+
+function getMlRedirectUri(): string {
+  const custom = String(process.env['ML_REDIRECT_URI'] || '').trim();
+  if (custom) return custom.replace(/\/+$/, '');
+  return `${getAppUrl()}/api/ml/oauth/callback`;
+}
+
+function getAesGcmKeyFromSessionSecret(): Buffer {
+  const secret = String(
+    process.env['SESSION_SECRET'] || SESSION_SECRET || 'ecommerce-mestre-default-key-secret-2026'
+  );
+  return crypto.createHash('sha256').update(secret, 'utf8').digest();
+}
+
+function encryptTokenPayload(payload: OAuthEncryptedTokenRecord): string {
+  const key = getAesGcmKeyFromSessionSecret();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const jsonStr = JSON.stringify(payload);
+  const enc = Buffer.concat([cipher.update(jsonStr, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+function decryptTokenPayload(
+  cipherTextWithMeta: string
+): OAuthEncryptedTokenRecord | null {
+  try {
+    const raw = String(cipherTextWithMeta || '').trim();
+    const parts = raw.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, tagHex, dataHex] = parts;
+    if (!ivHex || !tagHex || !dataHex) return null;
+    const key = getAesGcmKeyFromSessionSecret();
+    const iv = Buffer.from(ivHex, 'hex');
+    const tag = Buffer.from(tagHex, 'hex');
+    const data = Buffer.from(dataHex, 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+    return JSON.parse(decrypted.toString('utf8')) as OAuthEncryptedTokenRecord;
+  } catch (err) {
+    console.warn('[ML OAuth] Falha na decodificação AES-256-GCM:', err);
+    return null;
+  }
+}
+
+async function getValidMlOAuthTokenForAccount(
+  usuario: string,
+  contaIdOrSellerId?: string
+): Promise<{ accessToken: string; sellerId: string; nickname?: string } | null> {
+  try {
+    const gAccessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(gAccessToken);
+    const tokenHeaders = await ensureSheetHeaderRowIncludesColumns(
+      gAccessToken,
+      spreadsheetId,
+      TAB_TOKENS_OAUTH_CIFRADOS,
+      HEADERS_TOKENS_OAUTH_CIFRADOS
+    );
+    const rows = await readSheetTabRecords(
+      gAccessToken,
+      spreadsheetId,
+      TAB_TOKENS_OAUTH_CIFRADOS,
+      tokenHeaders
+    );
+
+    const userNorm = usuario.trim().toLowerCase();
+    const targetNorm = String(contaIdOrSellerId || '').trim().toLowerCase();
+
+    const matchedRow = rows.find((r) => {
+      const u = String(r.Usuario || '').trim().toLowerCase();
+      if (u !== userNorm) return false;
+      if (!targetNorm) return true;
+      const c = String(r.Conta_ID || '').trim().toLowerCase();
+      const s = String(r.Seller_ID || '').trim().toLowerCase();
+      return c === targetNorm || s === targetNorm;
+    });
+
+    if (!matchedRow || !matchedRow.Payload_Cifrado) return null;
+
+    const payload = decryptTokenPayload(matchedRow.Payload_Cifrado);
+    if (!payload || !payload.accessToken) return null;
+
+    const now = Date.now();
+    const isExpiredOrNear = payload.expiresAtMs <= now + 5 * 60 * 1000;
+
+    if (isExpiredOrNear && payload.refreshToken) {
+      const clientId = String(process.env['ML_CLIENT_ID'] || '').trim();
+      const clientSecret = String(process.env['ML_CLIENT_SECRET'] || '').trim();
+      if (clientId && clientSecret) {
+        try {
+          const refResp = await fetch('https://api.mercadolibre.com/oauth/token', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: 'application/json',
+            },
+            body: new URLSearchParams({
+              grant_type: 'refresh_token',
+              client_id: clientId,
+              client_secret: clientSecret,
+              refresh_token: payload.refreshToken,
+            }),
+          });
+          if (refResp.ok) {
+            const refData = (await refResp.json()) as Record<string, unknown>;
+            if (refData.access_token) {
+              const { dateTimeBr } = getBrasiliaDateParts();
+              const newExpiresIn = Number(refData.expires_in) || 21600;
+              payload.accessToken = String(refData.access_token);
+              if (refData.refresh_token) {
+                payload.refreshToken = String(refData.refresh_token);
+              }
+              payload.expiresIn = newExpiresIn;
+              payload.expiresAtMs = now + newExpiresIn * 1000;
+              payload.updatedAtBr = dateTimeBr;
+
+              const newEncrypted = encryptTokenPayload(payload);
+              if (matchedRow.__sheetRow) {
+                await updateSheetRowValues(
+                  gAccessToken,
+                  spreadsheetId,
+                  TAB_TOKENS_OAUTH_CIFRADOS,
+                  Number(matchedRow.__sheetRow),
+                  alignRecordToHeaders(tokenHeaders, {
+                    Usuario: usuario,
+                    Conta_ID: String(matchedRow.Conta_ID || payload.sellerId),
+                    Seller_ID: payload.sellerId,
+                    Payload_Cifrado: newEncrypted,
+                    Atualizado_Em: dateTimeBr,
+                  })
+                );
+              }
+            }
+          } else {
+            const errTxt = await refResp.text().catch(() => '');
+            console.warn(
+              `[ML OAuth] Erro HTTP ${refResp.status} ao renovar token:`,
+              errTxt
+            );
+          }
+        } catch (refErr) {
+          console.warn('[ML OAuth] Falha ao renovar token via refresh_token:', refErr);
+        }
+      }
+    }
+
+    return {
+      accessToken: payload.accessToken,
+      sellerId: payload.sellerId,
+      nickname: payload.nickname,
+    };
+  } catch (err) {
+    console.warn('[ML OAuth] Erro ao obter token válido:', err);
+    return null;
+  }
+}
+
+function signMlOAuthState(usuario: string): string {
+  const payload: MlOAuthStatePayload = {
+    usuario: usuario.trim(),
+    iat: Date.now(),
+    exp: Date.now() + 15 * 60 * 1000,
+    jti: crypto.randomBytes(12).toString('hex'),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString(
+    'base64url'
+  );
+  const secret = String(
+    process.env['SESSION_SECRET'] || SESSION_SECRET || 'session-fallback'
+  );
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyMlOAuthState(stateStr: string): MlOAuthStatePayload | null {
+  try {
+    const parts = stateStr.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const secret = String(
+      process.env['SESSION_SECRET'] || SESSION_SECRET || 'session-fallback'
+    );
+    const expectedSig = crypto
+      .createHmac('sha256', secret)
+      .update(encoded)
+      .digest('base64url');
+    if (!timingSafeTextEqual(sig, expectedSig)) return null;
+
+    const payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as MlOAuthStatePayload;
+    if (
+      !payload.usuario ||
+      typeof payload.exp !== 'number' ||
+      payload.exp < Date.now()
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function renderMlOAuthCallbackHtml(
+  success: boolean,
+  errorMessage?: string,
+  extra?: {
+    contaId?: string;
+    nomeConta?: string;
+    sellerId?: string;
+    usuario?: string;
+  }
+): string {
+  const payload = success
+    ? {
+        type: 'OAUTH_AUTH_SUCCESS',
+        provider: 'mercadolibre',
+        contaId: extra?.contaId,
+        nomeConta: extra?.nomeConta,
+        sellerId: extra?.sellerId,
+        usuario: extra?.usuario,
+      }
+    : {
+        type: 'OAUTH_AUTH_ERROR',
+        provider: 'mercadolibre',
+        error: errorMessage || 'Falha na autenticação com o Mercado Livre',
+      };
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const statusTitle = success
+    ? 'Conexão com Mercado Livre Concluída!'
+    : 'Falha na Conexão';
+  const statusDesc = success
+    ? `A loja <strong>${extra?.nomeConta || extra?.contaId || ''}</strong> foi vinculada com sucesso à sua conta.`
+    : errorMessage || 'Não foi possível concluir a autenticação.';
+
+  return `<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${statusTitle}</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 30px 20px;
+        background: #0f172a;
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        text-align: center;
+      }
+      .card {
+        max-width: 440px;
+        margin: 20px auto;
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 16px;
+        padding: 24px;
+        box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      }
+      h1 { font-size: 18px; margin: 0 0 12px 0; color: ${success ? '#38bdf8' : '#fb7185'}; }
+      p { font-size: 13px; line-height: 1.5; color: #cbd5e1; margin: 8px 0; }
+      .note { font-size: 11px; color: #94a3b8; margin-top: 16px; }
+      .btn {
+        display: inline-block;
+        margin-top: 16px;
+        padding: 8px 16px;
+        border-radius: 8px;
+        background: #0284c7;
+        color: #fff;
+        text-decoration: none;
+        font-size: 12px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>${statusTitle}</h1>
+      <p>${statusDesc}</p>
+      <p class="note">Esta janela fechará automaticamente em instantes...</p>
+      <a href="/" class="btn" onclick="window.close();">Fechar Janela</a>
+    </div>
+    <script>
+      (function() {
+        var msg = ${safeJson};
+        if (window.opener) {
+          try {
+            window.opener.postMessage(msg, window.location.origin);
+          } catch(e) {}
+          setTimeout(function() {
+            try { window.close(); } catch(e) {}
+          }, 800);
+        } else {
+          setTimeout(function() {
+            window.location.href = '/?oauth=${success ? 'success' : 'error'}';
+          }, 2000);
+        }
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
+async function handleMlOAuthStart(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Usuário não autenticado.' });
+    return;
+  }
+
+  const clientId = String(process.env['ML_CLIENT_ID'] || '').trim();
+  const redirectUri = getMlRedirectUri();
+  const state = signMlOAuthState(user.usuario);
+  const wantsJson =
+    req.query.format === 'json' ||
+    req.query.json === '1' ||
+    String(req.headers.accept || '').includes('application/json');
+
+  if (!clientId) {
+    if (wantsJson) {
+      res.status(200).json({
+        ok: false,
+        notConfigured: true,
+        error:
+          'ML_CLIENT_ID não está configurado nas variáveis de ambiente do servidor.',
+        redirectUri,
+        usuario: user.usuario,
+      });
+      return;
+    }
+
+    res.status(200).type('html').send(`<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"/><title>Configuração Mercado Livre Necessária</title>
+<style>body{background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:30px;text-align:center;}
+.box{max-width:540px;margin:20px auto;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:24px;text-align:left;}
+h1{color:#f59e0b;font-size:18px;} p{font-size:13px;line-height:1.5;color:#cbd5e1;}
+code{background:#0b1120;padding:2px 6px;border-radius:4px;color:#38bdf8;font-family:monospace;word-break:break-all;}
+</style></head>
+<body>
+<div class="box">
+<h1>⚠️ ML_CLIENT_ID não configurado</h1>
+<p>Para conectar via OAuth oficial, configure as seguintes credenciais em <strong>Settings &gt; Secrets</strong>:</p>
+<p>• <code>ML_CLIENT_ID</code>: App ID da sua aplicação Mercado Livre<br/>• <code>ML_CLIENT_SECRET</code>: Secret Key da sua aplicação</p>
+<p>URL de Redirecionamento oficial a cadastrar no Mercado Livre Developers:<br/><code>${redirectUri}</code></p>
+</div>
+</body></html>`);
+    return;
+  }
+
+  const authUrl = `https://auth.mercadolivre.com.br/authorization?response_type=code&client_id=${encodeURIComponent(
+    clientId
+  )}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(
+    state
+  )}`;
+
+  if (wantsJson) {
+    res.status(200).json({
+      ok: true,
+      url: authUrl,
+      redirectUri,
+      usuario: user.usuario,
+    });
+    return;
+  }
+
+  res.redirect(authUrl);
+}
+
+async function handleMlOAuthCallback(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const code =
+    typeof req.query['code'] === 'string' ? req.query['code'].trim() : '';
+  const state =
+    typeof req.query['state'] === 'string' ? req.query['state'].trim() : '';
+  const error =
+    typeof req.query['error'] === 'string' ? req.query['error'].trim() : '';
+  const errorDesc =
+    typeof req.query['error_description'] === 'string'
+      ? req.query['error_description'].trim()
+      : '';
+
+  if (error || !code) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderMlOAuthCallbackHtml(
+          false,
+          errorDesc ||
+            error ||
+            'Autorização cancelada ou recusada no Mercado Livre.'
+        )
+      );
+    return;
+  }
+
+  const verifiedState = verifyMlOAuthState(state);
+  if (!verifiedState) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderMlOAuthCallbackHtml(
+          false,
+          'State de segurança inválido ou expirado. Tente conectar novamente.'
+        )
+      );
+    return;
+  }
+
+  const usuario = verifiedState.usuario;
+  const clientId = String(process.env['ML_CLIENT_ID'] || '').trim();
+  const clientSecret = String(process.env['ML_CLIENT_SECRET'] || '').trim();
+  const redirectUri = getMlRedirectUri();
+
+  if (!clientId || !clientSecret) {
+    res
+      .status(500)
+      .type('html')
+      .send(
+        renderMlOAuthCallbackHtml(
+          false,
+          'ML_CLIENT_ID ou ML_CLIENT_SECRET não estão configurados no servidor.'
+        )
+      );
+    return;
+  }
+
+  try {
+    const tokenResp = await fetch('https://api.mercadolibre.com/oauth/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        redirect_uri: redirectUri,
+      }),
+    });
+
+    const tokenData = (await tokenResp
+      .json()
+      .catch(() => ({}))) as Record<string, unknown>;
+    if (!tokenResp.ok || !tokenData.access_token) {
+      const errDetail = String(
+        tokenData.message || tokenData.error || `HTTP ${tokenResp.status}`
+      );
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderMlOAuthCallbackHtml(
+            false,
+            `Falha na troca de código por token: ${errDetail}`
+          )
+        );
+      return;
+    }
+
+    const accessToken = String(tokenData.access_token);
+    const refreshToken = String(tokenData.refresh_token || '');
+    const expiresIn = Number(tokenData.expires_in) || 21600;
+    const mlUserId = String(tokenData.user_id || '');
+
+    let sellerId = mlUserId;
+    let nickname = '';
+    try {
+      const userResp = await fetch('https://api.mercadolibre.com/users/me', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+      });
+      if (userResp.ok) {
+        const userData = (await userResp.json()) as Record<string, unknown>;
+        if (userData.id) sellerId = String(userData.id);
+        if (userData.nickname) nickname = String(userData.nickname);
+      }
+    } catch (uErr) {
+      console.warn('[ML OAuth] Falha ao consultar /users/me:', uErr);
+    }
+
+    const { dateTimeBr } = getBrasiliaDateParts();
+    const contaId =
+      sanitizeContaIdInput(`ML-${sellerId}`) || `ML-${sellerId}`;
+    const nomeConta = nickname ? `${nickname}` : `Mercado Livre (${sellerId})`;
+
+    const tokenPayload: OAuthEncryptedTokenRecord = {
+      accessToken,
+      refreshToken,
+      tokenType: String(tokenData.token_type || 'bearer'),
+      expiresIn,
+      expiresAtMs: Date.now() + expiresIn * 1000,
+      sellerId,
+      nickname,
+      scope: String(tokenData.scope || ''),
+      updatedAtBr: dateTimeBr,
+    };
+    const payloadCifrado = encryptTokenPayload(tokenPayload);
+
+    const gAccessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(gAccessToken);
+
+    const tokenHeaders = await ensureSheetHeaderRowIncludesColumns(
+      gAccessToken,
+      spreadsheetId,
+      TAB_TOKENS_OAUTH_CIFRADOS,
+      HEADERS_TOKENS_OAUTH_CIFRADOS
+    );
+
+    const existingTokenRows = await readSheetTabRecords(
+      gAccessToken,
+      spreadsheetId,
+      TAB_TOKENS_OAUTH_CIFRADOS,
+      tokenHeaders
+    );
+
+    const matchedTokenRow = existingTokenRows.find(
+      (r) =>
+        String(r.Usuario || '').trim().toLowerCase() === usuario.toLowerCase() &&
+        (String(r.Conta_ID || '').trim().toLowerCase() ===
+          contaId.toLowerCase() ||
+          String(r.Seller_ID || '').trim() === sellerId)
+    );
+
+    if (matchedTokenRow && matchedTokenRow.__sheetRow) {
+      await updateSheetRowValues(
+        gAccessToken,
+        spreadsheetId,
+        TAB_TOKENS_OAUTH_CIFRADOS,
+        Number(matchedTokenRow.__sheetRow),
+        alignRecordToHeaders(tokenHeaders, {
+          Usuario: usuario,
+          Conta_ID: contaId,
+          Seller_ID: sellerId,
+          Payload_Cifrado: payloadCifrado,
+          Atualizado_Em: dateTimeBr,
+        })
+      );
+    } else {
+      await appendSheetRows(
+        gAccessToken,
+        spreadsheetId,
+        TAB_TOKENS_OAUTH_CIFRADOS,
+        [
+          alignRecordToHeaders(tokenHeaders, {
+            Usuario: usuario,
+            Conta_ID: contaId,
+            Seller_ID: sellerId,
+            Payload_Cifrado: payloadCifrado,
+            Atualizado_Em: dateTimeBr,
+          }),
+        ]
+      );
+    }
+
+    const contasHeaders = await ensureSheetHeaderRowIncludesColumns(
+      gAccessToken,
+      spreadsheetId,
+      TAB_CONTAS_CONECTADAS,
+      HEADERS_CONTAS_CONECTADAS
+    );
+
+    const existingContasRows = await readSheetTabRecords(
+      gAccessToken,
+      spreadsheetId,
+      TAB_CONTAS_CONECTADAS,
+      contasHeaders
+    );
+
+    const matchedContaRow = existingContasRows.find(
+      (r) =>
+        String(r.Usuario || '').trim().toLowerCase() ===
+          usuario.toLowerCase() &&
+        (String(r.Conta_ID || '').trim().toLowerCase() ===
+          contaId.toLowerCase() ||
+          String(r.Seller_ID || '').trim() === sellerId)
+    );
+
+    if (matchedContaRow && matchedContaRow.__sheetRow) {
+      await updateSheetRowValues(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CONTAS_CONECTADAS,
+        Number(matchedContaRow.__sheetRow),
+        alignRecordToHeaders(contasHeaders, {
+          Usuario: usuario,
+          Conta_ID: contaId,
+          Nome_Conta: nomeConta,
+          Marketplace: 'Mercado Livre',
+          Seller_ID: sellerId,
+          Status: 'Ativa',
+          Modo_Conexao: 'OAuth',
+          Atualizado_Em: dateTimeBr,
+          ID_Conta: contaId,
+        })
+      );
+    } else {
+      await appendSheetRows(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CONTAS_CONECTADAS,
+        [
+          alignRecordToHeaders(contasHeaders, {
+            Usuario: usuario,
+            Conta_ID: contaId,
+            Nome_Conta: nomeConta,
+            Marketplace: 'Mercado Livre',
+            Seller_ID: sellerId,
+            Status: 'Ativa',
+            Modo_Conexao: 'OAuth',
+            Atualizado_Em: dateTimeBr,
+            ID_Conta: contaId,
+          }),
+        ]
+      );
+    }
+
+    res.status(200).type('html').send(
+      renderMlOAuthCallbackHtml(true, undefined, {
+        contaId,
+        nomeConta,
+        sellerId,
+        usuario,
+      })
+    );
+  } catch (err) {
+    console.error('[ML OAuth] Erro no callback:', err);
+    res
+      .status(500)
+      .type('html')
+      .send(
+        renderMlOAuthCallbackHtml(
+          false,
+          err instanceof Error
+            ? err.message
+            : 'Erro interno no processamento do callback OAuth.'
+        )
+      );
+  }
+}
+
+async function handleMlOAuthStatus(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  const clientId = String(process.env['ML_CLIENT_ID'] || '').trim();
+  const clientSecret = String(process.env['ML_CLIENT_SECRET'] || '').trim();
+  const redirectUri = getMlRedirectUri();
+
+  res.status(200).json({
+    ok: true,
+    configured: Boolean(clientId && clientSecret),
+    clientIdConfigured: Boolean(clientId),
+    clientSecretConfigured: Boolean(clientSecret),
+    redirectUri,
+    usuario: user ? user.usuario : undefined,
+  });
+}
+
+async function handleMlWebhooks(req: Request, res: Response): Promise<void> {
+  res.status(200).json({ ok: true, received: true, timestamp: Date.now() });
+
+  const body = req.body as Record<string, unknown>;
+  const topic = String(body.topic || '');
+  const resource = String(body.resource || '');
+  const userId = String(body.user_id || '');
+  console.log(
+    `[ML Webhook] Recebido topic: ${topic}, resource: ${resource}, user_id: ${userId}`
+  );
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
@@ -12652,6 +13383,18 @@ async function startServer(): Promise<void> {
     requireAuthOrIntegrationToken,
     handleGetExtensionChangelog
   );
+  app.get('/api/ml/oauth/start', requireAuthOrIntegrationToken, handleMlOAuthStart);
+  app.get(
+    ['/api/ml/oauth/callback', '/api/ml/oauth/callback/'],
+    handleMlOAuthCallback
+  );
+  app.get(['/auth/callback', '/auth/callback/'], handleMlOAuthCallback);
+  app.get(
+    '/api/ml/oauth/status',
+    requireAuthOrIntegrationToken,
+    handleMlOAuthStatus
+  );
+  app.post('/api/ml/webhooks', handleMlWebhooks);
 
   // Garante que qualquer rota /api/* inexistente retorne JSON (nunca HTML <!doctype)
   app.use('/api', (_req: Request, res: Response) => {
