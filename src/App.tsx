@@ -101,6 +101,11 @@ import { HelpMePriceView } from './components/HelpMePriceView';
 import { MarketTrendsView } from './components/MarketTrendsView';
 import { MasterConsultantView } from './components/MasterConsultantView';
 import { StoreReportsView } from './components/StoreReportsView';
+import type {
+  MlItemRealMetrics,
+  MlMetricsPeriodKey,
+  MlRealMetricsResponse,
+} from './types/mlMetrics';
 
 type PillarId =
   | 'resumo_executivo'
@@ -166,7 +171,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         id: 'gestao',
         label: 'Meus Anúncios & Catálogo',
         subtitle:
-          'Edição, exclusão em tempo real, importação por _CustId_ e catálogos da loja',
+          'Edição, exclusão em tempo real, promoções ativas e catálogos da loja',
         icon: FolderKanban,
       },
       {
@@ -392,6 +397,14 @@ export default function App() {
   } | null>(null);
   const [copiedRedirectUri, setCopiedRedirectUri] = useState(false);
 
+  // Métricas reais oficiais do Mercado Livre via OAuth (Cache 1h)
+  const [mlRealMetrics, setMlRealMetrics] =
+    useState<MlRealMetricsResponse | null>(null);
+  const [mlRealMetricsLoading, setMlRealMetricsLoading] = useState(false);
+  const [mlRealMetricsRefreshing, setMlRealMetricsRefreshing] = useState(false);
+  const [mlRealMetricsPeriod, setMlRealMetricsPeriod] =
+    useState<MlMetricsPeriodKey>('30d');
+
   // Estado do formulário do modal de novo anúncio / importação de catálogo
   const [addMode, setAddMode] = useState<CatalogImportMode>('anuncio_unico');
   const [newTipo, setNewTipo] = useState<'Meu Anuncio' | 'Concorrente'>(
@@ -422,6 +435,9 @@ export default function App() {
     setUpsellerSkuMap([]);
     setConnectedAccounts([]);
     setSelectedAccountId('all');
+    setMlRealMetrics(null);
+    setMlRealMetricsLoading(false);
+    setMlRealMetricsRefreshing(false);
     setLastUpdatedBr('');
     setWorkspaceError('');
     setCollectFeedback(null);
@@ -783,6 +799,91 @@ export default function App() {
     );
   }, [selectedAccount, userConnectedAccounts]);
 
+  const hasConnectedOAuth = useMemo(
+    () =>
+      userConnectedAccounts.some(
+        (acc) => String(acc.modoConexao || '').trim().toLowerCase() === 'oauth'
+      ),
+    [userConnectedAccounts]
+  );
+
+  const fetchMlRealMetrics = useCallback(
+    async (
+      session: AuthUserSession,
+      options?: {
+        force?: boolean;
+        periodo?: MlMetricsPeriodKey;
+        contaId?: string;
+      }
+    ) => {
+      const force = Boolean(options?.force);
+      const periodo = options?.periodo ?? mlRealMetricsPeriod;
+      const targetContaId =
+        options?.contaId !== undefined ? options.contaId : selectedAccountId;
+
+      if (force) {
+        setMlRealMetricsRefreshing(true);
+      } else {
+        setMlRealMetricsLoading(true);
+      }
+
+      try {
+        const params = new URLSearchParams();
+        params.set('periodo', periodo);
+        if (targetContaId && targetContaId !== 'all') {
+          params.set('contaId', targetContaId);
+        }
+        if (force) {
+          params.set('refresh', '1');
+        }
+        const endpoint = force
+          ? `/api/ml/metricas-reais/atualizar?${params.toString()}`
+          : `/api/ml/metricas-reais?${params.toString()}`;
+
+        const res = await safeFetchJson<MlRealMetricsResponse>(endpoint, {
+          method: force ? 'POST' : 'GET',
+          headers: {
+            Authorization: `Bearer ${session.token}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        });
+
+        if (res.status === 401) {
+          handleLogout();
+          return;
+        }
+        if (res.ok && res.data?.ok) {
+          setMlRealMetrics(res.data);
+        }
+      } catch {
+        // Falha silenciosa para não bloquear a tela principal
+      } finally {
+        setMlRealMetricsLoading(false);
+        setMlRealMetricsRefreshing(false);
+      }
+    },
+    [mlRealMetricsPeriod, selectedAccountId, handleLogout]
+  );
+
+  useEffect(() => {
+    if (!authSession) return;
+    if (!hasConnectedOAuth) {
+      setMlRealMetrics(null);
+      return;
+    }
+    void fetchMlRealMetrics(authSession, {
+      force: false,
+      periodo: mlRealMetricsPeriod,
+      contaId: selectedAccountId,
+    });
+  }, [
+    authSession,
+    hasConnectedOAuth,
+    mlRealMetricsPeriod,
+    selectedAccountId,
+    fetchMlRealMetrics,
+  ]);
+
   const handleSyncMercadoLivre = useCallback(
     async (targetContaId?: string) => {
       if (!authSession || syncingMl) return;
@@ -798,7 +899,9 @@ export default function App() {
 
         const res = await safeFetchJson<{
           ok?: boolean;
+          message?: string;
           mensagem?: string;
+          totalItemsSynced?: number;
           itensAtualizados?: number;
           error?: string;
         }>('/api/ml/sincronizar', {
@@ -817,14 +920,17 @@ export default function App() {
         }
 
         if (res.ok && res.data?.ok) {
-          const count = res.data.itensAtualizados ?? 0;
+          const count =
+            res.data.totalItemsSynced ?? res.data.itensAtualizados ?? 0;
           setMlConnectFeedback({
             type: 'ok',
             text:
+              res.data.message ||
               res.data.mensagem ||
               `Sincronização concluída com sucesso! ${count} anúncio(s) atualizado(s) com promoções.`,
           });
           await loadWorkspace(authSession, false);
+          await fetchMlRealMetrics(authSession, { force: true });
         } else {
           setMlConnectFeedback({
             type: 'error',
@@ -846,7 +952,14 @@ export default function App() {
         setSyncingMl(false);
       }
     },
-    [authSession, syncingMl, selectedAccountId, handleLogout, loadWorkspace]
+    [
+      authSession,
+      syncingMl,
+      selectedAccountId,
+      handleLogout,
+      loadWorkspace,
+      fetchMlRealMetrics,
+    ]
   );
 
   const handleDisconnectAccount = useCallback(async () => {
@@ -1600,7 +1713,7 @@ export default function App() {
       });
       const payload = res.data || {};
       if (!res.ok || !payload.listing) {
-        setFormError(res.error || 'Erro ao gravar anúncio no Google Sheets.');
+        setFormError(res.error || 'Erro ao gravar anúncio na base de dados.');
         return;
       }
       setListings((prev) => [payload.listing!, ...prev]);
@@ -1877,7 +1990,7 @@ export default function App() {
                     }`}
                   />
                   <span>
-                    {syncingMl ? 'Sincronizando...' : '🔄 Sincronizar Agora'}
+                    {syncingMl ? 'Sincronizando...' : '🔄 Sincronizar'}
                   </span>
                 </button>
               </div>
@@ -1911,9 +2024,7 @@ export default function App() {
                   }`}
                 />
                 <span>
-                  {connectingMl
-                    ? 'Conectando...'
-                    : '🔗 Conectar Conta Mercado Livre'}
+                  {connectingMl ? 'Conectando...' : '🔗 Conectar Conta ML'}
                 </span>
               </button>
 
@@ -2084,6 +2195,9 @@ export default function App() {
             }
             stats={executiveSummary.stats}
             loading={workspaceLoading}
+            hasConnectedOAuth={hasConnectedOAuth}
+            realVisits24h={mlRealMetrics?.resumo?.h24.visitas}
+            realConversion30dPct={mlRealMetrics?.resumo?.d30.taxaConversaoPct}
           />
 
           {/* Conteúdo do Módulo */}
@@ -2150,6 +2264,30 @@ export default function App() {
                 marketSweeps={scopedMarketSweeps}
                 lastUpdatedBr={lastUpdatedBr}
                 syncing={workspaceLoading}
+                hasConnectedOAuth={hasConnectedOAuth}
+                mlRealMetrics={mlRealMetrics}
+                mlMetricsLoading={mlRealMetricsLoading}
+                mlMetricsRefreshing={mlRealMetricsRefreshing}
+                mlMetricsPeriod={mlRealMetricsPeriod}
+                onChangeMlPeriod={setMlRealMetricsPeriod}
+                onRefreshMlMetrics={() =>
+                  void fetchMlRealMetrics(authSession, { force: true })
+                }
+                onOpenListingInRescue={(item: MlItemRealMetrics) => {
+                  setRescuePrefill({
+                    titulo: item.titulo,
+                    preco: item.preco,
+                    vendas: item.janelas.d30.unidades,
+                    motivoPrincipal: `Conversão atual ${item.janelas.d30.taxaConversaoPct.toFixed(
+                      2
+                    )}% (${item.janelas.d30.visitas} visitas / ${
+                      item.janelas.d30.unidades
+                    } vendas em 30d)`,
+                    url: item.url,
+                    itemId: item.itemId,
+                  });
+                  setActiveModule('resgate');
+                }}
                 onRefresh={(saveSnap) => void loadWorkspace(authSession, saveSnap)}
                 onOpenAddModal={() => openAddModal('anuncio_unico')}
                 onOptimizeListing={(payload) => {
@@ -2211,6 +2349,30 @@ export default function App() {
                 catalogAudits={scopedCatalogAudits}
                 inventoryItems={scopedInventoryItems}
                 profitTarget={profitTarget}
+                hasConnectedOAuth={hasConnectedOAuth}
+                mlRealMetrics={mlRealMetrics}
+                mlMetricsLoading={mlRealMetricsLoading}
+                mlMetricsRefreshing={mlRealMetricsRefreshing}
+                mlMetricsPeriod={mlRealMetricsPeriod}
+                onChangeMlPeriod={setMlRealMetricsPeriod}
+                onRefreshMlMetrics={() =>
+                  void fetchMlRealMetrics(authSession, { force: true })
+                }
+                onOpenInRescue={(item: MlItemRealMetrics) => {
+                  setRescuePrefill({
+                    titulo: item.titulo,
+                    preco: item.preco,
+                    vendas: item.janelas.d30.unidades,
+                    motivoPrincipal: `Conversão atual ${item.janelas.d30.taxaConversaoPct.toFixed(
+                      2
+                    )}% (${item.janelas.d30.visitas} visitas / ${
+                      item.janelas.d30.unidades
+                    } vendas em 30d)`,
+                    url: item.url,
+                    itemId: item.itemId,
+                  });
+                  setActiveModule('resgate');
+                }}
                 onProfitTargetUpdated={setProfitTarget}
                 onUpdateListing={handleUpdateListing}
                 onDeleteListing={handleDeleteListing}
@@ -2282,6 +2444,11 @@ export default function App() {
               <AdRescueView
                 prefill={rescuePrefill}
                 authToken={authSession.token}
+                hasConnectedOAuth={hasConnectedOAuth}
+                connectedListings={scopedListings.filter(
+                  (l) => l.tipo === 'Meu Anuncio'
+                )}
+                mlRealItems={mlRealMetrics?.items ?? []}
               />
             )}
             {activeModule === 'ranking' && (
@@ -2375,7 +2542,7 @@ export default function App() {
                 {addMode === 'anuncio_unico'
                   ? 'Adicionar Anúncio Monitorado'
                   : addMode === 'meu_cust_id'
-                    ? 'Importar Minha Loja por ID (_CustId_)'
+                    ? 'Importar Minha Loja por Link'
                     : addMode === 'meu_catalogo'
                       ? 'Importar Meu Catálogo Geral'
                       : 'Importar Catálogo do Concorrente'}
@@ -2399,7 +2566,7 @@ export default function App() {
                 [
                   ['anuncio_unico', 'Anúncio Único'],
                   ['meu_catalogo', 'Meu Catálogo'],
-                  ['meu_cust_id', 'ID da Loja (_CustId_)'],
+                  ['meu_cust_id', 'Minha Loja (Link)'],
                   ['catalogo_concorrente', 'Concorrente'],
                 ] as Array<[CatalogImportMode, string]>
               ).map(([modeId, label]) => (
@@ -2506,7 +2673,7 @@ export default function App() {
                       onChange={(e) => setCatalogStoreName(e.target.value)}
                       placeholder={
                         addMode === 'meu_cust_id'
-                          ? 'Opcional (ex: PlacePet ML Oficial)'
+                          ? 'Opcional (ex: Minha Loja ML Oficial)'
                           : addMode === 'meu_catalogo'
                             ? 'Ex: Minha Loja Oficial'
                             : 'Ex: Loja Concorrente BR'
@@ -2546,7 +2713,7 @@ export default function App() {
                   {addMode === 'anuncio_unico'
                     ? 'URL do Anúncio (somente .com.br)'
                     : addMode === 'meu_cust_id'
-                      ? 'Link do ID da Loja Mercado Livre (_CustId_)'
+                      ? 'Link da Loja no Mercado Livre'
                       : 'URL da Vitrine / Catálogo da Loja (.com.br)'}
                 </label>
                 <input
@@ -2901,7 +3068,7 @@ ML_CLIENT_SECRET="SUA_SECRET_KEY_AQUI"`}
               <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-[11px] text-emerald-200">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
                 <p>
-                  <strong>Segurança e Isolamento por Usuário:</strong> Os tokens retornados são cifrados com <strong>AES-256-GCM</strong> derivado de chave segura de sessão e gravados exclusivamente na aba <code>Tokens_OAuth_Cifrados</code>. Cada usuário ({authSession.user.usuario}) mantém isolamento absoluto de lojas e tokens, com renovação automática contínua via refresh token.
+                  <strong>Segurança e Isolamento por Usuário:</strong> Os tokens retornados são cifrados com <strong>AES-256-GCM</strong> derivado de chave segura de sessão e gravados no cofre criptografado da sua conta. Cada usuário ({authSession.user.usuario}) mantém isolamento absoluto de lojas e tokens, com renovação automática contínua via refresh token.
                 </p>
               </div>
             </div>

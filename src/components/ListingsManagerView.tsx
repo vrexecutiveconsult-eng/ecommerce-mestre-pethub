@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Layers,
   LayoutGrid,
   LayoutList,
+  LifeBuoy,
   Lightbulb,
   Pencil,
   Plus,
@@ -15,6 +18,7 @@ import {
   Trash2,
   TrendingDown,
   TrendingUp,
+  Trophy,
   X,
 } from 'lucide-react';
 import {
@@ -35,6 +39,17 @@ import {
   type RankingSeedCompetitor,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
+import {
+  HourlyRankingsPanel,
+  PurchaseHistorySparkline,
+} from './HourlyRankingsPanel';
+import {
+  extractMlbIdFromText,
+  mapPeriodToWindowField,
+  type MlItemRealMetrics,
+  type MlMetricsPeriodKey,
+  type MlRealMetricsResponse,
+} from '../types/mlMetrics';
 
 export interface ListingUpdatePayload {
   sheetRow?: number;
@@ -59,6 +74,14 @@ interface ListingsManagerViewProps {
   catalogAudits?: CatalogAuditBreakdown[];
   inventoryItems?: InventoryCostItem[];
   profitTarget?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null;
+  hasConnectedOAuth?: boolean;
+  mlRealMetrics?: MlRealMetricsResponse | null;
+  mlMetricsLoading?: boolean;
+  mlMetricsRefreshing?: boolean;
+  mlMetricsPeriod?: MlMetricsPeriodKey;
+  onChangeMlPeriod?: (p: MlMetricsPeriodKey) => void;
+  onRefreshMlMetrics?: () => void;
+  onOpenInRescue?: (item: MlItemRealMetrics) => void;
   onProfitTargetUpdated?: (
     meta: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null
   ) => void;
@@ -82,7 +105,7 @@ interface ListingsManagerViewProps {
   onOpenAddModal: (defaultMode?: CatalogImportMode) => void;
 }
 
-type ManagerSubTab = 'listings' | 'catalogs' | 'favorites';
+type ManagerSubTab = 'listings' | 'ranking' | 'catalogs' | 'favorites';
 
 export function ListingsManagerView({
   listings,
@@ -91,6 +114,14 @@ export function ListingsManagerView({
   catalogAudits = [],
   inventoryItems = [],
   profitTarget = null,
+  hasConnectedOAuth = false,
+  mlRealMetrics = null,
+  mlMetricsLoading = false,
+  mlMetricsRefreshing = false,
+  mlMetricsPeriod = '30d',
+  onChangeMlPeriod,
+  onRefreshMlMetrics,
+  onOpenInRescue,
   onProfitTargetUpdated,
   authToken,
   usuario: _usuario,
@@ -102,6 +133,7 @@ export function ListingsManagerView({
   onOpenAddModal,
 }: ListingsManagerViewProps) {
   const [subTab, setSubTab] = useState<ManagerSubTab>('listings');
+  const [showInlineRanking, setShowInlineRanking] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [tipoFilter, setTipoFilter] = useState<'Todos' | 'Meu Anuncio' | 'Concorrente'>(
@@ -259,6 +291,18 @@ export function ListingsManagerView({
     });
   }, [listings, searchTerm, tipoFilter]);
 
+  const realItemLookup = useMemo(() => {
+    const byId = new Map<string, MlItemRealMetrics>();
+    const bySku = new Map<string, MlItemRealMetrics>();
+    for (const r of mlRealMetrics?.items || []) {
+      if (r.itemId) byId.set(r.itemId.toUpperCase(), r);
+      if (r.sellerSku) bySku.set(r.sellerSku.trim().toUpperCase(), r);
+    }
+    return { byId, bySku };
+  }, [mlRealMetrics]);
+
+  const periodWinKey = mapPeriodToWindowField(mlMetricsPeriod);
+
   const listingsWithPromoAnalysis = useMemo(() => {
     return filteredListings.map((item) => {
       const skuCandidate = String(item.sellerSku || item.grupoProduto || '')
@@ -272,6 +316,16 @@ export function ListingsManagerView({
             (item.titulo && invTit && invTit === item.titulo.trim().toLowerCase())
         );
       });
+      const mlbFromItem =
+        extractMlbIdFromText(item.url) || extractMlbIdFromText(item.id);
+      const realMatch =
+        item.tipo === 'Meu Anuncio'
+          ? (mlbFromItem ? realItemLookup.byId.get(mlbFromItem) : undefined) ||
+            (item.sellerSku
+              ? realItemLookup.bySku.get(item.sellerSku.trim().toUpperCase())
+              : undefined) ||
+            null
+          : null;
       const custo =
         matchingInv && matchingInv.custoCompra > 0
           ? matchingInv.custoCompra
@@ -349,9 +403,10 @@ export function ListingsManagerView({
         precoPromocional: promoPrice,
         promocaoNome: String(item.promocaoNome || ''),
         descontoPct: Number(item.descontoPct) || 0,
+        realMetrics: realMatch,
       };
     });
-  }, [filteredListings, inventoryItems, profitTarget]);
+  }, [filteredListings, inventoryItems, profitTarget, realItemLookup]);
 
   const finalFilteredListings = useMemo(() => {
     if (promoFilter === 'valid_promo') {
@@ -498,14 +553,14 @@ export function ListingsManagerView({
     setSavingEdit(false);
 
     if (!result.ok) {
-      setEditError(result.error || 'Erro ao salvar alterações na planilha.');
+      setEditError(result.error || 'Erro ao salvar alterações na base de dados.');
       return;
     }
 
     setEditingListing(null);
     setActionFeedback({
       type: 'ok',
-      text: `Anúncio "${cleanGrupo}" atualizado na planilha Google Sheets.`,
+      text: `Anúncio "${cleanGrupo}" atualizado com sucesso.`,
     });
   };
 
@@ -518,14 +573,14 @@ export function ListingsManagerView({
     if (!result.ok) {
       setActionFeedback({
         type: 'error',
-        text: result.error || 'Não foi possível excluir o anúncio da planilha.',
+        text: result.error || 'Não foi possível excluir o anúncio.',
       });
       return;
     }
 
     setActionFeedback({
       type: 'ok',
-      text: `Anúncio "${listing.grupoProduto}" removido da planilha em tempo real.`,
+      text: `Anúncio "${listing.grupoProduto}" removido em tempo real.`,
     });
   };
 
@@ -544,14 +599,14 @@ export function ListingsManagerView({
         type: 'error',
         text:
           result.error ||
-          `Não foi possível remover o catálogo "${audit.storeName}" da planilha Catalogo_Lojas.`,
+          `Não foi possível remover o catálogo "${audit.storeName}".`,
       });
       return;
     }
 
     setActionFeedback({
       type: 'ok',
-      text: `Catálogo "${audit.storeName}" (${audit.totalItens} itens) excluído da planilha Catalogo_Lojas.`,
+      text: `Catálogo "${audit.storeName}" (${audit.totalItens} itens) excluído com sucesso.`,
     });
   };
 
@@ -603,6 +658,24 @@ export function ListingsManagerView({
             Anúncios Monitorados ({listings.length})
           </button>
 
+          {hasConnectedOAuth && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'ranking'}
+              onClick={() => setSubTab('ranking')}
+              data-testid="manager-tab-ranking"
+              className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                subTab === 'ranking'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400 hover:text-white'
+              }`}
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              Ranking Horário (1h) ({mlRealMetrics?.items.length ?? 0})
+            </button>
+          )}
+
           <button
             type="button"
             role="tab"
@@ -637,13 +710,15 @@ export function ListingsManagerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onOpenAddModal('meu_cust_id')}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
-          >
-            + Link ID da Loja (_CustId_)
-          </button>
+          {!hasConnectedOAuth && (
+            <button
+              type="button"
+              onClick={() => onOpenAddModal('meu_cust_id')}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
+            >
+              + Importar Loja por Link
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenAddModal('meu_catalogo')}
@@ -661,6 +736,19 @@ export function ListingsManagerView({
         </div>
       </div>
 
+      {subTab === 'ranking' && hasConnectedOAuth && (
+        <HourlyRankingsPanel
+          metrics={mlRealMetrics}
+          loading={mlMetricsLoading}
+          refreshing={mlMetricsRefreshing}
+          periodo={mlMetricsPeriod}
+          onChangePeriodo={(p) => onChangeMlPeriod?.(p)}
+          onManualRefresh={() => onRefreshMlMetrics?.()}
+          onOpenInRescue={onOpenInRescue}
+          compactLimit={15}
+        />
+      )}
+
       {subTab === 'catalogs' && (
         <div className="space-y-4">
           {catalogAudits.length === 0 ? (
@@ -670,11 +758,10 @@ export function ListingsManagerView({
                 Nenhum catálogo importado ainda
               </h2>
               <p className="mx-auto mt-1.5 max-w-lg text-xs text-slate-400">
-                Use os botões acima para importar seu{' '}
-                <strong className="text-slate-200">Link ID da Loja (_CustId_)</strong>,{' '}
+                Conecte sua conta Mercado Livre no topo ou use os botões acima para importar{' '}
                 <strong className="text-slate-200">Meu Catálogo Geral</strong> ou{' '}
                 <strong className="text-slate-200">Catálogo do Concorrente</strong> e
-                identificar automaticamente Mais Vendidos, Menos Vendidos e Lucro Estimado (R$).
+                identificar automaticamente Mais Vendidos, Menos Vendidos e Lucro (R$).
               </p>
             </div>
           ) : (
@@ -682,6 +769,8 @@ export function ListingsManagerView({
               const catKey = `${audit.tipoLoja}-${audit.storeName}`;
               const isConfirmingCat = confirmDeleteCatalogKey === catKey;
               const isBusyCat = busyCatalogKey === catKey;
+              const isDirectOwnStore =
+                audit.tipoLoja === 'Minha Loja' && hasConnectedOAuth;
               return (
               <article
                 key={catKey}
@@ -711,7 +800,14 @@ export function ListingsManagerView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-4">
-                    <DataOriginBadge origin="estimativa" detail="Vendas & Lucro Catálogo" />
+                    <DataOriginBadge
+                      origin={isDirectOwnStore ? 'leitura_direta' : 'estimativa'}
+                      detail={
+                        isDirectOwnStore
+                          ? 'API Oficial ML'
+                          : 'Estimativa Concorrente'
+                      }
+                    />
                     <div className="font-tabular flex flex-wrap items-center gap-5 text-xs">
                       <div>
                         <div className="text-slate-400">Vendas Período</div>
@@ -720,13 +816,17 @@ export function ListingsManagerView({
                         </div>
                       </div>
                       <div>
-                        <div className="text-slate-400">Faturamento Est.</div>
+                        <div className="text-slate-400">
+                          {isDirectOwnStore ? 'Faturamento' : 'Faturamento Est.'}
+                        </div>
                         <div className="mt-0.5 text-sm font-bold text-sky-300">
                           {formatBrl(audit.faturamentoEstimadoTotal)}
                         </div>
                       </div>
                       <div>
-                        <div className="text-slate-400">Lucro Estimado</div>
+                        <div className="text-slate-400">
+                          {isDirectOwnStore ? 'Lucro Líquido' : 'Lucro Estimado'}
+                        </div>
                         <div
                           className={`mt-0.5 text-sm font-bold ${
                             audit.lucroEstimadoTotal >= 0
@@ -872,14 +972,14 @@ export function ListingsManagerView({
               <p className="mx-auto mt-1.5 max-w-lg text-xs text-slate-400">
                 Clique em <strong className="text-slate-200">⭐ Favoritar</strong> no
                 Radar de Mercado, Varredura Competitiva ou Ranking Geral para salvar preço
-                exato (R$), URL (.com.br) e quantidade de fotos na aba Catalogo_Lojas.
+                exato (R$), URL (.com.br) e quantidade de fotos no catálogo salvo.
               </p>
             </div>
           ) : (
             <div className="space-y-3 overflow-x-auto">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                <span>Anúncios salvos em Catalogo_Lojas</span>
-                <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
+                <span>Anúncios salvos em Favoritos</span>
+                <DataOriginBadge origin="leitura_direta" detail="Base Oficial" />
               </div>
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -1086,13 +1186,53 @@ export function ListingsManagerView({
             )}
           </div>
 
+          {/* Ranking Horário Integrado (1h) para Contas OAuth */}
+          {hasConnectedOAuth && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setShowInlineRanking((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200"
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  <span>
+                    {showInlineRanking
+                      ? 'Ocultar Ranking Horário (1h)'
+                      : 'Mostrar Ranking Horário (1h) — Mais Acessados, Mais Comprados & Conversão'}
+                  </span>
+                  {showInlineRanking ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+              {showInlineRanking && (
+                <HourlyRankingsPanel
+                  metrics={mlRealMetrics}
+                  loading={mlMetricsLoading}
+                  refreshing={mlMetricsRefreshing}
+                  periodo={mlMetricsPeriod}
+                  onChangePeriodo={(p) => onChangeMlPeriod?.(p)}
+                  onManualRefresh={() => onRefreshMlMetrics?.()}
+                  onOpenInRescue={onOpenInRescue}
+                  compactLimit={5}
+                />
+              )}
+            </div>
+          )}
+
           <div className="space-y-6">
             <div className="space-y-4">
           {/* Barra de Busca em Tempo Real por SKU / Título + Filtros */}
           <div className="glass-card space-y-3 rounded-2xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
+                <DataOriginBadge
+                  origin="leitura_direta"
+                  detail={hasConnectedOAuth ? 'API Oficial ML' : 'Base Oficial'}
+                />
                 <span className="text-xs text-slate-400">
                   <strong className="text-slate-200">{finalFilteredListings.length}</strong> de {listings.length} anúncios
                 </span>
@@ -1129,14 +1269,16 @@ export function ListingsManagerView({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onOpenAddModal('meu_cust_id')}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
-                >
-                  <Store className="h-3.5 w-3.5" />
-                  Importar ID da Loja
-                </button>
+                {!hasConnectedOAuth && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAddModal('meu_cust_id')}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 whitespace-nowrap shrink-0"
+                  >
+                    <Store className="h-3.5 w-3.5" />
+                    Importar Loja por Link
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1259,7 +1401,9 @@ export function ListingsManagerView({
                       <th className="px-3 py-3 text-right font-semibold">Preço Atual / Promo</th>
                       <th className="px-3 py-3 text-right font-semibold">Lucro & Margem (Atual vs Promo)</th>
                       <th className="px-3 py-3 text-center font-semibold">Estoque</th>
-                      <th className="px-3 py-3 text-center font-semibold">Vendas Hoje</th>
+                      <th className="px-3 py-3 text-center font-semibold">
+                        Visitas, Vendas & Histórico ({mlMetricsPeriod})
+                      </th>
                       <th className="py-3 pl-3 pr-4 text-right font-semibold">Ações</th>
                     </tr>
                   </thead>
@@ -1473,11 +1617,47 @@ export function ListingsManagerView({
                               {item.estoqueAtual} un.
                             </span>
                           </td>
-                          <td className="font-tabular px-3 py-3 text-center text-emerald-400 font-semibold align-top">
-                            {item.vendasHoje} un.
+                          <td className="font-tabular px-3 py-3 text-center align-top">
+                            {item.realMetrics ? (
+                              <div className="inline-flex flex-col items-center gap-1">
+                                <div className="text-sky-300 font-semibold">
+                                  {item.realMetrics.janelas[periodWinKey].visitas.toLocaleString('pt-BR')} vis.
+                                </div>
+                                <div className="text-emerald-400 font-bold">
+                                  {item.realMetrics.janelas[periodWinKey].unidades} un. ·{' '}
+                                  <span className="text-amber-300">
+                                    {item.realMetrics.janelas[periodWinKey].taxaConversaoPct.toFixed(1)}%
+                                  </span>
+                                </div>
+                                <PurchaseHistorySparkline
+                                  historicoDiario={item.realMetrics.historicoDiario}
+                                  historicoHorario={item.realMetrics.historicoHorario}
+                                  horarioPico={item.realMetrics.horarioPico}
+                                />
+                              </div>
+                            ) : (
+                              <div className="inline-flex flex-col items-center gap-1">
+                                <span className="text-emerald-400 font-semibold">
+                                  {item.vendasHoje} un.
+                                </span>
+                                {item.tipo === 'Meu Anuncio' && hasConnectedOAuth && (
+                                  <DataOriginBadge origin="leitura_direta" />
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 pl-3 pr-4 text-right align-top">
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              {item.realMetrics && onOpenInRescue && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenInRescue(item.realMetrics!)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                                  title="Resgatar / Diagnosticar anúncio com dados oficiais"
+                                >
+                                  <LifeBuoy className="h-3 w-3" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openEditModal(item)}
@@ -1583,15 +1763,23 @@ export function ListingsManagerView({
                           <span aria-hidden="true">·</span>
                           <span>{item.catalogo ? 'Catálogo' : 'Individual'}</span>
                           {item.tipo === 'Meu Anuncio' && (
-                            <span
-                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                                item.currentTargetMet
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-amber-500/15 text-amber-300'
-                              }`}
-                            >
-                              {item.currentTargetMet ? '🎯 Na Meta' : '⚠️ Abaixo da Meta'}
-                            </span>
+                            <>
+                              {(hasConnectedOAuth || item.realMetrics) && (
+                                <DataOriginBadge
+                                  origin="leitura_direta"
+                                  detail="API Oficial ML"
+                                />
+                              )}
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                  item.currentTargetMet
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-amber-500/15 text-amber-300'
+                                }`}
+                              >
+                                {item.currentTargetMet ? '🎯 Na Meta' : '⚠️ Abaixo da Meta'}
+                              </span>
+                            </>
                           )}
                         </div>
 
@@ -1663,13 +1851,49 @@ export function ListingsManagerView({
                               {item.estoqueAtual} un.
                             </strong>
                           </span>
-                          <span>
-                            Vendas hoje:{' '}
-                            <strong className="text-emerald-400">
-                              {item.vendasHoje} un.
-                            </strong>
-                          </span>
+                          {item.realMetrics ? (
+                            <>
+                              <span>
+                                Visitas ({mlMetricsPeriod}):{' '}
+                                <strong className="text-sky-300">
+                                  {item.realMetrics.janelas[periodWinKey].visitas.toLocaleString('pt-BR')}
+                                </strong>
+                              </span>
+                              <span>
+                                Vendas ({mlMetricsPeriod}):{' '}
+                                <strong className="text-emerald-400">
+                                  {item.realMetrics.janelas[periodWinKey].unidades} un.
+                                </strong>
+                              </span>
+                              <span>
+                                Conversão:{' '}
+                                <strong className="text-amber-300">
+                                  {item.realMetrics.janelas[periodWinKey].taxaConversaoPct.toFixed(2)}%
+                                </strong>
+                              </span>
+                            </>
+                          ) : (
+                            <span>
+                              Vendas 24h:{' '}
+                              <strong className="text-emerald-400">
+                                {item.vendasHoje} un.
+                              </strong>
+                            </span>
+                          )}
                         </div>
+
+                        {item.realMetrics && (
+                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#334155]/70 bg-slate-900/50 px-3 py-2">
+                            <span className="text-[11px] font-medium text-slate-400">
+                              Histórico real de compras ({item.realMetrics.janelas.d30.pedidos} pedidos pagos em 30d)
+                            </span>
+                            <PurchaseHistorySparkline
+                              historicoDiario={item.realMetrics.historicoDiario}
+                              historicoHorario={item.realMetrics.historicoHorario}
+                              horarioPico={item.realMetrics.horarioPico}
+                            />
+                          </div>
+                        )}
 
                         {/* Destaque Visual de Promoção Ativa / Elegível */}
                         {item.isActivePromo && (
@@ -1742,6 +1966,16 @@ export function ListingsManagerView({
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {item.realMetrics && onOpenInRescue && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenInRescue(item.realMetrics!)}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 whitespace-nowrap shrink-0"
+                          >
+                            <LifeBuoy className="h-3.5 w-3.5" />
+                            Resgatar
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditModal(item)}
@@ -1881,7 +2115,7 @@ export function ListingsManagerView({
                   Editar Anúncio Monitorado
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Atualização direta na planilha Google Sheets
+                  Atualização direta na base de dados da operação
                 </p>
               </div>
               <button

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -13,6 +13,7 @@ import {
   Search,
   Sparkles,
   Star,
+  Store,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -28,6 +29,7 @@ import {
   calculateKpis,
   calculatePricingBreakdown,
   calculateRadarKpis,
+  calculateRadarLeaderTerms,
   cleanAdRescueCopyText,
   computePlatformDefaults2026,
   DataOriginType,
@@ -41,6 +43,7 @@ import {
   inferListingDataOrigin,
   inferSourcesDataOrigin,
   isAllowedBrazilMarketplaceUrl,
+  isDirectMarketplaceListingUrl,
   loadMonitoringPreferences,
   loadPriceBandRules,
   MarketplaceName,
@@ -53,6 +56,7 @@ import {
   PriceAlertNotification,
   PriceBandRule,
   RADAR_PLATFORM_TABS,
+  RadarLeaderTerm,
   RadarListing,
   RadarPlatformTab,
   RadarSentimentAnalysis,
@@ -62,7 +66,13 @@ import {
 import { DataOriginBadge } from './DataOriginBadge';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 import { HourlyBattleChart } from './HourlyBattleChart';
+import { PurchaseHistorySparkline } from './HourlyRankingsPanel';
 import { MarginGauge } from './MarginGauge';
+import {
+  extractMlbIdFromText,
+  type MlItemRealMetrics,
+  type MlOfficialItemDetailPayload,
+} from '../types/mlMetrics';
 import { MonitoringPreferencesCard } from './MonitoringPreferencesCard';
 import { SentimentCloudChart } from './SentimentCloudChart';
 
@@ -138,7 +148,7 @@ export function PeakBattleView({
         </h2>
         <p className="mx-auto mt-2 max-w-md text-sm text-slate-400">
           Cadastre o link do seu anúncio ou concorrente para acompanhar vendas
-          horárias reais (Historico_Hora), estoque e lucro líquido.
+          horárias reais, estoque e lucro líquido.
         </p>
         <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -204,7 +214,7 @@ export function PeakBattleView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <DataOriginBadge origin="leitura_direta" detail="Historico_Hora" />
+          <DataOriginBadge origin="leitura_direta" detail="Base Oficial" />
           {onForceCollect && (
             <button
               type="button"
@@ -408,7 +418,7 @@ export function ComparativeAlertsView({
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <DataOriginBadge origin="leitura_direta" detail="Configuracao" />
+          <DataOriginBadge origin="leitura_direta" detail="Base Oficial" />
           <DataOriginBadge origin="estimativa" detail="ROAS Aprox." />
         </div>
       </div>
@@ -646,6 +656,7 @@ export function PetRadarView({
   const [sourcesUsed, setSourcesUsed] = useState<string[]>([]);
   const [groundingUrls, setGroundingUrls] = useState<string[]>([]);
   const [radarOrigin, setRadarOrigin] = useState<DataOriginType>('estimativa');
+  const [leaderTerms, setLeaderTerms] = useState<RadarLeaderTerm[]>([]);
   const [sentiment, setSentiment] = useState<RadarSentimentAnalysis | null>(null);
   const [sentimentLoading, setSentimentLoading] = useState(false);
   const [sentimentError, setSentimentError] = useState<string | null>(null);
@@ -681,7 +692,7 @@ export function PetRadarView({
         platform: targetPlatform,
         items: targetItems.slice(0, 15).map((item) => ({
           titulo: item.titulo,
-          url: item.url,
+          url: item.permalink || item.url,
           marketplace: item.marketplace,
           nota: item.nota,
         })),
@@ -731,6 +742,9 @@ export function PetRadarView({
 
     const res = await safeFetchJson<{
       items?: RadarListing[];
+      resumoPrimeiraPagina?: {
+        topTermosTitulos?: RadarLeaderTerm[];
+      };
       sourcesUsed?: string[];
       groundingUrls?: string[];
       origemDados?: DataOriginType;
@@ -756,6 +770,7 @@ export function PetRadarView({
 
     if (!res.ok || !res.data) {
       setItems([]);
+      setLeaderTerms([]);
       setSourcesUsed([]);
       setGroundingUrls([]);
       setErrorMsg(
@@ -767,16 +782,25 @@ export function PetRadarView({
 
     const payload = res.data;
     const verifiedItems = (Array.isArray(payload.items) ? payload.items : [])
-      .filter(
-        (item) =>
-          matchesRadarPlatformUrl(item.url, targetPlatform) &&
-          matchesSearchQueryStrictly(cleanTerm, item.titulo)
-      )
-      .slice(0, 40)
+      .filter((item) => {
+        const linkToCheck = item.permalink || item.url;
+        if (!matchesRadarPlatformUrl(linkToCheck, targetPlatform)) return false;
+        const isDirectOfficial =
+          item.origemDados === 'leitura_direta' ||
+          String(item.fonte || '').includes('API Oficial');
+        return isDirectOfficial || matchesSearchQueryStrictly(cleanTerm, item.titulo);
+      })
+      .slice(0, 45)
       .map((item, idx) => ({ ...item, posicao: idx + 1 }));
 
     const nextSources = Array.isArray(payload.sourcesUsed) ? payload.sourcesUsed : [];
+    const serverTerms = payload.resumoPrimeiraPagina?.topTermosTitulos;
     setItems(verifiedItems);
+    setLeaderTerms(
+      Array.isArray(serverTerms) && serverTerms.length > 0
+        ? serverTerms
+        : calculateRadarLeaderTerms(verifiedItems, 12)
+    );
     setSourcesUsed(nextSources);
     setRadarOrigin(payload.origemDados ?? inferSourcesDataOrigin(nextSources));
     setGroundingUrls(
@@ -901,10 +925,10 @@ export function PetRadarView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="glass-card glass-card-interactive rounded-2xl p-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="glass-card glass-card-interactive rounded-2xl p-5">
           <div className="text-xs font-medium text-slate-400">
-            Ticket Médio Minerado
+            Preço Médio Real (1ª Pág.)
           </div>
           <div
             data-testid="radar-kpi-ticket"
@@ -914,11 +938,27 @@ export function PetRadarView({
           </div>
           <div className="mt-1 text-xs text-slate-400">
             {kpis.total > 0
-              ? `${kpis.total} anúncios reais · Faixa ${formatBrl(kpis.minPreco)} – ${formatBrl(kpis.maxPreco)}`
+              ? `${kpis.total} anúncios · Teto ${formatBrl(kpis.maxPreco)}`
               : 'Aguardando pesquisa'}
           </div>
         </div>
-        <div className="glass-card glass-card-interactive rounded-2xl p-6">
+        <div className="glass-card glass-card-interactive rounded-2xl p-5">
+          <div className="text-xs font-medium text-slate-400">
+            Menor Preço Real
+          </div>
+          <div
+            data-testid="radar-kpi-min-price"
+            className="font-tabular mt-2 text-2xl font-bold text-amber-300"
+          >
+            {formatBrl(kpis.minPreco)}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            {kpis.total > 0
+              ? `Piso competitivo da 1ª página`
+              : 'Calculado sobre os anúncios retornados'}
+          </div>
+        </div>
+        <div className="glass-card glass-card-interactive rounded-2xl p-5">
           <div className="text-xs font-medium text-slate-400">
             Penetração FULL (%)
           </div>
@@ -930,11 +970,11 @@ export function PetRadarView({
           </div>
           <div className="mt-1 text-xs text-slate-400">
             {kpis.total > 0
-              ? 'Logística fulfillment ativa na amostra'
+              ? 'Logística fulfillment ativa na 1ª pág.'
               : 'Calculado sobre os anúncios retornados'}
           </div>
         </div>
-        <div className="glass-card glass-card-interactive rounded-2xl p-6">
+        <div className="glass-card glass-card-interactive rounded-2xl p-5">
           <div className="text-xs font-medium text-slate-400">
             Presença em Catálogo (%)
           </div>
@@ -946,11 +986,40 @@ export function PetRadarView({
           </div>
           <div className="mt-1 text-xs text-slate-400">
             {kpis.total > 0
-              ? 'Anúncios competindo em Buy Box'
+              ? 'Anúncios em catalog_listing (Buy Box)'
               : 'Calculado sobre os anúncios retornados'}
           </div>
         </div>
       </div>
+
+      {!loading && items.length > 0 && leaderTerms.length > 0 && (
+        <div
+          data-testid="radar-leader-terms"
+          className="glass-card rounded-2xl border border-sky-500/25 bg-slate-900/70 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+              Termos Mais Usados nos Títulos dos Líderes (1ª Página)
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Frequência real nos títulos retornados
+            </span>
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {leaderTerms.map((term) => (
+              <span
+                key={term.termo}
+                className="font-tabular inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-100"
+              >
+                <span>{term.termo}</span>
+                <span className="text-[10px] font-bold text-sky-300">
+                  {term.count}x ({term.pct}%)
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
         <div
@@ -1054,19 +1123,17 @@ export function PetRadarView({
           </div>
 
           <div className="glass-card overflow-x-auto rounded-2xl p-2">
-            <table className="w-full min-w-[1040px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1160px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[#334155] text-xs font-semibold text-slate-400">
                   <th className="px-3 py-3">#</th>
-                  <th className="px-3 py-3">Anúncio Real &amp; Vendedor</th>
+                  <th className="px-3 py-3">Anúncio Real &amp; Reputação</th>
                   <th className="px-3 py-3 text-right whitespace-nowrap">Preço (R$)</th>
                   <th className="px-3 py-3 text-right whitespace-nowrap">ROAS Aprox.</th>
                   <th className="px-3 py-3 whitespace-nowrap">Catálogo &amp; Logística</th>
                   <th className="px-3 py-3 whitespace-nowrap">Temperatura de Ranqueamento</th>
-                  <th className="px-3 py-3 text-right whitespace-nowrap">Vendas &amp; Visitas Est.</th>
-                  {onToggleFavorite && (
-                    <th className="px-3 py-3 text-right whitespace-nowrap">Favorito</th>
-                  )}
+                  <th className="px-3 py-3 text-right whitespace-nowrap">Desempenho</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#334155]/60">
@@ -1089,7 +1156,10 @@ export function PetRadarView({
                     vendasEstimadas: item.vendasEstimadas,
                     precoReferenciaMercado: kpis.ticketMedio,
                   });
-                  const normUrl = normalizeFavoriteListingUrl(item.url);
+                  const directHref = item.permalink || item.url;
+                  const isSafeDirectHref = isAllowedBrazilMarketplaceUrl(directHref);
+                  const isExactItemPermalink = isDirectMarketplaceListingUrl(directHref);
+                  const normUrl = normalizeFavoriteListingUrl(directHref);
                   const isFavorited = Boolean(normUrl && favoriteUrls?.has(normUrl));
                   const isFavBusy = Boolean(
                     normUrl && favoriteBusyUrl && favoriteBusyUrl === normUrl
@@ -1098,6 +1168,16 @@ export function PetRadarView({
                   const isKit = item.isKit ?? kitFallback.isKit;
                   const kitQty = item.kitQuantidade ?? kitFallback.kitQuantidade;
                   const precoPorUn = item.precoPorUnidade ?? kitFallback.precoPorUnidade;
+                  const repBadgeClass =
+                    item.reputacaoCor === 'green'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : item.reputacaoCor === 'light_green'
+                        ? 'border-lime-500/40 bg-lime-500/15 text-lime-300'
+                        : item.reputacaoCor === 'yellow'
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          : item.reputacaoCor === 'orange' || item.reputacaoCor === 'red'
+                            ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                            : 'border-slate-600/60 bg-slate-800/70 text-slate-300';
                   return (
                     <tr
                       key={item.id}
@@ -1106,36 +1186,60 @@ export function PetRadarView({
                       <td className="font-tabular px-3 py-3.5 text-slate-400 whitespace-nowrap">
                         #{item.posicao}
                       </td>
-                      <td className="max-w-[320px] px-3 py-3.5">
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-medium text-slate-100 transition hover:text-sky-300 hover:underline"
-                        >
-                          {item.titulo}
-                        </a>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                          <span
-                            className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-bold whitespace-nowrap ${
-                              isKit
-                                ? 'border-violet-400/50 bg-violet-500/20 text-violet-200'
-                                : 'border-slate-600/70 bg-slate-800/80 text-slate-200'
-                            }`}
-                          >
-                            {isKit ? `📦 KIT - ${kitQty} un.` : '1️⃣ Unitário'}
-                          </span>
-                          <span>{item.vendedor}</span>
-                          <span>·</span>
-                          <span className="text-slate-300">
-                            {item.marketplace}
-                          </span>
-                          <DataOriginBadge
-                            origin={
-                              item.origemDados ??
-                              inferListingDataOrigin(item.fonte)
-                            }
-                          />
+                      <td className="max-w-[380px] px-3 py-3.5">
+                        <div className="flex items-start gap-3">
+                          {item.foto ? (
+                            <img
+                              src={item.foto}
+                              alt={item.titulo}
+                              loading="lazy"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              className="h-12 w-12 shrink-0 rounded-xl border border-[#334155] bg-slate-950 object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#334155] bg-slate-900 text-xs font-bold text-slate-500">
+                              IMG
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <a
+                              href={isSafeDirectHref ? directHref : '#'}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-medium text-slate-100 transition hover:text-sky-300 hover:underline"
+                            >
+                              {item.titulo}
+                            </a>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                              <span
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-bold whitespace-nowrap ${
+                                  isKit
+                                    ? 'border-violet-400/50 bg-violet-500/20 text-violet-200'
+                                    : 'border-slate-600/70 bg-slate-800/80 text-slate-200'
+                                }`}
+                              >
+                                {isKit ? `📦 KIT - ${kitQty} un.` : '1️⃣ Unitário'}
+                              </span>
+                              <span className="font-medium text-slate-200">
+                                {item.vendedor}
+                              </span>
+                              {item.reputacaoVendedor && (
+                                <span
+                                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${repBadgeClass}`}
+                                >
+                                  {item.reputacaoVendedor}
+                                </span>
+                              )}
+                              <DataOriginBadge
+                                origin={
+                                  item.origemDados ??
+                                  inferListingDataOrigin(item.fonte)
+                                }
+                              />
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
@@ -1168,20 +1272,27 @@ export function PetRadarView({
                           >
                             {item.catalogo
                               ? 'Catálogo (Buy Box)'
-                              : 'Anúncio Individual (Fora de Catálogo)'}
+                              : 'Anúncio Individual'}
                           </span>
-                          <span
-                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
-                              item.full
-                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                : 'border-slate-700 bg-slate-900/70 text-slate-400'
-                            }`}
-                          >
-                            {item.full ? 'Full' : 'Envio Normal'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                                item.full
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-slate-700 bg-slate-900/70 text-slate-400'
+                              }`}
+                            >
+                              {item.full ? 'Full' : 'Envio Normal'}
+                            </span>
+                            {item.freteGratis && (
+                              <span className="inline-flex items-center rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                Frete Grátis
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
-                      <td className="min-w-[235px] px-3 py-3.5">
+                      <td className="min-w-[225px] px-3 py-3.5">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span
                             className={`inline-flex items-center rounded-md border px-2 py-0.5 font-semibold whitespace-nowrap ${tempStyle.badgeClass}`}
@@ -1201,55 +1312,80 @@ export function PetRadarView({
                       </td>
                       <td className="font-tabular px-3 py-3.5 text-right whitespace-nowrap">
                         <div className="font-semibold text-emerald-300">
-                          {item.vendasEstimadas > 0
-                            ? `${item.vendasEstimadas.toLocaleString('pt-BR')} vendas est.`
-                            : 'Sem volume público'}
+                          {item.vendasReais && item.vendasReais > 0
+                            ? `${item.vendasReais.toLocaleString('pt-BR')} un. vendidas`
+                            : item.vendasEstimadas > 0
+                              ? `${item.vendasEstimadas.toLocaleString('pt-BR')} vendas est.`
+                              : 'Sem volume público'}
                         </div>
                         <div className="text-[11px] text-sky-300">
-                          ~{visitasEst.toLocaleString('pt-BR')} visitas est. ·{' '}
+                          {item.vendasReais && item.vendasReais > 0
+                            ? item.mlItemId || '1ª página oficial'
+                            : `~${visitasEst.toLocaleString('pt-BR')} visitas est.`}{' '}
+                          ·{' '}
                           <span className="text-amber-300">
                             {item.nota > 0 ? `${item.nota.toFixed(1)} ★` : 'S/N'}
                           </span>
                         </div>
                       </td>
-                      {onToggleFavorite && (
-                        <td className="px-3 py-3.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={isFavBusy}
-                            onClick={() =>
-                              void onToggleFavorite({
-                                titulo: item.titulo,
-                                url: item.url,
-                                marketplace: item.marketplace,
-                                vendedor: item.vendedor,
-                                preco: item.preco,
-                                qtdFotos: item.qtdFotos,
-                                nota: item.nota,
-                                full: item.full,
-                                catalogo: item.catalogo,
-                              })
-                            }
-                            data-testid={`radar-fav-btn-${item.posicao}`}
-                            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
-                              isFavorited
-                                ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                                : 'border-[#334155] bg-slate-900/75 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
-                            } disabled:opacity-60`}
-                          >
-                            <Star
-                              className={`h-3.5 w-3.5 ${
-                                isFavorited ? 'fill-amber-300 text-amber-300' : ''
+                      <td className="px-3 py-3.5 text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-2">
+                          {isSafeDirectHref && (
+                            <a
+                              href={directHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`radar-open-real-${item.posicao}`}
+                              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+                                isExactItemPermalink
+                                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                                  : 'border-[#334155] bg-slate-900/75 text-slate-300 hover:border-sky-400/50 hover:text-sky-200'
                               }`}
-                            />
-                            {isFavBusy
-                              ? 'Salvando...'
-                              : isFavorited
-                                ? 'Favoritado'
-                                : '⭐ Favoritar'}
-                          </button>
-                        </td>
-                      )}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              {isExactItemPermalink
+                                ? 'Abrir Anúncio Real ↗'
+                                : 'Ver Busca Oficial ↗'}
+                            </a>
+                          )}
+                          {onToggleFavorite && (
+                            <button
+                              type="button"
+                              disabled={isFavBusy}
+                              onClick={() =>
+                                void onToggleFavorite({
+                                  titulo: item.titulo,
+                                  url: directHref,
+                                  marketplace: item.marketplace,
+                                  vendedor: item.vendedor,
+                                  preco: item.preco,
+                                  qtdFotos: item.qtdFotos,
+                                  nota: item.nota,
+                                  full: item.full,
+                                  catalogo: item.catalogo,
+                                })
+                              }
+                              data-testid={`radar-fav-btn-${item.posicao}`}
+                              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+                                isFavorited
+                                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                                  : 'border-[#334155] bg-slate-900/75 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
+                              } disabled:opacity-60`}
+                            >
+                              <Star
+                                className={`h-3.5 w-3.5 ${
+                                  isFavorited ? 'fill-amber-300 text-amber-300' : ''
+                                }`}
+                              />
+                              {isFavBusy
+                                ? 'Salvando...'
+                                : isFavorited
+                                  ? 'Favoritado'
+                                  : 'Favoritar'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -2603,20 +2739,44 @@ export function AdFactoryView({
   );
 }
 
+interface RescueStoreOption {
+  key: string;
+  itemId: string;
+  contaId?: string;
+  sellerSku?: string;
+  titulo: string;
+  url: string;
+  preco: number;
+  visitas30d?: number;
+  vendas30d?: number;
+  taxaConversaoPct?: number;
+}
+
 export function AdRescueView({
   prefill,
   authToken,
+  hasConnectedOAuth = false,
+  connectedListings = [],
+  mlRealItems = [],
 }: {
   prefill?: {
     titulo: string;
     preco: number;
     vendas: number;
     motivoPrincipal: string;
+    url?: string;
+    itemId?: string;
   } | null;
   authToken?: string;
+  hasConnectedOAuth?: boolean;
+  connectedListings?: MonitoredListing[];
+  mlRealItems?: MlItemRealMetrics[];
 }) {
-  const [urlAnuncio, setUrlAnuncio] = useState('');
-  const [showManual, setShowManual] = useState(Boolean(prefill?.titulo));
+  const [selectedStoreItemId, setSelectedStoreItemId] = useState('');
+  const [urlAnuncio, setUrlAnuncio] = useState(prefill?.url || '');
+  const [showManual, setShowManual] = useState(
+    Boolean(prefill?.titulo && !prefill?.itemId && !prefill?.url)
+  );
   const [tituloAtual, setTituloAtual] = useState(prefill?.titulo || '');
   const [preco, setPreco] = useState(prefill?.preco ?? 0);
   const [fotos, setFotos] = useState(4);
@@ -2626,11 +2786,14 @@ export function AdRescueView({
   const [catalogoAtivo, setCatalogoAtivo] = useState(false);
   const [descricaoAtual, setDescricaoAtual] = useState('');
 
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [officialDetail, setOfficialDetail] =
+    useState<MlOfficialItemDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [diagnosis, setDiagnosis] = useState<AdRescueDiagnosisResult | null>(
     () =>
-      prefill?.titulo
+      prefill?.titulo && !prefill?.itemId && !prefill?.url
         ? buildFallbackAdRescueDiagnosis({
             titulo: prefill.titulo,
             preco: prefill.preco,
@@ -2643,41 +2806,77 @@ export function AdRescueView({
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!prefill) return;
-    setTituloAtual(prefill.titulo);
-    setPreco(prefill.preco);
-    setVendas(prefill.vendas);
-    setShowManual(true);
-    setDiagnosis(
-      buildFallbackAdRescueDiagnosis({
-        titulo: prefill.titulo,
-        preco: prefill.preco,
-        fotos: 4,
-        visitas30d: 250,
-        vendas30d: prefill.vendas,
-      })
-    );
-  }, [prefill]);
+  const selectableStoreOptions = useMemo<RescueStoreOption[]>(() => {
+    const out: RescueStoreOption[] = [];
+    const seenIds = new Set<string>();
 
-  const handleCopy = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
-    } catch {
-      setCopiedId(null);
+    for (const item of mlRealItems) {
+      const idUpper = item.itemId.toUpperCase();
+      if (!idUpper || seenIds.has(idUpper)) continue;
+      seenIds.add(idUpper);
+      out.push({
+        key: idUpper,
+        itemId: idUpper,
+        contaId: item.contaId,
+        sellerSku: item.sellerSku,
+        titulo: item.titulo,
+        url: item.url,
+        preco: item.preco,
+        visitas30d: item.janelas.d30.visitas,
+        vendas30d: item.janelas.d30.unidades,
+        taxaConversaoPct: item.janelas.d30.taxaConversaoPct,
+      });
     }
-  };
 
-  const handleAnalyzeRescue = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanUrl = urlAnuncio.trim();
-    const cleanTitle = tituloAtual.trim();
+    for (const l of connectedListings) {
+      const mlb =
+        extractMlbIdFromText(l.url) || extractMlbIdFromText(l.id);
+      if (!mlb || seenIds.has(mlb)) continue;
+      seenIds.add(mlb);
+      out.push({
+        key: mlb,
+        itemId: mlb,
+        contaId: l.contaId,
+        sellerSku: l.sellerSku || l.grupoProduto,
+        titulo: l.titulo || l.grupoProduto,
+        url: l.url,
+        preco: l.preco,
+        vendas30d: l.vendas30d ?? l.vendasHoje,
+      });
+    }
 
-    if (!cleanUrl && !cleanTitle) {
+    return out;
+  }, [mlRealItems, connectedListings]);
+
+  const runRescueAnalysis = async (override?: {
+    url?: string;
+    itemId?: string;
+    titulo?: string;
+    preco?: number;
+    fotos?: number;
+    visitas30d?: number;
+    vendas30d?: number;
+    full?: boolean;
+    catalogo?: boolean;
+    descricaoAtual?: string;
+    suspeita?: string;
+  }) => {
+    const cleanUrl = (override?.url ?? urlAnuncio).trim();
+    const cleanItemId = (override?.itemId ?? selectedStoreItemId).trim();
+    const cleanTitle = (override?.titulo ?? tituloAtual).trim();
+    const targetPreco = override?.preco ?? preco;
+    const targetFotos = override?.fotos ?? fotos;
+    const targetVisitas = override?.visitas30d ?? visitas;
+    const targetVendas = override?.vendas30d ?? vendas;
+    const targetFull = override?.full ?? fullAtivo;
+    const targetCatalogo = override?.catalogo ?? catalogoAtivo;
+    const targetDesc = (override?.descricaoAtual ?? descricaoAtual).trim();
+    const targetSuspeita =
+      override?.suspeita ?? prefill?.motivoPrincipal ?? '';
+
+    if (!cleanUrl && !cleanTitle && !cleanItemId) {
       setErrorMsg(
-        'Cole o Link (URL .com.br) do anúncio com baixa venda ou preencha o título manual.'
+        'Selecione um anúncio da sua loja conectada ou cole o Link (URL .com.br) do anúncio.'
       );
       return;
     }
@@ -2696,6 +2895,7 @@ export function AdRescueView({
     try {
       const res = await safeFetchJson<{
         diagnosis?: AdRescueDiagnosisResult;
+        officialDetail?: MlOfficialItemDetailPayload | null;
         error?: string;
       }>('/api/ad-rescue/analyze', {
         method: 'POST',
@@ -2705,15 +2905,16 @@ export function AdRescueView({
         },
         body: JSON.stringify({
           url: cleanUrl,
+          itemId: cleanItemId || undefined,
           titulo: cleanTitle,
-          preco,
-          fotos,
-          visitas30d: visitas,
-          vendas30d: vendas,
-          full: fullAtivo,
-          catalogo: catalogoAtivo,
-          descricaoAtual: descricaoAtual.trim(),
-          suspeita: prefill?.motivoPrincipal || '',
+          preco: targetPreco,
+          fotos: targetFotos,
+          visitas30d: targetVisitas,
+          vendas30d: targetVendas,
+          full: targetFull,
+          catalogo: targetCatalogo,
+          descricaoAtual: targetDesc,
+          suspeita: targetSuspeita,
         }),
       });
 
@@ -2727,10 +2928,13 @@ export function AdRescueView({
 
       const analyzed = payload.diagnosis;
       setDiagnosis(analyzed);
+      if (payload.officialDetail) {
+        setOfficialDetail(payload.officialDetail);
+      }
       if (analyzed.listing.titulo && !cleanTitle) {
         setTituloAtual(analyzed.listing.titulo);
       }
-      if (analyzed.listing.preco > 0 && preco <= 0) {
+      if (analyzed.listing.preco > 0 && targetPreco <= 0) {
         setPreco(analyzed.listing.preco);
       }
       if (analyzed.listing.fotos > 0) {
@@ -2745,6 +2949,165 @@ export function AdRescueView({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSelectConnectedItem = async (
+    rawItemId: string,
+    explicitUrl?: string,
+    explicitSuspeita?: string
+  ) => {
+    const cleanId = rawItemId.trim().toUpperCase();
+    setSelectedStoreItemId(cleanId);
+    setErrorMsg('');
+
+    if (!cleanId) {
+      setOfficialDetail(null);
+      return;
+    }
+
+    const opt = selectableStoreOptions.find((o) => o.itemId === cleanId);
+    const targetUrl = explicitUrl || opt?.url || `https://produto.mercadolivre.com.br/${cleanId}`;
+    setUrlAnuncio(targetUrl);
+    if (opt) {
+      setTituloAtual(opt.titulo);
+      setPreco(opt.preco);
+      if (opt.visitas30d !== undefined) setVisitas(opt.visitas30d);
+      if (opt.vendas30d !== undefined) setVendas(opt.vendas30d);
+    }
+
+    if (!authToken) {
+      await runRescueAnalysis({
+        url: targetUrl,
+        itemId: cleanId,
+        titulo: opt?.titulo || tituloAtual,
+        preco: opt?.preco ?? preco,
+        visitas30d: opt?.visitas30d ?? visitas,
+        vendas30d: opt?.vendas30d ?? vendas,
+        suspeita: explicitSuspeita,
+      });
+      return;
+    }
+
+    setLoadingDetail(true);
+    try {
+      const qs = opt?.contaId ? `?contaId=${encodeURIComponent(opt.contaId)}` : '';
+      const detailRes = await safeFetchJson<MlOfficialItemDetailPayload>(
+        `/api/ml/anuncio-detalhe/${encodeURIComponent(cleanId)}${qs}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
+
+      if (detailRes.ok && detailRes.data?.ok) {
+        const d = detailRes.data;
+        setOfficialDetail(d);
+        setUrlAnuncio(d.permalink || targetUrl);
+        setTituloAtual(d.title);
+        setPreco(d.price);
+        setFotos(d.picturesCount);
+        setVisitas(d.visitas.d30);
+        setVendas(d.vendasReais.d30.unidades);
+        setFullAtivo(d.full);
+        setCatalogoAtivo(d.catalogListing);
+        setDescricaoAtual(d.descricaoAtual || '');
+        setLoadingDetail(false);
+
+        await runRescueAnalysis({
+          url: d.permalink || targetUrl,
+          itemId: d.itemId,
+          titulo: d.title,
+          preco: d.price,
+          fotos: d.picturesCount,
+          visitas30d: d.visitas.d30,
+          vendas30d: d.vendasReais.d30.unidades,
+          full: d.full,
+          catalogo: d.catalogListing,
+          descricaoAtual: d.descricaoAtual || '',
+          suspeita:
+            explicitSuspeita ||
+            (d.fichaTecnica.obrigatoriosFaltantes > 0
+              ? `${d.fichaTecnica.obrigatoriosFaltantes} atributo(s) obrigatório(s) faltando na ficha técnica`
+              : ''),
+        });
+        return;
+      }
+    } catch {
+      // Fallback para diagnóstico direto se a consulta de detalhe falhar
+    } finally {
+      setLoadingDetail(false);
+    }
+
+    await runRescueAnalysis({
+      url: targetUrl,
+      itemId: cleanId,
+      titulo: opt?.titulo || tituloAtual,
+      preco: opt?.preco ?? preco,
+      visitas30d: opt?.visitas30d ?? visitas,
+      vendas30d: opt?.vendas30d ?? vendas,
+      suspeita: explicitSuspeita,
+    });
+  };
+
+  useEffect(() => {
+    if (!prefill) return;
+    const mlbId =
+      prefill.itemId || extractMlbIdFromText(prefill.url || '') || '';
+    if (mlbId && (hasConnectedOAuth || authToken)) {
+      void handleSelectConnectedItem(
+        mlbId,
+        prefill.url,
+        prefill.motivoPrincipal
+      );
+      return;
+    }
+
+    setSelectedStoreItemId('');
+    setOfficialDetail(null);
+    if (prefill.url) setUrlAnuncio(prefill.url);
+    setTituloAtual(prefill.titulo);
+    setPreco(prefill.preco);
+    setVendas(prefill.vendas);
+    setShowManual(true);
+    setDiagnosis(
+      buildFallbackAdRescueDiagnosis({
+        titulo: prefill.titulo,
+        preco: prefill.preco,
+        fotos: 4,
+        visitas30d: 250,
+        vendas30d: prefill.vendas,
+      })
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefill]);
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+    } catch {
+      setCopiedId(null);
+    }
+  };
+
+  const handleAnalyzeRescue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = urlAnuncio.trim();
+    const mlbFromUrl = extractMlbIdFromText(cleanUrl);
+    if (
+      mlbFromUrl &&
+      hasConnectedOAuth &&
+      authToken &&
+      (!officialDetail || officialDetail.itemId !== mlbFromUrl)
+    ) {
+      await handleSelectConnectedItem(mlbFromUrl, cleanUrl);
+      return;
+    }
+    await runRescueAnalysis();
   };
 
   const legacyDiag = analyzeListingDiagnostic({
@@ -2764,16 +3127,58 @@ export function AdRescueView({
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-lg font-semibold text-slate-100">
-              Resgate de Anúncio (Diagnóstico por Link)
+              Resgate de Anúncio Automático
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Auditoria real no Brasil (.com.br) + Plano pronto para copiar
+              Leitura direta OAuth de preço, fotos, visitas, conversão e ficha técnica
             </p>
           </div>
-          <span className="shrink-0 whitespace-nowrap rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300">
-            .com.br · R$
-          </span>
+          {hasConnectedOAuth ? (
+            <DataOriginBadge origin="leitura_direta" detail="OAuth ML" />
+          ) : (
+            <span className="shrink-0 whitespace-nowrap rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300">
+              .com.br · R$
+            </span>
+          )}
         </div>
+
+        {(hasConnectedOAuth || selectableStoreOptions.length > 0) && (
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 space-y-2">
+            <label
+              htmlFor="resg-store-select"
+              className="flex items-center gap-1.5 text-xs font-bold text-emerald-300"
+            >
+              <Store className="h-3.5 w-3.5" />
+              Escolher Anúncio da Loja Conectada (Automático)
+            </label>
+            <select
+              id="resg-store-select"
+              value={selectedStoreItemId}
+              onChange={(e) => void handleSelectConnectedItem(e.target.value)}
+              data-testid="ad-rescue-store-select"
+              className="min-h-[42px] w-full rounded-xl border border-emerald-500/40 bg-slate-950/90 px-3 text-xs font-medium text-slate-100 focus:border-emerald-400 focus:outline-none"
+            >
+              <option value="">
+                {selectableStoreOptions.length > 0
+                  ? `Selecione um anúncio (${selectableStoreOptions.length} disponíveis)...`
+                  : 'Nenhum anúncio sincronizado ainda'}
+              </option>
+              {selectableStoreOptions.map((opt) => (
+                <option key={opt.key} value={opt.itemId}>
+                  {opt.sellerSku ? `[${opt.sellerSku}] ` : ''}
+                  {opt.titulo}
+                  {opt.preco > 0 ? ` — ${formatBrl(opt.preco)}` : ''}
+                  {opt.visitas30d !== undefined
+                    ? ` · ${opt.visitas30d} vis. / ${(opt.taxaConversaoPct ?? 0).toFixed(1)}% conv.`
+                    : ''}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-emerald-200/80">
+              Ao escolher um anúncio, preenchemos automaticamente preço, fotos reais, visitas, conversão e atributos faltantes sem digitação manual.
+            </p>
+          </div>
+        )}
 
         {prefill?.motivoPrincipal && (
           <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
@@ -2787,7 +3192,7 @@ export function AdRescueView({
             htmlFor="resg-url"
             className="mb-1.5 block text-xs font-semibold text-sky-300"
           >
-            Link (URL) do Anúncio Real com Baixa Venda (.com.br)
+            Ou cole o Link (URL) do Anúncio (.com.br)
           </label>
           <input
             id="resg-url"
@@ -2807,18 +3212,20 @@ export function AdRescueView({
 
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || loadingDetail}
           className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {loading ? (
+          {loading || loadingDetail ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Auditando Link &amp; Concorrência BR...
+              {loadingDetail
+                ? 'Lendo Dados Oficiais OAuth...'
+                : 'Gerando Diagnóstico & SEO...'}
             </>
           ) : (
             <>
               <Search className="h-4 w-4" />
-              Gerar Possíveis Alterações
+              Gerar Diagnóstico e Texto SEO
             </>
           )}
         </button>
@@ -2838,8 +3245,8 @@ export function AdRescueView({
           >
             <span>
               {showManual
-                ? 'Ocultar Preenchimento / Texto Manual'
-                : 'Prefere colar texto ou complementar métricas manualmente?'}
+                ? 'Ocultar Campos / Ajustes Manuais'
+                : 'Ajustar métricas ou descrição manualmente (opcional)'}
             </span>
             <span>{showManual ? '−' : '+'}</span>
           </button>
@@ -2851,14 +3258,14 @@ export function AdRescueView({
                   htmlFor="resg-titulo"
                   className="mb-1.5 block text-xs font-medium text-slate-400"
                 >
-                  Título Atual (manual)
+                  Título Atual
                 </label>
                 <input
                   id="resg-titulo"
                   type="text"
                   value={tituloAtual}
                   onChange={(e) => setTituloAtual(e.target.value)}
-                  placeholder="ex: Fone Bluetooth Cancelamento Ruído ou Produto Nicho Livre"
+                  placeholder="Título do anúncio"
                   className="min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
                 />
               </div>
@@ -2965,7 +3372,7 @@ export function AdRescueView({
                   rows={3}
                   value={descricaoAtual}
                   onChange={(e) => setDescricaoAtual(e.target.value)}
-                  placeholder="Cole aqui o texto atual do anúncio para diagnóstico de quebra de objeções..."
+                  placeholder="Cole aqui o texto atual do anúncio..."
                   className="w-full rounded-xl border border-[#334155] bg-slate-900/80 p-3 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
                 />
               </div>
@@ -2975,70 +3382,208 @@ export function AdRescueView({
       </form>
 
       <div className="space-y-6 lg:col-span-7">
-        {!diagnosis ? (
-          <div className="glass-card flex min-h-[420px] flex-col items-center justify-center rounded-2xl p-8 text-center">
+        {/* Bloco de Leitura Direta Oficial OAuth (Fotos, Visitas, Conversão e Ficha Técnica Faltante) */}
+        {officialDetail && (
+          <section
+            aria-label="Raio-X Oficial OAuth do Anúncio"
+            data-testid="ad-rescue-official-detail"
+            className="glass-card rounded-2xl border border-emerald-500/40 bg-gradient-to-br from-emerald-950/30 via-slate-900/85 to-slate-950/90 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <DataOriginBadge origin="leitura_direta" detail="API Oficial ML" />
+                  <span className="font-mono text-xs font-bold text-sky-300">
+                    {officialDetail.itemId}
+                  </span>
+                  {officialDetail.sellerSku && (
+                    <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-200">
+                      SKU: {officialDetail.sellerSku}
+                    </span>
+                  )}
+                  <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                    {officialDetail.tipoAnuncio}
+                  </span>
+                </div>
+                <h3 className="font-display mt-1.5 text-sm font-bold text-slate-100">
+                  {officialDetail.title}
+                </h3>
+              </div>
+
+              <PurchaseHistorySparkline
+                historicoDiario={officialDetail.vendasReais.historicoDiario}
+                historicoHorario={officialDetail.vendasReais.historicoHorario}
+              />
+            </div>
+
+            <div className="font-tabular grid grid-cols-2 gap-2.5 sm:grid-cols-6 text-xs">
+              <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-2.5">
+                <div className="font-sans text-[10px] text-slate-400">Preço Real</div>
+                <div className="mt-0.5 font-bold text-slate-100">
+                  {formatBrl(officialDetail.price)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-2.5">
+                <div className="font-sans text-[10px] text-slate-400">Fotos Reais</div>
+                <div className="mt-0.5 font-bold text-sky-300">
+                  {officialDetail.picturesCount} un.
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-2.5">
+                <div className="font-sans text-[10px] text-slate-400">Visitas (24h / 7d)</div>
+                <div className="mt-0.5 font-bold text-sky-300">
+                  {officialDetail.visitas.h24} / {officialDetail.visitas.d7}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-2.5">
+                <div className="font-sans text-[10px] text-slate-400">Visitas (30d)</div>
+                <div className="mt-0.5 font-bold text-sky-300">
+                  {officialDetail.visitas.d30.toLocaleString('pt-BR')}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-2.5">
+                <div className="font-sans text-[10px] text-slate-400">Vendas Reais (30d)</div>
+                <div className="mt-0.5 font-bold text-emerald-400">
+                  {officialDetail.vendasReais.d30.unidades} un.
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-2.5">
+                <div className="font-sans text-[10px] text-slate-400">Conversão Real</div>
+                <div className="mt-0.5 font-bold text-amber-300">
+                  {officialDetail.vendasReais.d30.taxaConversaoPct.toFixed(2)}%
+                </div>
+              </div>
+            </div>
+
+            {/* Ficha Técnica Preenchida vs Faltante */}
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-100">
+                  Ficha Técnica da Categoria ({officialDetail.fichaTecnica.totalPreenchidos}/{officialDetail.fichaTecnica.totalCategoria} preenchidos)
+                </span>
+                <span
+                  className={`font-tabular rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                    officialDetail.fichaTecnica.obrigatoriosFaltantes > 0
+                      ? 'bg-rose-500/15 text-rose-300'
+                      : 'bg-emerald-500/15 text-emerald-300'
+                  }`}
+                >
+                  {officialDetail.fichaTecnica.taxaPreenchimentoPct.toFixed(1)}% completa
+                  {officialDetail.fichaTecnica.obrigatoriosFaltantes > 0
+                    ? ` · ${officialDetail.fichaTecnica.obrigatoriosFaltantes} obrig. faltantes`
+                    : ''}
+                </span>
+              </div>
+
+              {officialDetail.fichaTecnica.faltantes.length > 0 ? (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-amber-300">
+                    Atributos Faltantes ({officialDetail.fichaTecnica.totalFaltantes}):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {officialDetail.fichaTecnica.faltantes.slice(0, 14).map((attr) => (
+                      <span
+                        key={attr.id}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
+                          attr.required || attr.catalogRequired
+                            ? 'border-rose-500/45 bg-rose-500/10 font-semibold text-rose-200'
+                            : 'border-[#334155] bg-slate-950/70 text-slate-300'
+                        }`}
+                      >
+                        <span>{attr.name}</span>
+                        {attr.required && (
+                          <span className="text-[9px] uppercase text-rose-400">
+                            Obrig.
+                          </span>
+                        )}
+                        {!attr.required && attr.catalogRequired && (
+                          <span className="text-[9px] uppercase text-amber-300">
+                            Catálogo
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs font-medium text-emerald-300">
+                  ✅ Todos os atributos recomendados da ficha técnica estão preenchidos.
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {!diagnosis && !loading && !loadingDetail ? (
+          <div className="glass-card flex min-h-[380px] flex-col items-center justify-center rounded-2xl p-8 text-center">
             <AlertTriangle className="mb-3 h-8 w-8 text-amber-400" />
             <h3 className="font-display text-lg font-semibold text-slate-100">
-              Cole o Link do Anúncio para Diagnosticar Por Que Não Vende
+              {hasConnectedOAuth
+                ? 'Selecione um Anúncio da Loja ou Cole um Link (.com.br)'
+                : 'Cole o Link do Anúncio para Diagnosticar Por Que Não Vende'}
             </h3>
-              <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
-              Ao colar o link de um anúncio real do Brasil e clicar em{' '}
-              <strong className="text-slate-200">
-                Gerar Possíveis Alterações
-              </strong>
-              , capturamos preço, fotos, posição e palavras-chave reais de busca
-              para entregar títulos técnicos, descrição estratégica completa, preço ideal e checklist.
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
+              {hasConnectedOAuth
+                ? 'Ao selecionar qualquer anúncio no menu ao lado, preenchemos preço real, fotos, visitas exatas, conversão e atributos faltantes da ficha técnica, gerando títulos e descrição SEO automaticamente.'
+                : 'Ao colar o link de um anúncio real do Brasil e clicar em Gerar Diagnóstico e Texto SEO, capturamos preço, fotos, posição e palavras-chave reais de busca para entregar títulos técnicos, descrição estratégica completa, preço ideal e checklist.'}
             </p>
           </div>
-        ) : (
+        ) : loading && !diagnosis ? (
+          <div className="glass-card flex min-h-[380px] flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center">
+            <Loader2 className="h-8 w-8 animate-spin text-sky-400" />
+            <div className="text-sm font-semibold text-slate-200">
+              Analisando anúncio e gerando títulos + descrição SEO...
+            </div>
+          </div>
+        ) : diagnosis ? (
           <>
             {/* Dados Reais Capturados + Diagnóstico de Gargalos */}
-            <section className="glass-card rounded-2xl p-6">
+            <section
+              data-testid="ad-rescue-diagnosis-card"
+              className="glass-card rounded-2xl p-6"
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
+                    <DataOriginBadge
+                      origin={
+                        officialDetail
+                          ? 'leitura_direta'
+                          : diagnosis.listing.origemDados ??
+                            inferListingDataOrigin(diagnosis.listing.fonteDados)
+                      }
+                    />
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
                       {diagnosis.listing.marketplace} · {diagnosis.listing.fonteDados}
                     </span>
-                    <DataOriginBadge
-                      origin={
-                        diagnosis.listing.origemDados ??
-                        inferListingDataOrigin(diagnosis.listing.fonteDados)
-                      }
-                    />
                   </div>
-                  <h3 className="font-display mt-1 text-base font-bold text-slate-100">
+                  <h3 className="font-display mt-1.5 text-base font-bold text-slate-100">
                     {diagnosis.listing.titulo}
                   </h3>
                 </div>
-                <span className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300">
+                <span className="shrink-0 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-300">
                   Gargalo Principal: {diagnosis.gargaloPrincipal}
                 </span>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
-                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
-                    <span>Preço Atual</span>
-                    <DataOriginBadge
-                      origin={
-                        diagnosis.listing.precoOrigem ??
-                        diagnosis.listing.origemDados ??
-                        inferListingDataOrigin(diagnosis.listing.fonteDados)
-                      }
-                    />
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+                <div className="min-w-0 rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="truncate text-[11px] text-slate-400">
+                    Preço Real
                   </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
                     {formatBrl(
-                      diagnosis.listing.preco > 0
-                        ? diagnosis.listing.preco
-                        : diagnosis.alteracoesProntas.precoSugerido || 79.9
+                      officialDetail
+                        ? officialDetail.price
+                        : diagnosis.listing.preco > 0
+                          ? diagnosis.listing.preco
+                          : diagnosis.alteracoesProntas.precoSugerido || 79.9
                     )}
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
-                    <span>Média Categoria</span>
+                <div className="min-w-0 rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="truncate text-[11px] text-slate-400">
+                    Média Categoria
                   </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-emerald-300">
                     {formatBrl(
@@ -3050,31 +3595,31 @@ export function AdRescueView({
                     )}
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400">
-                    <span>Fotos Reais</span>
-                    <DataOriginBadge
-                      origin={
-                        diagnosis.listing.fotosOrigem ??
-                        diagnosis.listing.origemDados ??
-                        inferListingDataOrigin(diagnosis.listing.fonteDados)
-                      }
-                    />
+                <div className="min-w-0 rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="truncate text-[11px] text-slate-400">
+                    Fotos Reais
                   </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
-                    {Math.max(1, diagnosis.listing.fotos)} un.
+                    {officialDetail
+                      ? officialDetail.picturesCount
+                      : Math.max(1, diagnosis.listing.fotos)}{' '}
+                    un.
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="text-[11px] text-slate-400">Posição Est.</div>
-                  <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
-                    {diagnosis.listing.posicaoEstimada
-                      ? `#${diagnosis.listing.posicaoEstimada}`
-                      : 'Fora Top 20'}
+                <div className="min-w-0 rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="truncate text-[11px] text-slate-400">
+                    {officialDetail ? 'Visitas / Conv. (30d)' : 'Posição Est.'}
+                  </div>
+                  <div className="font-tabular mt-1 text-sm font-bold text-sky-300">
+                    {officialDetail
+                      ? `${officialDetail.visitas.d30} · ${officialDetail.vendasReais.d30.taxaConversaoPct.toFixed(1)}%`
+                      : diagnosis.listing.posicaoEstimada
+                        ? `#${diagnosis.listing.posicaoEstimada}`
+                        : 'Fora Top 20'}
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155] bg-slate-900/60 p-3">
-                  <div className="text-[11px] text-slate-400">
+                <div className="min-w-0 rounded-xl border border-[#334155] bg-slate-900/60 p-3">
+                  <div className="truncate text-[11px] text-slate-400">
                     Full / Catálogo
                   </div>
                   <div className="mt-1 text-xs font-semibold text-slate-200">
@@ -3174,8 +3719,13 @@ export function AdRescueView({
 
               {/* Novos Títulos SEO */}
               <div>
-                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
-                  Novos Títulos SEO Sugeridos (≤ 60 caracteres)
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                    4 Opções de Títulos SEO (≤ 60 caracteres · Sem repetição)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Termos reais pesquisados sem palavras proibidas
+                  </span>
                 </div>
                 <ul className="space-y-2 text-sm">
                   {diagnosis.alteracoesProntas.novosTitulosSeo.map((t, idx) => (
@@ -3242,13 +3792,18 @@ export function AdRescueView({
                 </pre>
               </div>
 
-              {/* Nova Descrição Estratégica Completa */}
+              {/* Nova Descrição SEO Completa */}
               {diagnosis.alteracoesProntas.novaDescricaoCompleta && (
                 <div>
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
-                      Nova Descrição Estratégica (Pronta para Copiar e Colar)
-                    </span>
+                    <div>
+                      <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                        Descrição SEO Completa (Pronta para Copiar e Colar no ML)
+                      </span>
+                      <div className="text-[11px] text-slate-400">
+                        Gancho de Compra · Benefícios · Especificações Técnicas Reais · Embalagem · Garantia/Envio
+                      </div>
+                    </div>
                     <button
                       type="button"
                       onClick={() =>
@@ -3274,7 +3829,7 @@ export function AdRescueView({
                       )}
                     </button>
                   </div>
-                  <pre className="max-h-[340px] overflow-auto whitespace-pre-wrap rounded-xl border border-[#334155] bg-slate-950/75 p-4 font-sans text-sm leading-relaxed text-slate-200">
+                  <pre className="max-h-[380px] overflow-auto whitespace-pre-wrap rounded-xl border border-[#334155] bg-slate-950/75 p-4 font-sans text-sm leading-relaxed text-slate-200">
                     {cleanAdRescueCopyText(
                       diagnosis.alteracoesProntas.novaDescricaoCompleta || ''
                     )}
@@ -3381,7 +3936,7 @@ export function AdRescueView({
               </section>
             )}
           </>
-        )}
+        ) : null}
       </div>
     </div>
   );

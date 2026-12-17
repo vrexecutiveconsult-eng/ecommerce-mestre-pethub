@@ -3135,3 +3135,421 @@ test('parseMercadoLivreExtensionItem extracts ML attributes, validates UNITS_PER
     ['Preco', 'Estoque', 'Logistica', 'Titulo', 'Qtd_Fotos', 'Status']
   );
 });
+
+import {
+  buildDistinctSeoTitles60,
+  buildStructuredSeoDescription,
+  calculateRadarLeaderTerms,
+  hasForbiddenAdRescueTitleTerm,
+  isDirectMarketplaceListingUrl,
+  isTitleRepeatingOriginal,
+} from './ecommerceLogic';
+
+test('buildDistinctSeoTitles60 generates 4 unique <=60 char titles without repeating original or using forbidden terms', () => {
+  const original = 'Ração Golden Formula Cães Adultos Frango e Arroz 15kg';
+  const titles = buildDistinctSeoTitles60({
+    currentTitle: original,
+    aiCandidates: [
+      original, // must be rejected (exact repeat)
+      'Ração Golden Formula Promoção Frete Grátis 15kg', // must be rejected (forbidden words)
+      'Alimento Seco Cães Adultos Golden Frango Arroz 15kg', // valid!
+    ],
+    palavrasChaveReais: ['ração premium', 'cães porte médio', 'nutrição completa'],
+    atributosReais: [
+      { id: 'BRAND', name: 'Marca', valueName: 'Golden' },
+      { id: 'NET_WEIGHT', name: 'Peso líquido', valueName: '15kg' },
+      { id: 'FLAVOR', name: 'Sabor', valueName: 'Frango e Arroz' },
+      { id: 'PET_TYPE', name: 'Espécie', valueName: 'Cães Adultos' },
+    ],
+    concorrentesTitulos: [
+      'Ração Cachorro Adulto Golden Carne 15kg Saco Lacrado',
+    ],
+  });
+
+  assert.equal(titles.length, 4);
+  const seen = new Set<string>();
+  for (const t of titles) {
+    assert.ok(t.length >= 14 && t.length <= 60, `Title length out of range: ${t}`);
+    assert.equal(isTitleRepeatingOriginal(t, original), false, `Title repeated original: ${t}`);
+    assert.equal(hasForbiddenAdRescueTitleTerm(t), false, `Title had forbidden term: ${t}`);
+    assert.equal(seen.has(t.toLowerCase()), false, `Duplicate title: ${t}`);
+    seen.add(t.toLowerCase());
+  }
+});
+
+test('buildStructuredSeoDescription includes benefits, real technical specs, packaging, and warranty/shipping', () => {
+  const desc = buildStructuredSeoDescription({
+    titulo: 'Comedouro Elevado Inox Duplo Gatos 300ml',
+    full: true,
+    atributosReais: [
+      { id: 'BRAND', name: 'Marca', valueName: 'PetConfort' },
+      { id: 'MATERIAL', name: 'Material', valueName: 'Aço Inox e MDF' },
+      { id: 'VOLUME_CAPACITY', name: 'Capacidade', valueName: '300 ml por tigela' },
+    ],
+    palavrasChaveReais: ['ergonômico', 'antiformiga'],
+  });
+
+  assert.ok(desc.includes('PRINCIPAIS BENEFÍCIOS:'));
+  assert.ok(desc.includes('ESPECIFICAÇÕES TÉCNICAS:'));
+  assert.ok(desc.includes('CONTEÚDO DA EMBALAGEM:'));
+  assert.ok(desc.includes('GARANTIA E ENVIO:'));
+  assert.ok(desc.includes('Marca: PetConfort'));
+  assert.ok(desc.includes('Material: Aço Inox e MDF'));
+  assert.ok(desc.includes('Envio Full'));
+});
+
+test('isDirectMarketplaceListingUrl accepts real item permalinks and blocks generic search URLs, while calculateRadarLeaderTerms counts frequent title terms', () => {
+  assert.equal(
+    isDirectMarketplaceListingUrl('https://produto.mercadolivre.com.br/MLB-4120983110-tapete-higienico-_JM'),
+    true
+  );
+  assert.equal(
+    isDirectMarketplaceListingUrl('https://www.mercadolivre.com.br/racao-golden/p/MLB23456789'),
+    true
+  );
+  assert.equal(
+    isDirectMarketplaceListingUrl('https://lista.mercadolivre.com.br/racao-golden-15kg'),
+    false
+  );
+
+  const terms = calculateRadarLeaderTerms(
+    [
+      {
+        id: '1',
+        posicao: 1,
+        titulo: 'Ração Golden Formula Cães Adultos 15kg',
+        vendedor: 'Loja A',
+        marketplace: 'Mercado Livre',
+        url: 'https://produto.mercadolivre.com.br/MLB-1111111',
+        preco: 150,
+        nota: 4.9,
+        avaliacoes: 50,
+        vendasEstimadas: 100,
+        full: true,
+        catalogo: true,
+        temperatura: 90,
+        temperaturaNivel: 'muito_quente',
+        temperaturaLabel: '🔥 Muito Quente',
+        fonte: 'Mercado Livre API Oficial (/sites/MLB/search)',
+      },
+      {
+        id: '2',
+        posicao: 2,
+        titulo: 'Ração Golden Special Cães Adultos 15kg',
+        vendedor: 'Loja B',
+        marketplace: 'Mercado Livre',
+        url: 'https://produto.mercadolivre.com.br/MLB-2222222',
+        preco: 145,
+        nota: 4.8,
+        avaliacoes: 40,
+        vendasEstimadas: 80,
+        full: true,
+        catalogo: false,
+        temperatura: 85,
+        temperaturaNivel: 'muito_quente',
+        temperaturaLabel: '🔥 Muito Quente',
+        fonte: 'Mercado Livre API Oficial (/sites/MLB/search)',
+      },
+    ],
+    5
+  );
+  assert.ok(terms.some((t) => t.termo.includes('golden') && t.count === 2));
+  assert.ok(terms.some((t) => t.termo.includes('15kg') && t.count === 2));
+});
+
+import * as XLSX from 'xlsx';
+import {
+  buildCampaignSuggestionForListing,
+  isStrictlyDirectProductPermalink,
+  prepareInventoryImportTable,
+  resolveListingRealCostEconomics,
+} from './ecommerceLogic';
+
+test('resolveListingRealCostEconomics never fabricates margin/ACOS without cost and matches SKU, MLB, and Mapa UpSeller', () => {
+  const inventoryItems: InventoryCostItem[] = [
+    {
+      id: 'inv-1',
+      usuario: 'LojaTeste',
+      sku: 'PET-TAP-30',
+      titulo: 'Tapete Higiênico 30un',
+      categoria: 'Tapete Higiênico',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 40,
+      custoCompra: 32,
+      pesoKg: 1.5,
+      impostoPct: 6,
+      precoVendaAtual: 79.9,
+      url: 'https://produto.mercadolivre.com.br/MLB-4120983110-tapete',
+      atualizadoEmBr: '17/12/2026 10:00',
+    },
+    {
+      id: 'inv-2',
+      usuario: 'LojaTeste',
+      sku: 'PET-ZER-00',
+      titulo: 'Brinquedo Sem Custo',
+      categoria: 'Brinquedo',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 10,
+      custoCompra: 0,
+      pesoKg: 0.4,
+      impostoPct: 6,
+      precoVendaAtual: 49.9,
+      url: '',
+      atualizadoEmBr: '17/12/2026 10:00',
+    },
+  ];
+
+  // Missing cost -> null margin/profit/ACOS/ROAS & status_custo 'Sem Custo'
+  const missing = resolveListingRealCostEconomics({
+    precoVenda: 120,
+    sellerSku: 'SKU-INEXISTENTE',
+    itemId: 'MLB99999999',
+    inventoryItems,
+  });
+  assert.equal(missing.status_custo, 'Sem Custo');
+  assert.equal(missing.custo_real, null);
+  assert.equal(missing.margem_real, null);
+  assert.equal(missing.lucro_liquido, null);
+  assert.equal(missing.acos_ideal, null);
+  assert.equal(missing.roas_objetivo, null);
+
+  // Explicit zero cost -> still Sem Custo
+  const zeroCost = resolveListingRealCostEconomics({
+    precoVenda: 49.9,
+    sellerSku: 'PET-ZER-00',
+    inventoryItems,
+  });
+  assert.equal(zeroCost.status_custo, 'Sem Custo');
+  assert.equal(zeroCost.margem_real, null);
+
+  // Direct SELLER_SKU match -> Com Custo + real margin + ROAS objetivo = 1 / margem_decimal
+  const bySku = resolveListingRealCostEconomics({
+    precoVenda: 100,
+    sellerSku: 'PET-TAP-30',
+    listingTypeId: 'gold_special',
+    inventoryItems,
+  });
+  assert.equal(bySku.status_custo, 'Com Custo');
+  assert.equal(bySku.custo_real, 32);
+  assert.ok(bySku.margem_real !== null && bySku.margem_real > 0);
+  assert.ok(bySku.lucro_liquido !== null && bySku.lucro_liquido > 0);
+  assert.ok(bySku.roas_objetivo !== null);
+  assert.equal(
+    bySku.roas_objetivo,
+    Number((1 / ((bySku.margem_real as number) / 100)).toFixed(2))
+  );
+
+  // Match via Mapa_SKUs_UpSeller
+  const byUpsellerMap = resolveListingRealCostEconomics({
+    precoVenda: 100,
+    sellerSku: 'ML-ALIAS-30',
+    itemId: 'MLB88887777',
+    inventoryItems,
+    upsellerSkuMap: [
+      {
+        id: 'map-1',
+        usuario: 'LojaTeste',
+        sku: 'PET-TAP-30',
+        mapeadoSkuAnuncio: 'ML-ALIAS-30',
+        variante: '',
+        idAnuncio: 'MLB88887777',
+        idVariante: '',
+        nomeDaLoja: 'LojaTeste',
+        marketplace: 'Mercado Livre',
+        atualizado: '17/12/2026 10:00',
+        atualizadoEmBr: '17/12/2026 10:00',
+      },
+    ],
+  });
+  assert.equal(byUpsellerMap.status_custo, 'Com Custo');
+  assert.equal(byUpsellerMap.custo_real, 32);
+});
+
+test('calculateKpis and computeMyStoreGlobalStats exclude zero-cost own listings from net profit/margin calculations', () => {
+  const onlyMissingCostOwn: MonitoredListing[] = [
+    {
+      ...INITIAL_LISTINGS[0],
+      id: 'own-no-cost',
+      tipo: 'Meu Anuncio',
+      preco: 100,
+      vendasHoje: 5,
+      meuCusto: 0,
+      impostoPct: 6,
+      comissaoPct: 12,
+      taxaFixa: 0,
+      freteEstimado: 15,
+    },
+  ];
+
+  const kpis = calculateKpis(onlyMissingCostOwn);
+  assert.equal(kpis.faturamentoHoje, 500);
+  assert.equal(kpis.lucroLiquido, 0);
+  assert.equal(kpis.margemMediaPct, 0);
+
+  const stats = computeMyStoreGlobalStats(onlyMissingCostOwn);
+  assert.equal(stats.faturamentoBruto, 500);
+  assert.equal(stats.lucroLiquidoReal, 0);
+});
+
+test('buildCampaignSuggestionForListing computes roas_objetivo = 1 / Margem_Liquida_Maxima and classifies actions', () => {
+  const inv: InventoryCostItem[] = [
+    {
+      id: 'inv-high',
+      usuario: 'LojaTeste',
+      sku: 'SKU-HIGH',
+      titulo: 'Ração Premium 15kg',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 20,
+      custoCompra: 80,
+      pesoKg: 15,
+      impostoPct: 6,
+      precoVendaAtual: 200,
+      url: 'https://produto.mercadolivre.com.br/MLB-123456',
+      atualizadoEmBr: '17/12/2026 10:00',
+    },
+  ];
+  const econHigh = resolveListingRealCostEconomics({
+    precoVenda: 200,
+    sellerSku: 'SKU-HIGH',
+    listingTypeId: 'gold_special', // 12%
+    freteOverride: 20,
+    inventoryItems: inv,
+  });
+  // custos = 80 + 12 (6%) + 24 (12%) + 20 = 136 -> lucro = 64 -> margem = 32% -> roas_objetivo = 1 / 0.32 = 3.13
+  assert.equal(econHigh.margem_real, 32);
+  assert.equal(econHigh.roas_objetivo, 3.13);
+
+  const scale = buildCampaignSuggestionForListing({
+    itemId: 'MLB123456',
+    titulo: 'Ração Premium 15kg',
+    sellerSku: 'SKU-HIGH',
+    url: 'https://produto.mercadolivre.com.br/MLB-123456',
+    preco: 200,
+    visitas30d: 400,
+    unidades30d: 12,
+    faturamento30d: 2400,
+    taxaConversaoPct: 3,
+    costEcon: econHigh,
+    hasActiveAd: true,
+    adStats: { spend: 100, clicks: 80, impressions: 2500, revenue: 600, acos: 16.67, roas: 6.0 },
+  });
+  assert.equal(scale.acao_recomendada, 'Escalar');
+  assert.equal(scale.roas_objetivo, 3.13);
+  assert.ok(scale.orcamento_diario_sugerido >= 25);
+  assert.equal(scale.link_painel_ads, 'https://www.mercadolivre.com.br/publicidade');
+
+  const migrate = buildCampaignSuggestionForListing({
+    itemId: 'MLB123456',
+    titulo: 'Ração Premium 15kg',
+    sellerSku: 'SKU-HIGH',
+    url: 'https://produto.mercadolivre.com.br/MLB-123456',
+    preco: 200,
+    visitas30d: 400,
+    unidades30d: 8,
+    faturamento30d: 1600,
+    taxaConversaoPct: 2,
+    costEcon: econHigh,
+    hasActiveAd: true,
+    adStats: { spend: 220, clicks: 150, impressions: 4000, revenue: 500, acos: 44, roas: 2.27 },
+  });
+  assert.equal(migrate.acao_recomendada, 'Migrar de Campanha');
+
+  const pauseNoRev = buildCampaignSuggestionForListing({
+    itemId: 'MLB123456',
+    titulo: 'Ração Premium 15kg',
+    sellerSku: 'SKU-HIGH',
+    url: 'https://produto.mercadolivre.com.br/MLB-123456',
+    preco: 200,
+    visitas30d: 150,
+    unidades30d: 0,
+    faturamento30d: 0,
+    taxaConversaoPct: 0,
+    costEcon: econHigh,
+    hasActiveAd: true,
+    adStats: { spend: 45, clicks: 50, impressions: 900, revenue: 0, acos: null, roas: null },
+  });
+  assert.equal(pauseNoRev.acao_recomendada, 'Pausar/Retirar');
+
+  const econMissing = resolveListingRealCostEconomics({
+    precoVenda: 200,
+    sellerSku: 'NAO-EXISTE',
+    inventoryItems: inv,
+  });
+  const pauseNoCost = buildCampaignSuggestionForListing({
+    itemId: 'MLB777777',
+    titulo: 'Produto Sem Custo',
+    sellerSku: 'NAO-EXISTE',
+    url: 'https://produto.mercadolivre.com.br/MLB-777777',
+    preco: 200,
+    visitas30d: 50,
+    unidades30d: 1,
+    faturamento30d: 200,
+    taxaConversaoPct: 2,
+    costEcon: econMissing,
+    hasActiveAd: false,
+  });
+  assert.equal(pauseNoCost.status_custo, 'Sem Custo');
+  assert.equal(pauseNoCost.roas_objetivo, null);
+  assert.equal(pauseNoCost.acao_recomendada, 'Pausar/Retirar');
+});
+
+test('isStrictlyDirectProductPermalink blocks /jm/search, /mclics/, and listing search pages while allowing direct item URLs', () => {
+  assert.equal(
+    isStrictlyDirectProductPermalink('https://produto.mercadolivre.com.br/MLB-4120983110-tapete-higienico-_JM'),
+    true
+  );
+  assert.equal(
+    isStrictlyDirectProductPermalink('https://www.mercadolivre.com.br/racao-golden/p/MLB23456789'),
+    true
+  );
+  assert.equal(
+    isStrictlyDirectProductPermalink('https://www.mercadolivre.com.br/jm/search?as_word=racao'),
+    false
+  );
+  assert.equal(
+    isStrictlyDirectProductPermalink('https://lista.mercadolivre.com.br/racao-golden'),
+    false
+  );
+  assert.equal(
+    isStrictlyDirectProductPermalink('https://click1.mercadolivre.com.br/mclics/clicks/external/MLB'),
+    false
+  );
+});
+
+test('XLSX workbook + prepareInventoryImportTable detects dynamic SKU, Código, Custo, Preço de Custo, Valor Unitário and Estoque headers', () => {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Código', 'Nome do Produto', 'Valor Unitário', 'Estoque'],
+    ['UP-SKU-10', 'Tapete Higiênico UpSeller 30un', 'R$ 34,50', 28],
+    ['UP-SKU-20', 'Areia Sílica 1,8kg', '41.90', 14],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Custos');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+  const parsedWb = XLSX.read(buf, { type: 'buffer' });
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(
+    parsedWb.Sheets[parsedWb.SheetNames[0]],
+    { header: 1, defval: '' }
+  );
+  const table = prepareInventoryImportTable(matrix);
+
+  assert.equal(table.hasDetectedHeader, true);
+  assert.equal(table.suggestedMapping.skuCol, 0);
+  assert.equal(table.suggestedMapping.tituloCol, 1);
+  assert.equal(table.suggestedMapping.custoCol, 2);
+  assert.equal(table.suggestedMapping.estoqueCol, 3);
+  assert.equal(table.rows.length, 2);
+  assert.equal(table.rows[0][0], 'UP-SKU-10');
+
+  const matrixAlt = [
+    ['SKU', 'Produto', 'Preço de Custo', 'Estoque'],
+    ['PET-01', 'Comedouro Inox', '29,90', '12'],
+  ];
+  const tableAlt = prepareInventoryImportTable(matrixAlt);
+  assert.equal(tableAlt.suggestedMapping.skuCol, 0);
+  assert.equal(tableAlt.suggestedMapping.custoCol, 2);
+  assert.equal(tableAlt.suggestedMapping.estoqueCol, 3);
+});
+
+

@@ -25,12 +25,25 @@ import {
   type WinningListingSummary,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
+import {
+  HourlyRankingsPanel,
+  PurchaseHistorySparkline,
+} from './HourlyRankingsPanel';
+import {
+  extractMlbIdFromText,
+  mapPeriodToWindowField,
+  type MlItemRealMetrics,
+  type MlMetricsPeriodKey,
+  type MlRealMetricsResponse,
+} from '../types/mlMetrics';
 
 export interface RescuePrefillPayload {
   titulo: string;
   preco: number;
   vendas: number;
   motivoPrincipal: string;
+  url?: string;
+  itemId?: string;
 }
 
 export interface FactoryPrefillPayload {
@@ -46,6 +59,14 @@ interface ExecutiveSummaryViewProps {
   marketSweeps: MarketSweepSummaryRow[];
   lastUpdatedBr: string;
   syncing: boolean;
+  hasConnectedOAuth?: boolean;
+  mlRealMetrics?: MlRealMetricsResponse | null;
+  mlMetricsLoading?: boolean;
+  mlMetricsRefreshing?: boolean;
+  mlMetricsPeriod?: MlMetricsPeriodKey;
+  onChangeMlPeriod?: (p: MlMetricsPeriodKey) => void;
+  onRefreshMlMetrics?: () => void;
+  onOpenListingInRescue?: (item: MlItemRealMetrics) => void;
   onRefresh: (saveSnapshot: boolean) => void;
   onOpenAddModal: () => void;
   onOptimizeListing: (payload: RescuePrefillPayload) => void;
@@ -62,7 +83,7 @@ function CompetitorRankingChart({
   if (data.length === 0) {
     return (
       <div className="flex h-60 items-center justify-center rounded-xl border border-dashed border-[#334155] p-6 text-center text-xs text-slate-400">
-        Nenhum concorrente coletado em Catalogo_Lojas ou Historico_Hora ainda.
+        Nenhum concorrente coletado no monitoramento ainda.
       </div>
     );
   }
@@ -132,8 +153,8 @@ function EvolutionHistoryChart({
   if (history.length === 0) {
     return (
       <div className="flex h-60 items-center justify-center rounded-xl border border-dashed border-[#334155] p-6 text-center text-xs text-slate-400">
-        Sem registros em Historico_Resumo ainda. Salve um snapshot ou aguarde a
-        execução horária do monitor.py.
+        Sem registros no histórico diário ainda. Salve um snapshot ou aguarde a
+        atualização automática horária.
       </div>
     );
   }
@@ -281,6 +302,14 @@ export function ExecutiveSummaryView({
   marketSweeps,
   lastUpdatedBr,
   syncing,
+  hasConnectedOAuth = false,
+  mlRealMetrics = null,
+  mlMetricsLoading = false,
+  mlMetricsRefreshing = false,
+  mlMetricsPeriod = '30d',
+  onChangeMlPeriod,
+  onRefreshMlMetrics,
+  onOpenListingInRescue,
   onRefresh,
   onOpenAddModal,
   onOptimizeListing,
@@ -291,6 +320,30 @@ export function ExecutiveSummaryView({
     useState<WinningListingSummary | null>(null);
 
   const winner = summary.anuncioVencedor;
+  const periodWinKey = mapPeriodToWindowField(mlMetricsPeriod);
+
+  const findRealMetricsMatch = (url?: string, id?: string, titulo?: string) => {
+    const items = mlRealMetrics?.items || [];
+    if (items.length === 0) return null;
+    const mlb =
+      extractMlbIdFromText(url || '') || extractMlbIdFromText(id || '');
+    if (mlb) {
+      const byId = items.find((it) => it.itemId.toUpperCase() === mlb);
+      if (byId) return byId;
+    }
+    const cleanTitle = String(titulo || '').trim().toLowerCase();
+    if (cleanTitle) {
+      return (
+        items.find((it) => it.titulo.trim().toLowerCase() === cleanTitle) || null
+      );
+    }
+    return null;
+  };
+
+  const winnerReal = winner
+    ? findRealMetricsMatch(winner.url, winner.id, winner.titulo)
+    : null;
+  const resumoPeriodo = mlRealMetrics?.resumo?.[periodWinKey];
 
   return (
     <div className="space-y-6">
@@ -309,7 +362,10 @@ export function ExecutiveSummaryView({
               </>
             )}
           </span>
-          <DataOriginBadge origin="leitura_direta" detail="Planilha BR" />
+          <DataOriginBadge
+            origin="leitura_direta"
+            detail={hasConnectedOAuth ? 'API Oficial ML' : 'Base Oficial'}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -329,10 +385,75 @@ export function ExecutiveSummaryView({
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
             <Save className="h-3.5 w-3.5" />
-            Salvar Snapshot (Historico_Resumo)
+            Salvar Snapshot do Dia
           </button>
         </div>
       </div>
+
+      {/* Painel de Métricas Reais Oficiais (Visitas + Pedidos Pagos + Conversão) */}
+      {hasConnectedOAuth && mlRealMetrics?.hasConnectedOAuth && resumoPeriodo && (
+        <section
+          aria-label="Métricas Reais Oficiais da Loja Conectada"
+          data-testid="executive-real-metrics-strip"
+          className="glass-card rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/30 via-slate-900/80 to-sky-950/25 p-4"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-100">
+                Desempenho Real da Loja Conectada ({mlMetricsPeriod})
+              </span>
+              <DataOriginBadge origin="leitura_direta" detail="Visitas & Pedidos Reais" />
+            </div>
+            {mlRealMetrics.atualizadoEmBr && (
+              <span className="text-[11px] text-slate-400">
+                Cache 1h · Atualizado em {mlRealMetrics.atualizadoEmBr}
+              </span>
+            )}
+          </div>
+          <div className="font-tabular grid grid-cols-2 gap-3 sm:grid-cols-5">
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+              <div className="font-sans text-[11px] text-slate-400">
+                Visitas Reais ({mlMetricsPeriod})
+              </div>
+              <div className="mt-1 text-lg font-bold text-sky-300">
+                {resumoPeriodo.visitas.toLocaleString('pt-BR')}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+              <div className="font-sans text-[11px] text-slate-400">
+                Unidades Vendidas ({mlMetricsPeriod})
+              </div>
+              <div className="mt-1 text-lg font-bold text-emerald-400">
+                {resumoPeriodo.unidades.toLocaleString('pt-BR')} un.
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+              <div className="font-sans text-[11px] text-slate-400">
+                Pedidos Pagos ({mlMetricsPeriod})
+              </div>
+              <div className="mt-1 text-lg font-bold text-slate-100">
+                {resumoPeriodo.pedidos.toLocaleString('pt-BR')}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+              <div className="font-sans text-[11px] text-slate-400">
+                Faturamento Real ({mlMetricsPeriod})
+              </div>
+              <div className="mt-1 text-lg font-bold text-emerald-300">
+                {formatBrl(resumoPeriodo.faturamento)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+              <div className="font-sans text-[11px] text-slate-400">
+                Conversão Real ({mlMetricsPeriod})
+              </div>
+              <div className="mt-1 text-lg font-bold text-amber-300">
+                {resumoPeriodo.taxaConversaoPct.toFixed(2)}%
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Estado vazio se usuário ainda não cadastrou anúncios */}
       {summary.stats.anunciosAtivos === 0 && (
@@ -342,12 +463,10 @@ export function ExecutiveSummaryView({
             Nenhum anúncio real cadastrado para @{usuario}
           </h2>
           <p className="mx-auto mt-1.5 max-w-lg text-sm text-slate-400">
-            Cadastre seus anúncios e concorrentes brasileiros (.com.br) na aba{' '}
-            <code className="rounded bg-slate-900 px-1.5 py-0.5 text-xs text-sky-300">
-              Configuracao
-            </code>{' '}
-            para que o robô horário monitore vendas, Buy Box e gere o Resumo
-            Executivo sem dados fictícios.
+            Conecte sua conta do Mercado Livre ou cadastre seus anúncios em{' '}
+            <strong className="text-sky-300">Minha Loja</strong> para acompanhar
+            visitas exatas, pedidos pagos, Buy Box e o Resumo Executivo sem
+            estimativas nos seus próprios produtos.
           </p>
           <button
             type="button"
@@ -373,6 +492,12 @@ export function ExecutiveSummaryView({
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300">
                   🏆 Anúncio Vencedor
                 </span>
+                {(hasConnectedOAuth || winnerReal) && (
+                  <DataOriginBadge
+                    origin="leitura_direta"
+                    detail="Vendas & Visitas Reais"
+                  />
+                )}
                 <span className="rounded-md border border-[#334155] bg-slate-900/80 px-2 py-0.5 text-[11px] font-medium text-slate-300">
                   {winner.marketplace} · {winner.grupoProduto}
                 </span>
@@ -399,10 +524,34 @@ export function ExecutiveSummaryView({
                     {formatBrl(winner.preco)}
                   </strong>
                 </span>
+                {winnerReal && (
+                  <>
+                    <span>
+                      Visitas ({mlMetricsPeriod}):{' '}
+                      <strong className="text-sky-300">
+                        {winnerReal.janelas[periodWinKey].visitas.toLocaleString(
+                          'pt-BR'
+                        )}
+                      </strong>
+                    </span>
+                    <span>
+                      Conversão ({mlMetricsPeriod}):{' '}
+                      <strong className="text-amber-300">
+                        {winnerReal.janelas[
+                          periodWinKey
+                        ].taxaConversaoPct.toFixed(2)}
+                        %
+                      </strong>
+                    </span>
+                  </>
+                )}
                 <span>
-                  Vendas Hoje:{' '}
+                  Vendas 24h:{' '}
                   <strong className="text-emerald-400">
-                    {winner.vendasHoje} un.
+                    {winnerReal
+                      ? winnerReal.janelas.h24.unidades
+                      : winner.vendasHoje}{' '}
+                    un.
                   </strong>
                 </span>
                 <span>
@@ -451,6 +600,20 @@ export function ExecutiveSummaryView({
         </section>
       )}
 
+      {/* Ranking Horário Atualizado a Cada 1h + Histórico de Compras */}
+      {hasConnectedOAuth && (
+        <HourlyRankingsPanel
+          metrics={mlRealMetrics}
+          loading={mlMetricsLoading}
+          refreshing={mlMetricsRefreshing}
+          periodo={mlMetricsPeriod}
+          onChangePeriodo={(p) => onChangeMlPeriod?.(p)}
+          onManualRefresh={() => onRefreshMlMetrics?.()}
+          onOpenInRescue={onOpenListingInRescue}
+          compactLimit={6}
+        />
+      )}
+
       {/* Gráficos Executivos Interativos (Dark Mode) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="glass-card rounded-2xl p-5 lg:col-span-6">
@@ -460,10 +623,10 @@ export function ExecutiveSummaryView({
                 <h3 className="font-display text-base font-semibold text-slate-100">
                   Ranking Visual dos Top Concorrentes
                 </h3>
-                <DataOriginBadge origin="estimativa" detail="Faturamento Est." />
+                <DataOriginBadge origin="estimativa" detail="Concorrência Externa" />
               </div>
               <p className="text-xs text-slate-400">
-                Vendas estimadas e faturamento bruto consolidado por loja
+                Estimativa de faturamento bruto consolidado por loja concorrente
               </p>
             </div>
             <TrendingUp className="h-4 w-4 text-sky-400" />
@@ -478,10 +641,10 @@ export function ExecutiveSummaryView({
                 <h3 className="font-display text-base font-semibold text-slate-100">
                   Curva Histórica de Evolução
                 </h3>
-                <DataOriginBadge origin="leitura_direta" detail="Historico_Resumo" />
+                <DataOriginBadge origin="leitura_direta" detail="Histórico Diário" />
               </div>
               <p className="text-xs text-slate-400">
-                Leitura contínua de Historico_Resumo (vendas e 100% conformes)
+                Evolução contínua das vendas da sua operação e anúncios 100% conformes
               </p>
             </div>
             <Award className="h-4 w-4 text-emerald-400" />
@@ -517,7 +680,10 @@ export function ExecutiveSummaryView({
             </div>
           ) : (
             <div className="space-y-3">
-              {summary.conformes100.map((item: AuditedListing, idx: number) => (
+              {summary.conformes100.map((item: AuditedListing, idx: number) => {
+                const realMatch = findRealMetricsMatch(item.url, item.id, item.titulo);
+                const realWin = realMatch?.janelas[periodWinKey];
+                return (
                 <motion.article
                   key={item.id}
                   initial={
@@ -534,8 +700,11 @@ export function ExecutiveSummaryView({
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-medium text-slate-400">
-                        {item.marketplace} · {item.grupoProduto}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-400">
+                        <span>{item.marketplace} · {item.grupoProduto}</span>
+                        {(hasConnectedOAuth || realMatch) && (
+                          <DataOriginBadge origin="leitura_direta" detail="API Oficial ML" />
+                        )}
                       </div>
                       <h4 className="mt-0.5 text-sm font-semibold text-slate-100">
                         {item.titulo}
@@ -555,29 +724,55 @@ export function ExecutiveSummaryView({
                     </motion.span>
                   </div>
 
-                  <div className="font-tabular mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-                    <span>
-                      Preço:{' '}
-                      <strong className="text-sky-300">
-                        {formatBrl(item.preco)}
-                      </strong>
-                    </span>
-                    <span>
-                      Vendas Hoje:{' '}
-                      <strong className="text-emerald-400">
-                        {item.vendasHoje} un.
-                      </strong>
-                    </span>
-                    <span>
-                      Lucro:{' '}
-                      <strong className="text-emerald-300">
-                        {formatBrl(item.lucroLiquidoHoje)}
-                      </strong>
-                    </span>
-                    <span>Catálogo + FULL ativos</span>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="font-tabular flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+                      <span>
+                        Preço:{' '}
+                        <strong className="text-sky-300">
+                          {formatBrl(item.preco)}
+                        </strong>
+                      </span>
+                      {realWin && (
+                        <>
+                          <span>
+                            Visitas ({mlMetricsPeriod}):{' '}
+                            <strong className="text-sky-300">
+                              {realWin.visitas.toLocaleString('pt-BR')}
+                            </strong>
+                          </span>
+                          <span>
+                            Conversão:{' '}
+                            <strong className="text-amber-300">
+                              {realWin.taxaConversaoPct.toFixed(2)}%
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                      <span>
+                        Vendas 24h:{' '}
+                        <strong className="text-emerald-400">
+                          {realMatch ? realMatch.janelas.h24.unidades : item.vendasHoje} un.
+                        </strong>
+                      </span>
+                      <span>
+                        Lucro:{' '}
+                        <strong className="text-emerald-300">
+                          {formatBrl(item.lucroLiquidoHoje)}
+                        </strong>
+                      </span>
+                      <span>Catálogo + FULL ativos</span>
+                    </div>
+                    {realMatch && (
+                      <PurchaseHistorySparkline
+                        historicoDiario={realMatch.historicoDiario}
+                        historicoHorario={realMatch.historicoHorario}
+                        horarioPico={realMatch.horarioPico}
+                      />
+                    )}
                   </div>
                 </motion.article>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -608,7 +803,10 @@ export function ExecutiveSummaryView({
             </div>
           ) : (
             <div className="space-y-3">
-              {summary.paraMelhorar.map((item: AuditedListing, idx: number) => (
+              {summary.paraMelhorar.map((item: AuditedListing, idx: number) => {
+                const realMatch = findRealMetricsMatch(item.url, item.id, item.titulo);
+                const realWin = realMatch?.janelas[periodWinKey];
+                return (
                 <motion.article
                   key={item.id}
                   initial={
@@ -625,8 +823,11 @@ export function ExecutiveSummaryView({
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-medium text-slate-400">
-                        {item.marketplace} · {item.grupoProduto}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-400">
+                        <span>{item.marketplace} · {item.grupoProduto}</span>
+                        {(hasConnectedOAuth || realMatch) && (
+                          <DataOriginBadge origin="leitura_direta" detail="API Oficial ML" />
+                        )}
                       </div>
                       <h4 className="mt-0.5 text-sm font-semibold text-slate-100">
                         {item.titulo}
@@ -661,8 +862,15 @@ export function ExecutiveSummaryView({
                         onOptimizeListing({
                           titulo: item.titulo,
                           preco: item.preco,
-                          vendas: item.vendasHoje,
+                          vendas: realMatch
+                            ? realMatch.janelas.d30.unidades
+                            : item.vendasHoje,
                           motivoPrincipal: item.motivosFalha.join(' | '),
+                          url: realMatch?.url || item.url,
+                          itemId:
+                            realMatch?.itemId ||
+                            extractMlbIdFromText(item.url) ||
+                            undefined,
                         })
                       }
                       className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_16px_rgba(251,191,36,0.2)] transition hover:bg-amber-300 whitespace-nowrap"
@@ -671,42 +879,68 @@ export function ExecutiveSummaryView({
                     </motion.button>
                   </div>
 
-                  <div className="font-tabular mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
-                    <span>
-                      Meu Preço:{' '}
-                      <strong className="text-slate-200">
-                        {formatBrl(item.preco)}
-                      </strong>
-                    </span>
-                    {item.precoMedioConcorrentes > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="font-tabular flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
                       <span>
-                        Média Conc.:{' '}
-                        <strong className="text-sky-300">
-                          {formatBrl(item.precoMedioConcorrentes)}
+                        Meu Preço:{' '}
+                        <strong className="text-slate-200">
+                          {formatBrl(item.preco)}
                         </strong>
                       </span>
+                      {realWin && (
+                        <>
+                          <span>
+                            Visitas ({mlMetricsPeriod}):{' '}
+                            <strong className="text-sky-300">
+                              {realWin.visitas.toLocaleString('pt-BR')}
+                            </strong>
+                          </span>
+                          <span>
+                            Conversão:{' '}
+                            <strong className="text-amber-300">
+                              {realWin.taxaConversaoPct.toFixed(2)}%
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                      {item.precoMedioConcorrentes > 0 && (
+                        <span>
+                          Média Conc.:{' '}
+                          <strong className="text-sky-300">
+                            {formatBrl(item.precoMedioConcorrentes)}
+                          </strong>
+                        </span>
+                      )}
+                      <span>
+                        Vendas 24h:{' '}
+                        <strong className="text-slate-200">
+                          {realMatch ? realMatch.janelas.h24.unidades : item.vendasHoje} un.
+                        </strong>
+                      </span>
+                      <span>
+                        Estoque:{' '}
+                        <strong className="text-slate-200">
+                          {item.estoqueAtual} un.
+                        </strong>
+                      </span>
+                    </div>
+                    {realMatch && (
+                      <PurchaseHistorySparkline
+                        historicoDiario={realMatch.historicoDiario}
+                        historicoHorario={realMatch.historicoHorario}
+                        horarioPico={realMatch.horarioPico}
+                      />
                     )}
-                    <span>
-                      Vendas:{' '}
-                      <strong className="text-slate-200">
-                        {item.vendasHoje} un.
-                      </strong>
-                    </span>
-                    <span>
-                      Estoque:{' '}
-                      <strong className="text-slate-200">
-                        {item.estoqueAtual} un.
-                      </strong>
-                    </span>
                   </div>
                 </motion.article>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
       </div>
 
-      {/* Resumo da Varredura de Mercado (monitor.py -> Varredura_Mercado) */}
+      {/* Resumo da Varredura de Mercado */}
       {marketSweeps.length > 0 && (
         <section
           aria-label="Varredura Horária de Mercado"
@@ -718,11 +952,10 @@ export function ExecutiveSummaryView({
                 <h3 className="font-display text-base font-semibold text-slate-100">
                   Última Varredura Real de Mercado (.com.br)
                 </h3>
-                <DataOriginBadge origin="leitura_direta" detail="Varredura_Mercado" />
+                <DataOriginBadge origin="leitura_direta" detail="Monitoramento de Mercado" />
               </div>
               <p className="text-xs text-slate-400">
-                Faixas reais de preço e penetração de Catálogo registradas em{' '}
-                <code className="text-sky-300">Varredura_Mercado</code>
+                Faixas reais de preço e penetração de Catálogo registradas nas coletas de mercado
               </p>
             </div>
           </div>

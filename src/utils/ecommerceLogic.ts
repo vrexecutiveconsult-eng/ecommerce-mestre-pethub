@@ -116,6 +116,12 @@ export interface MonitoredListing {
   promocaoNome?: string;
   descontoPct?: number;
   origemTabela?: 'config' | 'catalogo_loja';
+  custo_real?: number | null;
+  margem_real?: number | null;
+  lucro_liquido?: number | null;
+  status_custo?: 'Com Custo' | 'Sem Custo';
+  acos_ideal?: number | null;
+  roas_objetivo?: number | null;
 }
 
 export interface PricingDefaults {
@@ -573,23 +579,27 @@ export function calculateKpis(
   const conc = filtered.filter((item) => item.tipo === 'Concorrente');
 
   let faturamentoHoje = 0;
+  let faturamentoComCusto = 0;
   let lucroLiquido = 0;
   let totalVendas = 0;
 
   for (const item of meus) {
     const vendas = item.vendasHoje;
     const fatItem = vendas * item.preco;
-    const breakdown = calculatePricingBreakdown({
-      precoVenda: item.preco,
-      meuCusto: item.meuCusto,
-      impostoPct: item.impostoPct,
-      comissaoPct: item.comissaoPct,
-      taxaFixa: item.taxaFixa,
-      freteEstimado: item.freteEstimado,
-    });
     faturamentoHoje += fatItem;
-    lucroLiquido += vendas * breakdown.lucroLiquido;
     totalVendas += vendas;
+    if (item.meuCusto > 0) {
+      const breakdown = calculatePricingBreakdown({
+        precoVenda: item.preco,
+        meuCusto: item.meuCusto,
+        impostoPct: item.impostoPct,
+        comissaoPct: item.comissaoPct,
+        taxaFixa: item.taxaFixa,
+        freteEstimado: item.freteEstimado,
+      });
+      faturamentoComCusto += fatItem;
+      lucroLiquido += vendas * breakdown.lucroLiquido;
+    }
   }
 
   const vendasConcorrentes = conc.reduce(
@@ -598,7 +608,7 @@ export function calculateKpis(
   );
   const ticketMedio = totalVendas > 0 ? faturamentoHoje / totalVendas : 0;
   const margemMediaPct =
-    faturamentoHoje > 0 ? (lucroLiquido / faturamentoHoje) * 100 : 0;
+    faturamentoComCusto > 0 ? (lucroLiquido / faturamentoComCusto) * 100 : 0;
 
   return {
     faturamentoHoje: Number(faturamentoHoje.toFixed(2)),
@@ -1496,6 +1506,10 @@ export function inferListingDataOrigin(fonte?: string): DataOriginType {
     s.includes('avaliacoes diretas') ||
     s.includes('google trends') ||
     s.includes('tendencias.mercadolivre.com.br') ||
+    s.includes('api oficial') ||
+    s.includes('sites/mlb') ||
+    s.includes('oauth') ||
+    s.includes('leitura direta') ||
     s.includes('historico_hora') ||
     s.includes('estoque_custos') ||
     s.includes('catalogo_lojas') ||
@@ -1504,6 +1518,34 @@ export function inferListingDataOrigin(fonte?: string): DataOriginType {
     return 'leitura_direta';
   }
   return 'estimativa';
+}
+
+export function isDirectMarketplaceListingUrl(rawUrl: string): boolean {
+  const clean = String(rawUrl || '').trim();
+  if (!isAllowedBrazilMarketplaceUrl(clean)) return false;
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (host.startsWith('lista.')) return false;
+    if (path.startsWith('/search') || path.startsWith('/busca')) return false;
+    if (host.includes('mercadolivre.com.br')) {
+      return (
+        host.startsWith('produto.') ||
+        /\/p\/mlb/i.test(path) ||
+        /\/mlb-?\d{5,}/i.test(path)
+      );
+    }
+    if (host.includes('shopee.com.br')) {
+      return /-i\.\d+\.\d+/i.test(path) || /\/product\//i.test(path);
+    }
+    if (host.includes('magazineluiza.com.br')) {
+      return /\/p\//i.test(path);
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export function inferSourcesDataOrigin(sources?: string[]): DataOriginType {
@@ -1660,10 +1702,17 @@ export interface RadarListing {
   vendedor: string;
   marketplace: 'Mercado Livre' | 'Shopee' | 'Magalu';
   url: string;
+  permalink?: string;
+  foto?: string;
+  mlItemId?: string;
+  reputacaoVendedor?: string;
+  reputacaoCor?: 'green' | 'light_green' | 'yellow' | 'orange' | 'red' | 'neutral';
+  freteGratis?: boolean;
   preco: number;
   nota: number;
   avaliacoes: number;
   vendasEstimadas: number;
+  vendasReais?: number;
   visitasEstimadas?: number;
   full: boolean;
   catalogo: boolean;
@@ -1686,6 +1735,12 @@ export interface RadarKpis {
   total: number;
   minPreco: number;
   maxPreco: number;
+}
+
+export interface RadarLeaderTerm {
+  termo: string;
+  count: number;
+  pct: number;
 }
 
 const PT_SEARCH_STOPWORDS = new Set([
@@ -1939,6 +1994,52 @@ export function calculateRadarKpis(items: RadarListing[]): RadarKpis {
   };
 }
 
+export function calculateRadarLeaderTerms(
+  items: RadarListing[],
+  topN = 10
+): RadarLeaderTerm[] {
+  if (!items || items.length === 0) return [];
+  const counts = new Map<string, { display: string; count: number }>();
+
+  for (const item of items) {
+    const seen = new Set<string>();
+    const rawTokens = String(item.titulo || '')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+    for (const rawTok of rawTokens) {
+      const norm = rawTok
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (
+        norm.length < 2 ||
+        PT_SEARCH_STOPWORDS.has(norm) ||
+        RANKING_STOPWORDS.has(norm) ||
+        seen.has(norm)
+      ) {
+        continue;
+      }
+      seen.add(norm);
+      const prev = counts.get(norm);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(norm, { display: rawTok.toLowerCase(), count: 1 });
+      }
+    }
+  }
+
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, topN)
+    .map((entry) => ({
+      termo: entry.display,
+      count: entry.count,
+      pct: Math.round((entry.count / items.length) * 100),
+    }));
+}
+
 export interface MyStoreGlobalStats {
   anunciosAtivos: number;
   vendasHoje: number;
@@ -2060,17 +2161,19 @@ export function computeMyStoreGlobalStats(
   for (const item of myListings) {
     const vendas = Math.max(0, Number(item.vendasHoje) || 0);
     const preco = Math.max(0, Number(item.preco) || 0);
-    const breakdown = calculatePricingBreakdown({
-      precoVenda: preco,
-      meuCusto: item.meuCusto,
-      impostoPct: item.impostoPct,
-      comissaoPct: item.comissaoPct,
-      taxaFixa: item.taxaFixa,
-      freteEstimado: item.freteEstimado,
-    });
     vendasHoje += vendas;
     faturamentoBruto += vendas * preco;
-    lucroLiquidoReal += vendas * breakdown.lucroLiquido;
+    if (item.meuCusto > 0) {
+      const breakdown = calculatePricingBreakdown({
+        precoVenda: preco,
+        meuCusto: item.meuCusto,
+        impostoPct: item.impostoPct,
+        comissaoPct: item.comissaoPct,
+        taxaFixa: item.taxaFixa,
+        freteEstimado: item.freteEstimado,
+      });
+      lucroLiquidoReal += vendas * breakdown.lucroLiquido;
+    }
     if (item.full) fullCount += 1;
     if (item.catalogo) catalogoCount += 1;
   }
@@ -3375,6 +3478,360 @@ export function cleanAdRescueCopyText(rawText: string): string {
   return cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+export interface AdRescueAttributeSignal {
+  id?: string;
+  name: string;
+  valueName: string;
+}
+
+const FORBIDDEN_RESCUE_TITLE_TERMS: string[] = [
+  'promocao',
+  'frete gratis',
+  'gratis',
+  'oferta',
+  'desconto',
+  'liquidacao',
+  'queima de estoque',
+  'imperdivel',
+  'melhor do mercado',
+  'o melhor',
+  'incrivel',
+  'maravilhoso',
+  'fantastico',
+  'espetacular',
+  'sensacional',
+  'revolucionario',
+  'super oferta',
+  'oportunidade unica',
+  'top de linha',
+  'nota 1000',
+  '100% perfeito',
+  'barato demais',
+  'mais barato',
+  'barato',
+];
+
+export function hasForbiddenAdRescueTitleTerm(text: string): boolean {
+  const norm = normalizeRankingText(String(text || ''));
+  if (!norm) return false;
+  const padded = ` ${norm} `;
+  for (const term of FORBIDDEN_RESCUE_TITLE_TERMS) {
+    const clean = normalizeRankingText(term);
+    if (!clean) continue;
+    if (padded.includes(` ${clean} `)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isTitleRepeatingOriginal(
+  candidateTitle: string,
+  originalTitle: string
+): boolean {
+  const candNorm = normalizeRankingText(candidateTitle).replace(/[^a-z0-9\s]/g, '').trim();
+  const origNorm = normalizeRankingText(originalTitle).replace(/[^a-z0-9\s]/g, '').trim();
+  if (!candNorm || !origNorm) return false;
+  if (candNorm === origNorm) return true;
+  if (origNorm.length >= 18 && (candNorm.startsWith(origNorm) || origNorm.startsWith(candNorm))) {
+    return true;
+  }
+
+  const candTokens = candNorm.split(/\s+/).filter((t) => t.length >= 2 && !RANKING_STOPWORDS.has(t));
+  const origTokens = origNorm.split(/\s+/).filter((t) => t.length >= 2 && !RANKING_STOPWORDS.has(t));
+  if (candTokens.length === 0 || origTokens.length === 0) return false;
+
+  const origSet = new Set(origTokens);
+  const candSet = new Set(candTokens);
+  const intersection = candTokens.filter((t) => origSet.has(t)).length;
+  const jaccard = intersection / Math.max(1, new Set([...candTokens, ...origTokens]).size);
+
+  // If almost identical token set AND starts with the exact same 3 words, treat as repetitive
+  const samePrefix =
+    candTokens.slice(0, 3).join(' ') === origTokens.slice(0, 3).join(' ');
+  if (jaccard >= 0.85 && samePrefix) {
+    return true;
+  }
+  if (candSet.size === origSet.size && jaccard >= 0.95) {
+    return true;
+  }
+  return false;
+}
+
+function cleanTitleTokenText(raw: string): string {
+  return String(raw || '')
+    .replace(/[|•/\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractRescueProductSignals(params: {
+  titulo: string;
+  atributosReais?: AdRescueAttributeSignal[];
+  palavrasChaveReais?: string[];
+  concorrentesTitulos?: string[];
+}): {
+  brand: string;
+  weightOrQty: string;
+  flavorOrVariant: string;
+  targetAudience: string;
+  materialOrModel: string;
+  coreProduct: string;
+  extraKeywords: string[];
+} {
+  const attrs = params.atributosReais || [];
+  const findAttr = (keys: string[]): string => {
+    for (const a of attrs) {
+      const idU = String(a.id || '').toUpperCase();
+      const nameL = normalizeRankingText(a.name || '');
+      if (keys.some((k) => idU.includes(k) || nameL.includes(k.toLowerCase()))) {
+        const val = cleanTitleTokenText(a.valueName);
+        if (val && !/^(n\/a|nao se aplica|generica|genérica|outro)$/i.test(val)) {
+          return val;
+        }
+      }
+    }
+    return '';
+  };
+
+  const titleClean = cleanTitleTokenText(params.titulo);
+  const qtyMatch = titleClean.match(
+    /\b\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l|lt|un|unidades|capsulas|cápsulas|comprimidos|sachês|saches|metros|cm)\b/i
+  );
+  const brand = findAttr(['BRAND', 'MARCA']);
+  const weightOrQty =
+    findAttr(['NET_WEIGHT', 'WEIGHT', 'VOLUME_CAPACITY', 'UNITS_PER_PACK', 'PESO']) ||
+    (qtyMatch ? qtyMatch[0].replace(/\s+/g, '') : '');
+  const flavorOrVariant = findAttr(['FLAVOR', 'SABOR', 'COLOR', 'COR', 'FRAGRANCE', 'AROMA']);
+  const targetAudience =
+    findAttr(['ANIMAL_SPECIES', 'PET_TYPE', 'DOG_SIZE', 'LIFE_STAGE', 'AGE_GROUP', 'ESPECIE', 'PORTE']) ||
+    (titleClean.match(
+      /\b(?:c[aã]es?\s+adultos?|c[aã]es?\s+filhotes?|gatos?\s+castrados?|gatos?\s+adultos?|ra[cç]as?\s+pequenas?|ra[cç]as?\s+m[eé]dias?|ra[cç]as?\s+grandes?|pets?|c[aã]es?|gatos?|cachorros?)\b/i
+    )?.[0] || '');
+  const materialOrModel = findAttr(['MATERIAL', 'MODEL', 'MODELO']);
+
+  // Core noun words (strip trailing filler / forbidden terms)
+  const titleWords = titleClean
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !hasForbiddenAdRescueTitleTerm(w));
+  const coreProduct = titleWords.slice(0, 4).join(' ') || titleClean.slice(0, 32);
+
+  const origNorm = normalizeRankingText(titleClean);
+  const pool = new Set<string>();
+  for (const kw of params.palavrasChaveReais || []) {
+    const cleanKw = cleanTitleTokenText(kw);
+    if (
+      cleanKw.length >= 3 &&
+      !hasForbiddenAdRescueTitleTerm(cleanKw) &&
+      !origNorm.includes(normalizeRankingText(cleanKw))
+    ) {
+      pool.add(cleanKw);
+    }
+  }
+  for (const compTitle of params.concorrentesTitulos || []) {
+    const tokens = cleanTitleTokenText(compTitle).split(/\s+/);
+    for (const tok of tokens) {
+      const normTok = normalizeRankingText(tok);
+      if (
+        normTok.length >= 4 &&
+        !RANKING_STOPWORDS.has(normTok) &&
+        !PT_SEARCH_STOPWORDS.has(normTok) &&
+        !hasForbiddenAdRescueTitleTerm(tok) &&
+        !origNorm.includes(normTok)
+      ) {
+        pool.add(tok);
+      }
+    }
+  }
+
+  return {
+    brand,
+    weightOrQty,
+    flavorOrVariant,
+    targetAudience,
+    materialOrModel,
+    coreProduct,
+    extraKeywords: Array.from(pool).slice(0, 12),
+  };
+}
+
+export function buildDistinctSeoTitles60(params: {
+  currentTitle: string;
+  aiCandidates?: string[];
+  palavrasChaveReais?: string[];
+  atributosReais?: AdRescueAttributeSignal[];
+  concorrentesTitulos?: string[];
+}): string[] {
+  const sig = extractRescueProductSignals({
+    titulo: params.currentTitle,
+    atributosReais: params.atributosReais,
+    palavrasChaveReais: params.palavrasChaveReais,
+    concorrentesTitulos: params.concorrentesTitulos,
+  });
+
+  const kw1 = sig.extraKeywords[0] || '';
+  const kw2 = sig.extraKeywords[1] || '';
+  const kw3 = sig.extraKeywords[2] || '';
+  const coreWords = sig.coreProduct.split(/\s+/).filter(Boolean);
+  const shortCore = coreWords.slice(0, 3).join(' ');
+  const twoWordCore = coreWords.slice(0, 2).join(' ') || shortCore;
+
+  const fallbackTemplates = [
+    // 1. Termo mais buscado na frente + Produto + Peso/Qtd + Marca
+    [kw1 || sig.targetAudience, shortCore, sig.weightOrQty, sig.brand]
+      .filter(Boolean)
+      .join(' '),
+    // 2. Marca + Produto + Sabor/Material + Peso/Qtd + Público
+    [sig.brand, twoWordCore, sig.flavorOrVariant || sig.materialOrModel || kw2, sig.weightOrQty, sig.targetAudience]
+      .filter(Boolean)
+      .join(' '),
+    // 3. Produto + Público-alvo + Diferencial buscado + Peso/Qtd
+    [twoWordCore, sig.targetAudience || 'Uso Diário', kw1 || kw2 || 'Alta Absorção', sig.weightOrQty]
+      .filter(Boolean)
+      .join(' '),
+    // 4. Diferencial técnico / Sabor + Produto + Peso + Original NF
+    [sig.flavorOrVariant || kw2 || kw3 || 'Linha Técnica', shortCore, sig.weightOrQty, 'Original NF']
+      .filter(Boolean)
+      .join(' '),
+    // 5. Variação secundária invertendo ordem + Pronta Entrega
+    [sig.targetAudience || kw1, sig.brand, twoWordCore, sig.weightOrQty, 'Pronta Entrega']
+      .filter(Boolean)
+      .join(' '),
+    // 6. Variação compacta com especificações reais
+    [shortCore, sig.materialOrModel || sig.flavorOrVariant, kw3 || kw1, 'Nota Fiscal']
+      .filter(Boolean)
+      .join(' '),
+    // 7. Variação orientada a aplicação real
+    [twoWordCore, kw1 || 'Nutrição Completa', sig.brand, sig.weightOrQty || 'Envio Imediato']
+      .filter(Boolean)
+      .join(' '),
+    // 8. Variação direta com termo técnico
+    [kw2 || 'Original', sig.brand, shortCore, sig.weightOrQty]
+      .filter(Boolean)
+      .join(' '),
+  ];
+
+  const rawPool = [...(params.aiCandidates || []), ...fallbackTemplates];
+  const accepted: string[] = [];
+  const seenNorm = new Set<string>();
+
+  for (const raw of rawPool) {
+    if (accepted.length >= 4) break;
+    const cleaned = cleanTitleTokenText(String(raw || ''));
+    if (!cleaned || cleaned.length < 14) continue;
+    if (hasForbiddenAdRescueTitleTerm(cleaned)) continue;
+    const capped = truncateSeoTitle60(cleaned);
+    if (capped.length < 14 || capped.length > 60) continue;
+    if (hasForbiddenAdRescueTitleTerm(capped)) continue;
+    if (isTitleRepeatingOriginal(capped, params.currentTitle)) continue;
+
+    const norm = normalizeRankingText(capped);
+    if (!norm || seenNorm.has(norm)) continue;
+    if (accepted.some((prev) => isTitleRepeatingOriginal(capped, prev))) continue;
+
+    seenNorm.add(norm);
+    accepted.push(capped);
+  }
+
+  // Last-resort guarantee of 4 non-repetitive options <= 60 chars
+  const safeModifiers = [
+    `${sig.weightOrQty || 'Original'} Pronta Entrega BR`,
+    `${sig.brand || 'Linha'} Nota Fiscal Imediato`,
+    `${sig.targetAudience || 'Uso Diário'} Embalagem Lacrada`,
+    `Especificação Real Envio Rápido`,
+  ];
+  let modIdx = 0;
+  while (accepted.length < 4 && modIdx < safeModifiers.length) {
+    const candidate = truncateSeoTitle60(`${twoWordCore} ${safeModifiers[modIdx]}`.trim());
+    modIdx += 1;
+    const norm = normalizeRankingText(candidate);
+    if (
+      candidate.length >= 14 &&
+      !seenNorm.has(norm) &&
+      !isTitleRepeatingOriginal(candidate, params.currentTitle) &&
+      !hasForbiddenAdRescueTitleTerm(candidate)
+    ) {
+      seenNorm.add(norm);
+      accepted.push(candidate);
+    }
+  }
+
+  return accepted.slice(0, 4);
+}
+
+export function buildStructuredSeoDescription(params: {
+  titulo: string;
+  full?: boolean;
+  catalogo?: boolean;
+  atributosReais?: AdRescueAttributeSignal[];
+  palavrasChaveReais?: string[];
+  descricaoAtual?: string;
+}): string {
+  const sig = extractRescueProductSignals({
+    titulo: params.titulo,
+    atributosReais: params.atributosReais,
+    palavrasChaveReais: params.palavrasChaveReais,
+  });
+  const kitInfo = detectOfferKitVsUnit(params.titulo, params.descricaoAtual || '', 0);
+  const kwHighlight = sig.extraKeywords.slice(0, 4).join(', ');
+  const targetLabel = sig.targetAudience || 'quem busca desempenho, praticidade e segurança no dia a dia';
+
+  const ganchoCompra = `${params.titulo}${sig.brand ? ` da marca ${sig.brand}` : ''} foi selecionado para atender ${targetLabel}, unindo especificações reais conferidas, excelente rendimento${sig.weightOrQty ? ` (${sig.weightOrQty})` : ''} e envio rápido em estoque nacional.`;
+
+  const beneficios: string[] = [
+    `• Alta eficiência no uso diário${sig.flavorOrVariant ? ` com padrão ${sig.flavorOrVariant}` : ''} para resultados consistentes desde o primeiro uso.`,
+    `• Especificação técnica alinhada ao que os compradores mais pesquisam${kwHighlight ? ` (${kwHighlight})` : ''}.`,
+    `• ${sig.weightOrQty ? `Apresentação de ${sig.weightOrQty} ideal para melhor custo-benefício por uso` : 'Padronização rigorosa de lote para evitar variações ou desperdício'}.`,
+    `• Compra segura com procedimento original lacrado de fábrica e conferência antes da expedição.`,
+  ];
+
+  const specLines: string[] = [];
+  if (params.atributosReais && params.atributosReais.length > 0) {
+    for (const attr of params.atributosReais.slice(0, 10)) {
+      const n = cleanTitleTokenText(attr.name);
+      const v = cleanTitleTokenText(attr.valueName);
+      if (n && v) {
+        specLines.push(`• ${n}: ${v}`);
+      }
+    }
+  }
+  if (specLines.length === 0) {
+    specLines.push(`• Produto: ${params.titulo}`);
+    if (sig.brand) specLines.push(`• Marca: ${sig.brand}`);
+    if (sig.weightOrQty) specLines.push(`• Peso / Volume / Quantidade: ${sig.weightOrQty}`);
+    if (sig.flavorOrVariant) specLines.push(`• Variante / Sabor / Cor: ${sig.flavorOrVariant}`);
+    if (sig.targetAudience) specLines.push(`• Indicação: ${sig.targetAudience}`);
+    if (sig.materialOrModel) specLines.push(`• Material / Modelo: ${sig.materialOrModel}`);
+    specLines.push('• Condição: Novo, original e lacrado');
+  }
+
+  const embalagemLine = kitInfo.isKit
+    ? `• Kit com ${kitInfo.kitQuantidade} unidades de ${sig.coreProduct}${sig.weightOrQty ? ` (${sig.weightOrQty})` : ''}, devidamente protegidas para transporte.`
+    : `• 01 unidade de ${params.titulo} lacrada de fábrica com proteção contra impactos.`;
+
+  const garantiaEnvio = [
+    `• Nota Fiscal Eletrônica (NF-e) emitida em 100% dos pedidos para CPF ou CNPJ.`,
+    `• Logística: ${params.full ? 'Envio Full direto do centro de distribuição para entrega expressa.' : 'Postagem rápida com código de rastreamento ativo no Mercado Envios.'}`,
+    `• Garantia: Cobertura assegurada contra defeitos de fabricação conforme o Código de Defesa do Consumidor e suporte pós-venda ágil.`,
+  ];
+
+  return [
+    ganchoCompra,
+    '',
+    'PRINCIPAIS BENEFÍCIOS:',
+    ...beneficios,
+    '',
+    'ESPECIFICAÇÕES TÉCNICAS:',
+    ...specLines,
+    '',
+    'CONTEÚDO DA EMBALAGEM:',
+    embalagemLine,
+    '',
+    'GARANTIA E ENVIO:',
+    ...garantiaEnvio,
+  ].join('\n');
+}
+
 export function buildFallbackAdRescueDiagnosis(params: {
   url?: string;
   marketplace?: AdRescueAnalyzedListing['marketplace'];
@@ -3394,6 +3851,8 @@ export function buildFallbackAdRescueDiagnosis(params: {
   precoOrigem?: DataOriginType;
   fotosOrigem?: DataOriginType;
   palavrasChaveReais?: string[];
+  atributosReais?: AdRescueAttributeSignal[];
+  descricaoAtual?: string;
 }): AdRescueDiagnosisResult {
   const titulo = params.titulo.trim() || 'Produto Técnico Pronta Entrega';
   const precoMedioRaw = Math.max(0, Number(params.precoMedioConcorrencia) || 0);
@@ -3448,7 +3907,12 @@ export function buildFallbackAdRescueDiagnosis(params: {
         )
       : Number((preco * 0.95).toFixed(2));
 
-  const novosTitulosSeo = generateSeoTitles(titulo, '', 'Original NF').slice(0, 4);
+  const novosTitulosSeo = buildDistinctSeoTitles60({
+    currentTitle: titulo,
+    palavrasChaveReais: params.palavrasChaveReais,
+    atributosReais: params.atributosReais,
+    concorrentesTitulos: (params.concorrentesDiretos || []).map((c) => c.titulo),
+  });
   const novaAbertura = [
     `${titulo} com especificações conferidas, despacho ágil no Brasil e emissão de Nota Fiscal para compra segura e sem surpresas no recebimento.`,
     '• Pronta entrega com postagem rápida e embalagem reforçada',
@@ -3456,23 +3920,17 @@ export function buildFallbackAdRescueDiagnosis(params: {
     '• Atendimento pós-venda direto no Brasil e garantia contra defeitos',
   ].join('\n');
 
-  const novaDescricaoCompleta = [
-    `${titulo} desenvolvido para uso prático e desempenho consistente no dia a dia, com estoque nacional, embalagem protegida e emissão de Nota Fiscal.`,
-    '',
-    `• Produto: ${titulo}`,
-    `• Disponibilidade: Pronta entrega no Brasil (${full ? 'envio Full agilizado' : 'envio padrão com rastreamento'})`,
-    '• Documentação: Nota Fiscal eletrônica emitida em todas as vendas',
-    '• Conferência: Item inspecionado antes da expedição para evitar avarias',
-    '',
-    '• Produto original e conferido antes da postagem? Sim, conferência integral e Nota Fiscal inclusa.',
-    '• Em quanto tempo é enviado? Despacho imediato após a confirmação do pedido na plataforma.',
-    '• Possui garantia e suporte? Sim, garantia assegurada conforme o Código de Defesa do Consumidor e suporte pós-venda.',
-    '',
-    'Confira as especificações acima e finalize seu pedido com envio seguro para todo o Brasil.',
-  ].join('\n');
+  const novaDescricaoCompleta = buildStructuredSeoDescription({
+    titulo,
+    full,
+    catalogo,
+    atributosReais: params.atributosReais,
+    palavrasChaveReais: params.palavrasChaveReais,
+    descricaoAtual: params.descricaoAtual,
+  });
 
   const checklistMelhoria: string[] = [
-    `Atualizar o título técnico para um dos modelos SEO (45 a 60 caracteres) sem adjetivos genéricos, iniciando pela palavra-chave exata.`,
+    `Atualizar o título técnico para um dos 4 modelos SEO (até 60 caracteres) com termos pesquisados pelos compradores e sem repetir o título atual.`,
     fotos < 7
       ? `Completar de ${fotos} para pelo menos 7 fotos com fundo branco na capa, medidas e infográfico técnico.`
       : `Revisar a 1ª foto de capa com fundo branco puro e zoom claro nas especificações principais.`,
@@ -3482,7 +3940,7 @@ export function buildFallbackAdRescueDiagnosis(params: {
     !catalogo
       ? `Verificar elegibilidade para vincular o anúncio ao Catálogo / Buy Box da plataforma.`
       : `Monitorar preço do Buy Box diariamente para defender a posição principal.`,
-    `Publicar a descrição estratégica limpa acima com especificações reais, respostas às principais dúvidas e garantia nacional.`,
+    `Publicar a descrição SEO estruturada acima com benefícios, especificações reais, conteúdo da embalagem e garantia nacional.`,
   ];
 
   const justificativaPreco =
@@ -10391,6 +10849,404 @@ export function computeListingChangelogDiffs(
 
   return diffs;
 }
+
+export function isStrictlyDirectProductPermalink(rawUrl: string): boolean {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (
+    lower.includes('/jm/search') ||
+    lower.includes('lista.mercadolivre') ||
+    lower.includes('/mclics/') ||
+    /\/\/click\d*\./i.test(lower) ||
+    lower.includes('/count/')
+  ) {
+    return false;
+  }
+  return isDirectMarketplaceListingUrl(clean);
+}
+
+export interface ResolvedRealCostEconomics {
+  custo_real: number | null;
+  margem_real: number | null;
+  lucro_liquido: number | null;
+  status_custo: 'Com Custo' | 'Sem Custo';
+  acos_ideal: number | null;
+  roas_objetivo: number | null;
+  impostoPct: number;
+  comissaoPct: number;
+  taxaFixa: number;
+  freteEstimado: number;
+  matchedSku?: string;
+}
+
+export function resolveListingRealCostEconomics(params: {
+  precoVenda: number;
+  sellerSku?: string;
+  itemId?: string;
+  titulo?: string;
+  listingTypeId?: string;
+  catalogListing?: boolean;
+  comissaoPctOverride?: number;
+  impostoPctOverride?: number;
+  taxaFixaOverride?: number;
+  freteOverride?: number;
+  directCostOverride?: number;
+  inventoryItems: InventoryCostItem[];
+  upsellerSkuMap?: UpsellerSkuMapRow[];
+}): ResolvedRealCostEconomics {
+  const preco = Math.max(0, Number(params.precoVenda) || 0);
+  const sellerSkuNorm = normalizeSkuKey(params.sellerSku || '');
+  const itemMlbUpper = normalizeMlAdId(params.itemId || '') || '';
+  const tituloNorm = String(params.titulo || '').trim().toLowerCase();
+
+  // Descobre SKUs alternativos via Mapa_SKUs_UpSeller
+  const candidateSkus = new Set<string>();
+  if (sellerSkuNorm) candidateSkus.add(sellerSkuNorm);
+
+  for (const mapRow of params.upsellerSkuMap || []) {
+    const mapSku = normalizeSkuKey(mapRow.sku || '');
+    const mapAnuncioSku = normalizeSkuKey(mapRow.mapeadoSkuAnuncio || '');
+    const mapItemId = normalizeMlAdId(mapRow.idAnuncio || '') || '';
+
+    const hitsSku =
+      sellerSkuNorm &&
+      (mapSku === sellerSkuNorm || mapAnuncioSku === sellerSkuNorm);
+    const hitsId = itemMlbUpper && mapItemId === itemMlbUpper;
+    if (hitsSku || hitsId) {
+      if (mapSku) candidateSkus.add(mapSku);
+      if (mapAnuncioSku) candidateSkus.add(mapAnuncioSku);
+    }
+  }
+
+  let matchedInv: InventoryCostItem | undefined;
+  for (const inv of params.inventoryItems || []) {
+    const invSku = normalizeSkuKey(inv.sku || '');
+    const invMlb =
+      extractMlbItemIdFromUrl(inv.url || '') ||
+      normalizeMlAdId(inv.sku || '') ||
+      '';
+    if (invSku && candidateSkus.has(invSku)) {
+      matchedInv = inv;
+      break;
+    }
+    if (itemMlbUpper && invMlb && invMlb === itemMlbUpper) {
+      matchedInv = inv;
+      break;
+    }
+  }
+
+  if (!matchedInv && tituloNorm.length >= 4) {
+    matchedInv = (params.inventoryItems || []).find(
+      (inv) => String(inv.titulo || '').trim().toLowerCase() === tituloNorm
+    );
+  }
+
+  const custoCandidate =
+    matchedInv && matchedInv.custoCompra > 0
+      ? matchedInv.custoCompra
+      : Number(params.directCostOverride) || 0;
+
+  const isPremium =
+    String(params.listingTypeId || '').trim().toLowerCase() === 'gold_pro';
+  const defaultComissao = isPremium
+    ? 17
+    : params.catalogListing
+      ? 14
+      : 12;
+  const comissaoPct =
+    params.comissaoPctOverride && params.comissaoPctOverride > 0
+      ? Number(params.comissaoPctOverride.toFixed(2))
+      : defaultComissao;
+  const impostoPct =
+    matchedInv && matchedInv.impostoPct >= 0
+      ? Number(matchedInv.impostoPct.toFixed(2))
+      : params.impostoPctOverride !== undefined && params.impostoPctOverride >= 0
+        ? Number(params.impostoPctOverride.toFixed(2))
+        : 6;
+  const taxaFixa =
+    params.taxaFixaOverride !== undefined && params.taxaFixaOverride >= 0
+      ? Number(params.taxaFixaOverride.toFixed(2))
+      : preco > 0 && preco < 79
+        ? 6
+        : 0;
+  const freteEstimado =
+    params.freteOverride !== undefined && params.freteOverride >= 0
+      ? Number(params.freteOverride.toFixed(2))
+      : preco >= 79
+        ? 18.5
+        : 0;
+
+  if (custoCandidate <= 0) {
+    return {
+      custo_real: null,
+      margem_real: null,
+      lucro_liquido: null,
+      status_custo: 'Sem Custo',
+      acos_ideal: null,
+      roas_objetivo: null,
+      impostoPct,
+      comissaoPct,
+      taxaFixa,
+      freteEstimado,
+      matchedSku: matchedInv?.sku || params.sellerSku || undefined,
+    };
+  }
+
+  const breakdown = calculatePricingBreakdown({
+    precoVenda: preco,
+    meuCusto: custoCandidate,
+    impostoPct,
+    comissaoPct,
+    taxaFixa,
+    freteEstimado,
+  });
+
+  const margemReal = Number(breakdown.margemPct.toFixed(2));
+  const lucroLiquido = Number(breakdown.lucroLiquido.toFixed(2));
+  const roasObjetivo =
+    margemReal > 0 ? Number((1 / (margemReal / 100)).toFixed(2)) : null;
+  const acosIdeal =
+    margemReal > 0 ? Number(Math.max(0, margemReal * 0.6).toFixed(2)) : null;
+
+  return {
+    custo_real: Number(custoCandidate.toFixed(2)),
+    margem_real: preco > 0 ? margemReal : null,
+    lucro_liquido: preco > 0 ? lucroLiquido : null,
+    status_custo: 'Com Custo',
+    acos_ideal: acosIdeal,
+    roas_objetivo: roasObjetivo,
+    impostoPct,
+    comissaoPct,
+    taxaFixa,
+    freteEstimado,
+    matchedSku: matchedInv?.sku || params.sellerSku || undefined,
+  };
+}
+
+export type AdsCampaignSuggestedAction =
+  | 'Escalar'
+  | 'Manter'
+  | 'Migrar de Campanha'
+  | 'Pausar/Retirar';
+
+export interface AdsCampaignSuggestionItem {
+  itemId: string;
+  titulo: string;
+  sellerSku: string;
+  url: string;
+  thumbnail: string;
+  preco: number;
+  status_custo: 'Com Custo' | 'Sem Custo';
+  custo_real: number | null;
+  margem_real: number | null;
+  lucro_liquido: number | null;
+  margem_liquida_maxima_pct: number | null;
+  roas_objetivo: number | null;
+  acos_teto_pct: number | null;
+  orcamento_diario_sugerido: number;
+  acao_recomendada: AdsCampaignSuggestedAction;
+  nome_campanha: string;
+  motivo: string;
+  link_painel_ads: string;
+  visitas30d: number;
+  unidades30d: number;
+  faturamento30d: number;
+  taxaConversaoPct: number;
+  emCampanhaAtiva: boolean;
+  roasAtualAds: number | null;
+  acosAtualAds: number | null;
+  gastoAdsPeriodo: number;
+}
+
+export function buildCampaignSuggestionForListing(params: {
+  itemId: string;
+  titulo: string;
+  sellerSku?: string;
+  url: string;
+  thumbnail?: string;
+  preco: number;
+  visitas30d: number;
+  unidades30d: number;
+  faturamento30d: number;
+  taxaConversaoPct: number;
+  full?: boolean;
+  catalogo?: boolean;
+  costEcon: ResolvedRealCostEconomics;
+  hasActiveAd: boolean;
+  adStats?: {
+    spend: number;
+    clicks: number;
+    impressions: number;
+    revenue: number;
+    acos: number | null;
+    roas: number | null;
+    campaignName?: string;
+  };
+}): AdsCampaignSuggestionItem {
+  const {
+    itemId,
+    titulo,
+    url,
+    preco,
+    visitas30d,
+    unidades30d,
+    faturamento30d,
+    taxaConversaoPct,
+    costEcon,
+    hasActiveAd,
+    adStats,
+  } = params;
+  const sellerSku = String(params.sellerSku || '').trim();
+  const thumbnail = String(params.thumbnail || '').trim();
+  const linkPainelAds = 'https://www.mercadolivre.com.br/publicidade';
+
+  if (costEcon.status_custo === 'Sem Custo' || costEcon.margem_real === null) {
+    return {
+      itemId,
+      titulo,
+      sellerSku,
+      url,
+      thumbnail,
+      preco,
+      status_custo: 'Sem Custo',
+      custo_real: null,
+      margem_real: null,
+      lucro_liquido: null,
+      margem_liquida_maxima_pct: null,
+      roas_objetivo: null,
+      acos_teto_pct: null,
+      orcamento_diario_sugerido: 0,
+      acao_recomendada: 'Pausar/Retirar',
+      nome_campanha: `Revisar Custo · ${sellerSku || itemId}`,
+      motivo:
+        'Sem Custo cadastrado para este SKU — importe o custo real antes de definir ROAS Objetivo ou investir em Ads.',
+      link_painel_ads: linkPainelAds,
+      visitas30d,
+      unidades30d,
+      faturamento30d,
+      taxaConversaoPct,
+      emCampanhaAtiva: hasActiveAd,
+      roasAtualAds: adStats?.roas ?? null,
+      acosAtualAds: adStats?.acos ?? null,
+      gastoAdsPeriodo: Number((adStats?.spend || 0).toFixed(2)),
+    };
+  }
+
+  const margemReal = costEcon.margem_real;
+  if (margemReal <= 0 || (costEcon.lucro_liquido ?? 0) <= 0) {
+    return {
+      itemId,
+      titulo,
+      sellerSku,
+      url,
+      thumbnail,
+      preco,
+      status_custo: 'Com Custo',
+      custo_real: costEcon.custo_real,
+      margem_real: margemReal,
+      lucro_liquido: costEcon.lucro_liquido,
+      margem_liquida_maxima_pct: margemReal,
+      roas_objetivo: null,
+      acos_teto_pct: 0,
+      orcamento_diario_sugerido: 0,
+      acao_recomendada: 'Pausar/Retirar',
+      nome_campanha: `Retirar · Margem Negativa · ${sellerSku || itemId}`,
+      motivo: `Margem pré-Ads de ${margemReal.toFixed(1)}% gera prejuízo por unidade — pausar ou retirar de Product Ads.`,
+      link_painel_ads: linkPainelAds,
+      visitas30d,
+      unidades30d,
+      faturamento30d,
+      taxaConversaoPct,
+      emCampanhaAtiva: hasActiveAd,
+      roasAtualAds: adStats?.roas ?? null,
+      acosAtualAds: adStats?.acos ?? null,
+      gastoAdsPeriodo: Number((adStats?.spend || 0).toFixed(2)),
+    };
+  }
+
+  const margemDecimal = margemReal / 100;
+  const roasObjetivo = Number((1 / margemDecimal).toFixed(2));
+  const acosTetoPct = Number(margemReal.toFixed(2));
+
+  let acao: AdsCampaignSuggestedAction = 'Manter';
+  let motivo = '';
+  const adAcos = adStats?.acos ?? null;
+  const adRoas = adStats?.roas ?? null;
+  const adSpend = adStats?.spend ?? 0;
+
+  if (hasActiveAd && adAcos !== null && adAcos > acosTetoPct) {
+    acao = adSpend > 25 && (adStats?.revenue ?? 0) <= 0 ? 'Pausar/Retirar' : 'Migrar de Campanha';
+    motivo = `ACOS real de ${adAcos.toFixed(1)}% ultrapassou o teto de margem (${acosTetoPct.toFixed(1)}%). Ajustar ROAS Objetivo mínimo para ${roasObjetivo}x.`;
+  } else if (hasActiveAd && adSpend >= 30 && (adStats?.revenue ?? 0) === 0) {
+    acao = 'Pausar/Retirar';
+    motivo = `Consumo de ${formatBrl(adSpend)} sem receita atribuída no período. Pausar item ou corrigir oferta/fotos antes de retomar.`;
+  } else if (
+    margemReal >= 15 &&
+    ((hasActiveAd && adRoas !== null && adRoas >= roasObjetivo * 1.15) ||
+      (!hasActiveAd && (unidades30d >= 4 || taxaConversaoPct >= 1.5)))
+  ) {
+    acao = 'Escalar';
+    motivo = hasActiveAd
+      ? `ROAS real de ${adRoas?.toFixed(2)}x supera o mínimo de equilíbrio (${roasObjetivo}x) com margem de ${margemReal.toFixed(1)}%.`
+      : `Conversão real de ${taxaConversaoPct.toFixed(2)}% (${unidades30d} un./30d) e margem de ${margemReal.toFixed(1)}% justificam campanha dedicada de escala.`;
+  } else if (!hasActiveAd && margemReal >= 10) {
+    acao = 'Migrar de Campanha';
+    motivo = `Anúncio lucrativo (${margemReal.toFixed(1)}% de margem) ainda sem entrega em Ads — incluir em campanha Rentabilidade com ROAS Objetivo ${roasObjetivo}x.`;
+  } else if (margemReal < 10) {
+    acao = 'Migrar de Campanha';
+    motivo = `Margem estreita de ${margemReal.toFixed(1)}% requer ROAS mínimo de ${roasObjetivo}x em campanha separada de proteção.`;
+  } else {
+    acao = 'Manter';
+    motivo = `Desempenho equilibrado dentro da meta de ROAS ${roasObjetivo}x e margem de ${margemReal.toFixed(1)}%.`;
+  }
+
+  const dailyRevBase = faturamento30d > 0 ? faturamento30d / 30 : preco * 0.5;
+  const rawDailyBudget =
+    acao === 'Pausar/Retirar'
+      ? 0
+      : acao === 'Escalar'
+        ? Math.max(25, Math.min(250, dailyRevBase * (margemDecimal * 0.55) + 15))
+        : acao === 'Manter'
+          ? Math.max(15, Math.min(120, dailyRevBase * (margemDecimal * 0.35) + 10))
+          : Math.max(12, Math.min(80, dailyRevBase * (margemDecimal * 0.3) + 8));
+
+  const orcamentoDiarioSugerido =
+    rawDailyBudget > 0 ? Number(rawDailyBudget.toFixed(2)) : 0;
+
+  const skuTag = sellerSku || itemId;
+  const nomeCampanha = `PADS · ${acao} · ${skuTag} · ROAS ${roasObjetivo}x`;
+
+  return {
+    itemId,
+    titulo,
+    sellerSku,
+    url,
+    thumbnail,
+    preco,
+    status_custo: 'Com Custo',
+    custo_real: costEcon.custo_real,
+    margem_real: margemReal,
+    lucro_liquido: costEcon.lucro_liquido,
+    margem_liquida_maxima_pct: margemReal,
+    roas_objetivo: roasObjetivo,
+    acos_teto_pct: acosTetoPct,
+    orcamento_diario_sugerido: orcamentoDiarioSugerido,
+    acao_recomendada: acao,
+    nome_campanha: nomeCampanha,
+    motivo,
+    link_painel_ads: linkPainelAds,
+    visitas30d,
+    unidades30d,
+    faturamento30d,
+    taxaConversaoPct,
+    emCampanhaAtiva: hasActiveAd,
+    roasAtualAds: adRoas,
+    acosAtualAds: adAcos,
+    gastoAdsPeriodo: Number(adSpend.toFixed(2)),
+  };
+}
+
 
 
 
