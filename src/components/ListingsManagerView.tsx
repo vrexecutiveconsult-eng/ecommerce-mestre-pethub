@@ -11,6 +11,7 @@ import {
   Search,
   Star,
   Store,
+  Target,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -22,9 +23,12 @@ import {
   formatBrl,
   generateListingSuggestions,
   isAllowedBrazilMarketplaceUrl,
+  parseNumeroBR,
+  safeFetchJson,
   type CatalogAuditBreakdown,
   type CatalogImportMode,
   type FavoriteListingRecord,
+  type InventoryCostItem,
   type ListingSuggestion,
   type MarketplaceName,
   type MonitoredListing,
@@ -53,12 +57,22 @@ interface ListingsManagerViewProps {
   storeCompetitors: RankingSeedCompetitor[];
   favorites?: FavoriteListingRecord[];
   catalogAudits?: CatalogAuditBreakdown[];
+  inventoryItems?: InventoryCostItem[];
+  profitTarget?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null;
+  onProfitTargetUpdated?: (
+    meta: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null
+  ) => void;
+  authToken?: string;
+  usuario?: string;
   onUpdateListing: (
     payload: ListingUpdatePayload
   ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteListing: (
     listing: MonitoredListing
   ) => Promise<{ ok: boolean; error?: string }>;
+  onBulkDeleteListings?: (
+    listingsToDelete: MonitoredListing[]
+  ) => Promise<{ ok: boolean; deletedCount?: number; error?: string }>;
   onDeleteFavorite?: (
     fav: FavoriteListingRecord
   ) => Promise<{ ok: boolean; error?: string }>;
@@ -75,8 +89,14 @@ export function ListingsManagerView({
   storeCompetitors,
   favorites = [],
   catalogAudits = [],
+  inventoryItems = [],
+  profitTarget = null,
+  onProfitTargetUpdated,
+  authToken,
+  usuario: _usuario,
   onUpdateListing,
   onDeleteListing,
+  onBulkDeleteListings,
   onDeleteFavorite,
   onDeleteCatalog,
   onOpenAddModal,
@@ -121,12 +141,107 @@ export function ListingsManagerView({
     [listings, storeCompetitors]
   );
 
+  const [promoFilter, setPromoFilter] = useState<'all' | 'valid_promo'>('all');
+  const [selectedListingIds, setSelectedListingIds] = useState<Set<string>>(new Set());
+  const [confirmBulkDeleteListings, setConfirmBulkDeleteListings] = useState(false);
+  const [deletingBulkListings, setDeletingBulkListings] = useState(false);
+
+  // Modal Meta de Lucro (%) ou (R$)
+  const [profitTargetModalOpen, setProfitTargetModalOpen] = useState(false);
+  const [targetFormType, setTargetFormType] = useState<'pct' | 'brl'>('pct');
+  const [targetFormValue, setTargetFormValue] = useState('20');
+  const [targetSaving, setTargetSaving] = useState(false);
+  const [targetError, setTargetError] = useState('');
+
+  const handleSaveProfitTarget = async () => {
+    if (!authToken) return;
+    setTargetSaving(true);
+    setTargetError('');
+    try {
+      const parsed = parseNumeroBR(targetFormValue);
+      if (parsed <= 0) {
+        setTargetError('Informe um valor positivo maior que zero.');
+        setTargetSaving(false);
+        return;
+      }
+      if (targetFormType === 'pct' && parsed > 100) {
+        setTargetError('Para margem percentual, informe um valor entre 1% e 100%.');
+        setTargetSaving(false);
+        return;
+      }
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        meta?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string };
+        error?: string;
+      }>('/api/metas/lucro', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        body: JSON.stringify({ tipo: targetFormType, valor: parsed }),
+      });
+      if (res.ok && res.data?.ok && res.data.meta) {
+        onProfitTargetUpdated?.(res.data.meta);
+        setProfitTargetModalOpen(false);
+        setActionFeedback({
+          type: 'ok',
+          text: `Meta de Lucro configurada: ${
+            targetFormType === 'pct'
+              ? `${parsed.toLocaleString('pt-BR')}%`
+              : formatBrl(parsed)
+          }.`,
+        });
+      } else {
+        setTargetError(res.data?.error || res.error || 'Falha ao salvar meta de lucro.');
+      }
+    } catch (err) {
+      setTargetError(err instanceof Error ? err.message : 'Erro ao salvar meta.');
+    } finally {
+      setTargetSaving(false);
+    }
+  };
+
+  const handleDeleteProfitTarget = async () => {
+    if (!authToken) return;
+    setTargetSaving(true);
+    setTargetError('');
+    try {
+      const res = await safeFetchJson<{ ok?: boolean; error?: string }>(
+        '/api/metas/lucro',
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
+      if (res.ok && res.data?.ok) {
+        onProfitTargetUpdated?.(null);
+        setProfitTargetModalOpen(false);
+        setActionFeedback({
+          type: 'ok',
+          text: 'Meta de Lucro removida com sucesso.',
+        });
+      } else {
+        setTargetError(res.data?.error || res.error || 'Falha ao excluir meta.');
+      }
+    } catch (err) {
+      setTargetError(err instanceof Error ? err.message : 'Erro ao excluir meta.');
+    } finally {
+      setTargetSaving(false);
+    }
+  };
+
   const filteredListings = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return listings.filter((item) => {
       if (tipoFilter !== 'Todos' && item.tipo !== tipoFilter) return false;
       if (!q) return true;
-      const sku = String(item.grupoProduto || '').toLowerCase();
+      const sku = String(item.sellerSku || item.grupoProduto || '').toLowerCase();
+      const grupo = String(item.grupoProduto || '').toLowerCase();
       const id = String(item.id || '').toLowerCase();
       const titulo = String(item.titulo || '').toLowerCase();
       const mkt = String(item.marketplace || '').toLowerCase();
@@ -134,6 +249,7 @@ export function ListingsManagerView({
       const vendedor = String(item.vendedor || '').toLowerCase();
       return (
         sku.includes(q) ||
+        grupo.includes(q) ||
         id.includes(q) ||
         titulo.includes(q) ||
         mkt.includes(q) ||
@@ -142,6 +258,179 @@ export function ListingsManagerView({
       );
     });
   }, [listings, searchTerm, tipoFilter]);
+
+  const listingsWithPromoAnalysis = useMemo(() => {
+    return filteredListings.map((item) => {
+      const skuCandidate = String(item.sellerSku || item.grupoProduto || '')
+        .trim()
+        .toLowerCase();
+      const matchingInv = inventoryItems.find((inv) => {
+        const invSku = inv.sku.trim().toLowerCase();
+        const invTit = inv.titulo.trim().toLowerCase();
+        return Boolean(
+          (skuCandidate && invSku && invSku === skuCandidate) ||
+            (item.titulo && invTit && invTit === item.titulo.trim().toLowerCase())
+        );
+      });
+      const custo =
+        matchingInv && matchingInv.custoCompra > 0
+          ? matchingInv.custoCompra
+          : item.meuCusto;
+      const imposto =
+        matchingInv && matchingInv.impostoPct >= 0
+          ? matchingInv.impostoPct
+          : item.impostoPct;
+      const comissao = item.comissaoPct > 0 ? item.comissaoPct : 12;
+      const taxaFixa = item.taxaFixa ?? (item.preco > 0 && item.preco < 79 ? 6 : 0);
+      const frete = item.freteEstimado ?? (item.preco >= 79 ? 18.5 : 0);
+
+      const currentBreakdown = calculatePricingBreakdown({
+        precoVenda: item.preco,
+        meuCusto: custo,
+        impostoPct: imposto,
+        comissaoPct: comissao,
+        taxaFixa,
+        freteEstimado: frete,
+      });
+
+      const promoPrice =
+        item.precoPromocional && Number(item.precoPromocional) > 0
+          ? Number(item.precoPromocional)
+          : item.preco;
+      const promoBreakdown = calculatePricingBreakdown({
+        precoVenda: promoPrice,
+        meuCusto: custo,
+        impostoPct: imposto,
+        comissaoPct: comissao,
+        taxaFixa: promoPrice > 0 && promoPrice < 79 && item.taxaFixa === undefined ? 6 : taxaFixa,
+        freteEstimado: frete,
+      });
+
+      const promoStatus = String(item.promocaoStatus || '').trim().toLowerCase();
+      const hasPromo = Boolean(
+        promoStatus && promoStatus !== 'none' && promoStatus !== 'nenhuma'
+      );
+      const isActivePromo =
+        hasPromo && (promoStatus === 'started' || promoStatus === 'ativa');
+      const isEligiblePromo =
+        hasPromo &&
+        (promoStatus === 'candidate' ||
+          promoStatus === 'pending' ||
+          promoStatus === 'elegível' ||
+          promoStatus === 'elegivel');
+
+      const targetValue = profitTarget ? profitTarget.valor : 15;
+      const currentTargetMet = profitTarget
+        ? profitTarget.tipo === 'pct'
+          ? currentBreakdown.margemPct >= targetValue
+          : currentBreakdown.lucroLiquido >= targetValue
+        : currentBreakdown.margemPct >= 15;
+      const promoTargetMet = profitTarget
+        ? profitTarget.tipo === 'pct'
+          ? promoBreakdown.margemPct >= targetValue
+          : promoBreakdown.lucroLiquido >= targetValue
+        : promoBreakdown.margemPct >= 15;
+
+      const isPromoValid = promoBreakdown.lucroLiquido > 0 && promoTargetMet;
+
+      return {
+        ...item,
+        resolvedCusto: custo,
+        matchedCostFromUpSeller: Boolean(matchingInv && matchingInv.custoCompra > 0),
+        currentBreakdown,
+        promoBreakdown,
+        hasPromo,
+        isActivePromo,
+        isEligiblePromo,
+        currentTargetMet,
+        promoTargetMet,
+        isPromoValid,
+        originalPrice: Number(item.originalPrice) || item.preco,
+        precoPromocional: promoPrice,
+        promocaoNome: String(item.promocaoNome || ''),
+        descontoPct: Number(item.descontoPct) || 0,
+      };
+    });
+  }, [filteredListings, inventoryItems, profitTarget]);
+
+  const finalFilteredListings = useMemo(() => {
+    if (promoFilter === 'valid_promo') {
+      return listingsWithPromoAnalysis.filter(
+        (l) => (l.isActivePromo || l.isEligiblePromo) && l.isPromoValid
+      );
+    }
+    return listingsWithPromoAnalysis;
+  }, [listingsWithPromoAnalysis, promoFilter]);
+
+  const allVisibleSelected =
+    finalFilteredListings.length > 0 &&
+    finalFilteredListings.every((l) => selectedListingIds.has(l.id));
+
+  const toggleSelectAllVisible = () => {
+    setConfirmBulkDeleteListings(false);
+    if (allVisibleSelected) {
+      setSelectedListingIds((prev) => {
+        const next = new Set(prev);
+        for (const l of finalFilteredListings) next.delete(l.id);
+        return next;
+      });
+    } else {
+      setSelectedListingIds((prev) => {
+        const next = new Set(prev);
+        for (const l of finalFilteredListings) next.add(l.id);
+        return next;
+      });
+    }
+  };
+
+  const toggleSelectListing = (id: string) => {
+    setConfirmBulkDeleteListings(false);
+    setSelectedListingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkDeleteListings = async () => {
+    if (selectedListingIds.size === 0) return;
+    const targets = listings.filter((l) => selectedListingIds.has(l.id));
+    if (targets.length === 0) return;
+    setDeletingBulkListings(true);
+
+    if (onBulkDeleteListings) {
+      const res = await onBulkDeleteListings(targets);
+      setDeletingBulkListings(false);
+      setConfirmBulkDeleteListings(false);
+      if (!res.ok) {
+        setActionFeedback({
+          type: 'error',
+          text: res.error || 'Erro ao excluir anúncios selecionados.',
+        });
+        return;
+      }
+      setSelectedListingIds(new Set());
+      setActionFeedback({
+        type: 'ok',
+        text: `${res.deletedCount ?? targets.length} anúncio(s) excluído(s) em massa com sucesso.`,
+      });
+      return;
+    }
+
+    let successCount = 0;
+    for (const listing of targets) {
+      const res = await onDeleteListing(listing);
+      if (res.ok) successCount++;
+    }
+    setDeletingBulkListings(false);
+    setConfirmBulkDeleteListings(false);
+    setSelectedListingIds(new Set());
+    setActionFeedback({
+      type: 'ok',
+      text: `${successCount} anúncio(s) excluído(s) com sucesso.`,
+    });
+  };
 
   const openEditModal = (
     listing: MonitoredListing,
@@ -660,16 +949,152 @@ export function ListingsManagerView({
       )}
 
       {subTab === 'listings' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Coluna Esquerda (8 cols): Lista CRUD */}
-        <div className="space-y-4 lg:col-span-8">
+        <div className="space-y-4">
+          {/* Card / Banner da Meta de Lucro & Filtro de Promoções */}
+          <div className="glass-card rounded-2xl border border-sky-500/20 bg-slate-900/80 p-4 space-y-3">
+            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+              <div className="flex items-start gap-2.5">
+                <div className="rounded-xl border border-sky-500/40 bg-sky-500/15 p-2 text-sky-300">
+                  <Target className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-display text-xs font-bold text-slate-100">
+                      Meta de Lucro:{' '}
+                      {profitTarget
+                        ? profitTarget.tipo === 'pct'
+                          ? `${profitTarget.valor}% Margem Líquida`
+                          : formatBrl(profitTarget.valor)
+                        : '15% Margem Padrão'}
+                    </h3>
+                    <span className="inline-flex items-center rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      🎯 {listingsWithPromoAnalysis.filter((l) => l.tipo === 'Meu Anuncio' && l.currentTargetMet).length} na Meta
+                    </span>
+                    <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                      ⚠️ {listingsWithPromoAnalysis.filter((l) => l.tipo === 'Meu Anuncio' && !l.currentTargetMet).length} abaixo
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Cruzamento automático com planilha de custos do UpSeller, tarifa do canal, frete e imposto
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {profitTarget ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetFormType(profitTarget.tipo);
+                        setTargetFormValue(String(profitTarget.valor));
+                        setTargetError('');
+                        setProfitTargetModalOpen(true);
+                      }}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[#334155] bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400 hover:text-white"
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-sky-400" />
+                      Editar Meta
+                    </button>
+                    <button
+                      type="button"
+                      disabled={targetSaving}
+                      onClick={() => void handleDeleteProfitTarget()}
+                      title="Excluir meta de lucro"
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:border-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Excluir Meta</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetFormType('pct');
+                      setTargetFormValue('20');
+                      setTargetError('');
+                      setProfitTargetModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
+                  >
+                    <Target className="h-3.5 w-3.5" />
+                    🎯 Adicionar Meta de Lucro (%)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPromoFilter(promoFilter === 'valid_promo' ? 'all' : 'valid_promo')
+                  }
+                  data-testid="filter-valid-promos-btn"
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    promoFilter === 'valid_promo'
+                      ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                      : 'border-[#334155] bg-slate-900/80 text-slate-300 hover:border-sky-400'
+                  }`}
+                >
+                  🔥 Ver Apenas Promoções Válidas (
+                  {
+                    listingsWithPromoAnalysis.filter(
+                      (l) => (l.isActivePromo || l.isEligiblePromo) && l.isPromoValid
+                    ).length
+                  }
+                  )
+                </button>
+              </div>
+            </div>
+
+            {selectedListingIds.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#334155]/60 pt-3">
+                <span className="text-xs font-semibold text-sky-300">
+                  {selectedListingIds.size} anúncio(s) selecionado(s)
+                </span>
+                {!confirmBulkDeleteListings ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDeleteListings(true)}
+                    data-testid="bulk-delete-listings-btn"
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Excluir Selecionados ({selectedListingIds.size})
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deletingBulkListings}
+                      onClick={() => void handleBulkDeleteListings()}
+                      data-testid="confirm-bulk-delete-listings-btn"
+                      className="inline-flex min-h-[32px] items-center rounded-xl bg-rose-600 px-3 py-1 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      {deletingBulkListings ? 'Excluindo...' : 'Confirmar Exclusão em Massa'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingBulkListings}
+                      onClick={() => setConfirmBulkDeleteListings(false)}
+                      className="min-h-[32px] rounded-xl border border-[#334155] px-2.5 py-1 text-xs text-slate-300 hover:text-white"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-6">
+            <div className="space-y-4">
           {/* Barra de Busca em Tempo Real por SKU / Título + Filtros */}
           <div className="glass-card space-y-3 rounded-2xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <DataOriginBadge origin="leitura_direta" detail="Google Sheets" />
                 <span className="text-xs text-slate-400">
-                  <strong className="text-slate-200">{filteredListings.length}</strong> de {listings.length} anúncios
+                  <strong className="text-slate-200">{finalFilteredListings.length}</strong> de {listings.length} anúncios
                 </span>
               </div>
 
@@ -783,13 +1208,13 @@ export function ListingsManagerView({
                   </button>
                 </span>
                 <span className="text-slate-400">
-                  ({filteredListings.length} {filteredListings.length === 1 ? 'anúncio encontrado' : 'anúncios encontrados'})
+                  ({finalFilteredListings.length} {finalFilteredListings.length === 1 ? 'anúncio encontrado' : 'anúncios encontrados'})
                 </span>
               </div>
             )}
           </div>
 
-          {filteredListings.length === 0 ? (
+          {finalFilteredListings.length === 0 ? (
             <div className="glass-card rounded-2xl p-10 text-center">
               <h2 className="font-display text-base font-bold text-slate-100">
                 {listings.length === 0
@@ -819,42 +1244,73 @@ export function ListingsManagerView({
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[#334155] bg-slate-900/60 text-slate-400">
-                      <th className="py-3 pl-4 pr-3 font-semibold">SKU / ID</th>
-                      <th className="px-3 py-3 font-semibold">Anúncio & Canal</th>
+                      <th className="py-3 pl-3 pr-2 font-semibold w-10">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAllVisible}
+                          aria-label="Selecionar todos os anúncios visíveis"
+                          className="h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-900 text-sky-400 focus:ring-sky-400"
+                        />
+                      </th>
+                      <th className="py-3 pr-3 font-semibold">SKU / ID</th>
+                      <th className="px-3 py-3 font-semibold">Anúncio & Canal & Promoção</th>
                       <th className="px-3 py-3 font-semibold">Tipo</th>
-                      <th className="px-3 py-3 text-right font-semibold">Preço Venda</th>
-                      <th className="px-3 py-3 text-right font-semibold">Custo / Margem</th>
+                      <th className="px-3 py-3 text-right font-semibold">Preço Atual / Promo</th>
+                      <th className="px-3 py-3 text-right font-semibold">Lucro & Margem (Atual vs Promo)</th>
                       <th className="px-3 py-3 text-center font-semibold">Estoque</th>
                       <th className="px-3 py-3 text-center font-semibold">Vendas Hoje</th>
                       <th className="py-3 pl-3 pr-4 text-right font-semibold">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#334155]/60 text-slate-200">
-                    {filteredListings.map((item) => {
-                      const breakdown = calculatePricingBreakdown({
-                        precoVenda: item.preco,
-                        meuCusto: item.meuCusto,
-                        impostoPct: item.impostoPct,
-                        comissaoPct: item.comissaoPct,
-                        taxaFixa: item.taxaFixa,
-                        freteEstimado: item.freteEstimado,
-                      });
+                    {finalFilteredListings.map((item) => {
+                      const breakdown = item.currentBreakdown;
+                      const promoBreakdown = item.promoBreakdown;
                       const isConfirmingDelete = confirmDeleteId === item.id;
                       const isBusy = busyId === item.id;
+                      const isSelected = selectedListingIds.has(item.id);
+                      const hasDifferentPromoPrice =
+                        item.hasPromo &&
+                        (item.originalPrice > item.precoPromocional ||
+                          Math.abs(item.preco - item.precoPromocional) >= 0.05);
 
                       return (
                         <tr
                           key={item.id}
                           data-testid={`managed-listing-row-${item.id}`}
-                          className="hover:bg-slate-800/40 transition-colors"
+                          className={`transition-colors ${
+                            isSelected
+                              ? 'bg-sky-500/10'
+                              : !item.currentTargetMet && item.tipo === 'Meu Anuncio'
+                                ? 'bg-amber-500/[0.03] hover:bg-slate-800/40'
+                                : 'hover:bg-slate-800/40'
+                          }`}
                         >
-                          <td className="py-3 pl-4 pr-3 font-tabular">
-                            <span className="inline-block rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-300">
-                              {item.grupoProduto || item.id}
-                            </span>
+                          <td className="py-3 pl-3 pr-2 align-top">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectListing(item.id)}
+                              aria-label={`Selecionar ${item.titulo || item.grupoProduto}`}
+                              className="mt-0.5 h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-900 text-sky-400 focus:ring-sky-400"
+                            />
                           </td>
-                          <td className="max-w-xs px-3 py-3">
-                            <div className="truncate font-semibold text-slate-100" title={item.titulo || item.grupoProduto}>
+                          <td className="py-3 pr-3 font-tabular align-top">
+                            <span className="inline-block rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-300">
+                              {item.sellerSku || item.grupoProduto || item.id}
+                            </span>
+                            {item.matchedCostFromUpSeller && (
+                              <div className="mt-1 text-[10px] text-emerald-400/90">
+                                Custo UpSeller
+                              </div>
+                            )}
+                          </td>
+                          <td className="max-w-xs px-3 py-3 align-top">
+                            <div
+                              className="truncate font-semibold text-slate-100"
+                              title={item.titulo || item.grupoProduto}
+                            >
                               {item.titulo || item.grupoProduto}
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
@@ -879,8 +1335,64 @@ export function ListingsManagerView({
                                 </a>
                               )}
                             </div>
+
+                            {/* Badges de Promoção Ativa ou Campanha Elegível */}
+                            {item.isActivePromo && (
+                              <div className="mt-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+                                <div className="font-bold text-emerald-300">
+                                  ✅ Você já ativou esta promoção
+                                </div>
+                                <div className="mt-0.5 text-slate-300">
+                                  {item.promocaoNome ? `${item.promocaoNome} · ` : ''}
+                                  <span className="line-through text-slate-400">
+                                    {formatBrl(item.originalPrice)}
+                                  </span>{' '}
+                                  <strong className="text-emerald-300">
+                                    {formatBrl(item.precoPromocional)}
+                                  </strong>
+                                  {item.descontoPct > 0 ? ` (-${item.descontoPct.toFixed(0)}%)` : ''}
+                                  {' · '}
+                                  <span
+                                    className={
+                                      promoBreakdown.lucroLiquido > 0
+                                        ? 'text-emerald-300 font-semibold'
+                                        : 'text-rose-400 font-semibold'
+                                    }
+                                  >
+                                    {promoBreakdown.lucroLiquido > 0
+                                      ? 'Lucro positivo'
+                                      : 'Prejuízo na promo'}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+
+                            {item.isEligiblePromo && (
+                              <div
+                                className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                                  item.isPromoValid
+                                    ? 'border-emerald-500/45 bg-emerald-500/10'
+                                    : 'border-rose-500/45 bg-rose-500/10'
+                                }`}
+                              >
+                                <div
+                                  className={`font-bold ${
+                                    item.isPromoValid ? 'text-emerald-300' : 'text-rose-300'
+                                  }`}
+                                >
+                                  {item.isPromoValid
+                                    ? '🔥 Promoção Disponível — Vale Ativar'
+                                    : '⚠️ Promoção Disponível — Risco de Prejuízo'}
+                                </div>
+                                <div className="mt-0.5 text-slate-300">
+                                  {item.promocaoNome ? `${item.promocaoNome} · ` : ''}
+                                  Oferta: <strong>{formatBrl(item.precoPromocional)}</strong>
+                                  {item.descontoPct > 0 ? ` (-${item.descontoPct.toFixed(0)}%)` : ''}
+                                </div>
+                              </div>
+                            )}
                           </td>
-                          <td className="px-3 py-3">
+                          <td className="px-3 py-3 align-top">
                             <span
                               className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
                                 item.tipo === 'Meu Anuncio'
@@ -890,14 +1402,41 @@ export function ListingsManagerView({
                             >
                               {item.tipo === 'Meu Anuncio' ? 'Meu Anúncio' : 'Concorrente'}
                             </span>
+                            {item.tipo === 'Meu Anuncio' && (
+                              <div className="mt-1">
+                                <span
+                                  className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    item.currentTargetMet
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-amber-500/15 text-amber-300'
+                                  }`}
+                                >
+                                  {item.currentTargetMet ? '🎯 Na Meta' : '⚠️ Abaixo da Meta'}
+                                </span>
+                              </div>
+                            )}
                           </td>
-                          <td className="font-tabular px-3 py-3 text-right font-bold text-sky-300">
-                            {formatBrl(item.preco)}
+                          <td className="font-tabular px-3 py-3 text-right align-top">
+                            {hasDifferentPromoPrice && item.originalPrice > item.precoPromocional && (
+                              <div className="text-[11px] text-slate-400 line-through">
+                                {formatBrl(item.originalPrice)}
+                              </div>
+                            )}
+                            <div className="font-bold text-sky-300">
+                              {formatBrl(item.preco)}
+                            </div>
+                            {item.hasPromo && item.precoPromocional > 0 && item.precoPromocional !== item.preco && (
+                              <div className="mt-0.5 text-[11px] font-semibold text-amber-300">
+                                Promo: {formatBrl(item.precoPromocional)}
+                              </div>
+                            )}
                           </td>
-                          <td className="font-tabular px-3 py-3 text-right">
+                          <td className="font-tabular px-3 py-3 text-right align-top">
                             {item.tipo === 'Meu Anuncio' ? (
-                              <div>
-                                <div className="text-slate-300">{formatBrl(item.meuCusto)}</div>
+                              <div className="space-y-1">
+                                <div className="text-[11px] text-slate-400">
+                                  Custo: <strong className="text-slate-200">{formatBrl(item.resolvedCusto)}</strong>
+                                </div>
                                 <div
                                   className={`text-[11px] font-semibold ${
                                     breakdown.lucroLiquido >= 0
@@ -905,14 +1444,27 @@ export function ListingsManagerView({
                                       : 'text-rose-400'
                                   }`}
                                 >
-                                  {formatBrl(breakdown.lucroLiquido)} ({breakdown.margemPct.toFixed(1)}%)
+                                  Atual: {formatBrl(breakdown.lucroLiquido)} ({breakdown.margemPct.toFixed(1)}%)
                                 </div>
+                                {item.hasPromo && (
+                                  <div
+                                    className={`text-[11px] font-bold ${
+                                      promoBreakdown.lucroLiquido > 0
+                                        ? item.promoTargetMet
+                                          ? 'text-emerald-300'
+                                          : 'text-amber-300'
+                                        : 'text-rose-400'
+                                    }`}
+                                  >
+                                    Na Promo: {formatBrl(promoBreakdown.lucroLiquido)} ({promoBreakdown.margemPct.toFixed(1)}%)
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <span className="text-slate-500">—</span>
                             )}
                           </td>
-                          <td className="font-tabular px-3 py-3 text-center">
+                          <td className="font-tabular px-3 py-3 text-center align-top">
                             <span
                               className={`font-semibold ${
                                 item.estoqueAtual <= 5 ? 'text-rose-400' : 'text-slate-100'
@@ -921,10 +1473,10 @@ export function ListingsManagerView({
                               {item.estoqueAtual} un.
                             </span>
                           </td>
-                          <td className="font-tabular px-3 py-3 text-center text-emerald-400 font-semibold">
+                          <td className="font-tabular px-3 py-3 text-center text-emerald-400 font-semibold align-top">
                             {item.vendasHoje} un.
                           </td>
-                          <td className="py-3 pl-3 pr-4 text-right">
+                          <td className="py-3 pl-3 pr-4 text-right align-top">
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
@@ -980,27 +1532,35 @@ export function ListingsManagerView({
           ) : (
             /* Visualização em Cards */
             <div className="space-y-3">
-              {filteredListings.map((item) => {
-                const breakdown = calculatePricingBreakdown({
-                  precoVenda: item.preco,
-                  meuCusto: item.meuCusto,
-                  impostoPct: item.impostoPct,
-                  comissaoPct: item.comissaoPct,
-                  taxaFixa: item.taxaFixa,
-                  freteEstimado: item.freteEstimado,
-                });
+              {finalFilteredListings.map((item) => {
+                const breakdown = item.currentBreakdown;
+                const promoBreakdown = item.promoBreakdown;
                 const isConfirmingDelete = confirmDeleteId === item.id;
                 const isBusy = busyId === item.id;
+                const isSelected = selectedListingIds.has(item.id);
 
                 return (
                   <article
                     key={item.id}
                     data-testid={`managed-listing-${item.id}`}
-                    className="glass-card rounded-2xl p-4"
+                    className={`glass-card rounded-2xl p-4 transition-colors ${
+                      isSelected
+                        ? 'border border-sky-400/60 bg-sky-500/10'
+                        : !item.currentTargetMet && item.tipo === 'Meu Anuncio'
+                          ? 'border border-amber-500/35'
+                          : ''
+                    }`}
                   >
                     <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectListing(item.id)}
+                            aria-label={`Selecionar ${item.titulo || item.grupoProduto}`}
+                            className="h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-900 text-sky-400 focus:ring-sky-400"
+                          />
                           <span
                             className={`font-semibold ${
                               item.tipo === 'Meu Anuncio'
@@ -1015,20 +1575,38 @@ export function ListingsManagerView({
                           <span aria-hidden="true">·</span>
                           <span className="text-sky-300 font-medium">{item.marketplace}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono text-sky-300 font-semibold">SKU: {item.grupoProduto || item.id}</span>
+                          <span className="font-mono text-sky-300 font-semibold">
+                            SKU: {item.sellerSku || item.grupoProduto || item.id}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span>{item.full ? 'Full' : 'Envio Normal'}</span>
                           <span aria-hidden="true">·</span>
                           <span>{item.catalogo ? 'Catálogo' : 'Individual'}</span>
+                          {item.tipo === 'Meu Anuncio' && (
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                item.currentTargetMet
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-amber-500/15 text-amber-300'
+                              }`}
+                            >
+                              {item.currentTargetMet ? '🎯 Na Meta' : '⚠️ Abaixo da Meta'}
+                            </span>
+                          )}
                         </div>
 
-                        <h3 className="mt-1 truncate text-sm font-bold text-slate-100">
+                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-100">
                           {item.titulo || item.grupoProduto}
                         </h3>
 
                         <div className="font-tabular mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
                           <span>
-                            Preço:{' '}
+                            Preço atual:{' '}
+                            {item.hasPromo && item.originalPrice > item.precoPromocional && (
+                              <span className="mr-1.5 text-slate-400 line-through">
+                                {formatBrl(item.originalPrice)}
+                              </span>
+                            )}
                             <strong className="text-sky-300">
                               {formatBrl(item.preco)}
                             </strong>
@@ -1036,13 +1614,13 @@ export function ListingsManagerView({
                           {item.tipo === 'Meu Anuncio' && (
                             <>
                               <span>
-                                Custo:{' '}
+                                Custo{item.matchedCostFromUpSeller ? ' (UpSeller)' : ''}:{' '}
                                 <strong className="text-slate-100">
-                                  {formatBrl(item.meuCusto)}
+                                  {formatBrl(item.resolvedCusto)}
                                 </strong>
                               </span>
                               <span>
-                                Lucro/un:{' '}
+                                Lucro Atual:{' '}
                                 <strong
                                   className={
                                     breakdown.lucroLiquido >= 0
@@ -1054,6 +1632,23 @@ export function ListingsManagerView({
                                   {breakdown.margemPct.toFixed(1)}%)
                                 </strong>
                               </span>
+                              {item.hasPromo && (
+                                <span>
+                                  Lucro na Promo:{' '}
+                                  <strong
+                                    className={
+                                      promoBreakdown.lucroLiquido > 0
+                                        ? item.promoTargetMet
+                                          ? 'text-emerald-300'
+                                          : 'text-amber-300'
+                                        : 'text-rose-400'
+                                    }
+                                  >
+                                    {formatBrl(promoBreakdown.lucroLiquido)} (
+                                    {promoBreakdown.margemPct.toFixed(1)}%)
+                                  </strong>
+                                </span>
+                              )}
                             </>
                           )}
                           <span>
@@ -1075,6 +1670,61 @@ export function ListingsManagerView({
                             </strong>
                           </span>
                         </div>
+
+                        {/* Destaque Visual de Promoção Ativa / Elegível */}
+                        {item.isActivePromo && (
+                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs">
+                            <span className="font-bold text-emerald-300">
+                              ✅ Você já ativou esta promoção
+                              {item.promocaoNome ? ` (${item.promocaoNome})` : ''}
+                            </span>
+                            <span className="font-tabular text-slate-200">
+                              <span className="line-through text-slate-400 mr-1.5">
+                                {formatBrl(item.originalPrice)}
+                              </span>
+                              <strong className="text-emerald-300">
+                                {formatBrl(item.precoPromocional)}
+                              </strong>{' '}
+                              ·{' '}
+                              <strong
+                                className={
+                                  promoBreakdown.lucroLiquido > 0
+                                    ? 'text-emerald-300'
+                                    : 'text-rose-400'
+                                }
+                              >
+                                {promoBreakdown.lucroLiquido > 0
+                                  ? 'Lucro Positivo'
+                                  : 'Margem Negativa'}
+                              </strong>
+                            </span>
+                          </div>
+                        )}
+
+                        {item.isEligiblePromo && (
+                          <div
+                            className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                              item.isPromoValid
+                                ? 'border-emerald-500/45 bg-emerald-500/10'
+                                : 'border-rose-500/45 bg-rose-500/10'
+                            }`}
+                          >
+                            <span
+                              className={`font-bold ${
+                                item.isPromoValid ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {item.isPromoValid
+                                ? '🔥 Promoção Disponível — Vale Ativar'
+                                : '⚠️ Promoção Disponível — Risco de Prejuízo'}
+                            </span>
+                            <span className="font-tabular text-slate-200">
+                              {item.promocaoNome ? `${item.promocaoNome} · ` : ''}
+                              Preço Promo: <strong>{formatBrl(item.precoPromocional)}</strong>
+                              {item.descontoPct > 0 ? ` (-${item.descontoPct.toFixed(0)}%)` : ''}
+                            </span>
+                          </div>
+                        )}
 
                         {item.url && (
                           <div className="mt-2">
@@ -1142,10 +1792,10 @@ export function ListingsManagerView({
           )}
         </div>
 
-        {/* Coluna Direita (4 cols): Painel Lateral de Sugestões Automáticas */}
+        {/* Painel de Sugestões Automáticas */}
         <aside
           aria-label="Sugestões Automáticas"
-          className="glass-card h-fit rounded-2xl p-5 lg:col-span-4 lg:sticky lg:top-20"
+          className="glass-card rounded-2xl p-5"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[#334155]/80 pb-3">
             <h2 className="font-display flex items-center gap-2 text-sm font-bold text-slate-100">
@@ -1209,7 +1859,8 @@ export function ListingsManagerView({
             </ul>
           )}
         </aside>
-      </div>
+          </div>
+        </div>
       )}
 
       {/* Modal de Edição Completa */}
@@ -1456,6 +2107,134 @@ export function ListingsManagerView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Configurar Meta de Lucro */}
+      {profitTargetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-listings-profit-target-title"
+        >
+          <div className="glass-card max-h-[92vh] w-full max-w-md rounded-2xl border border-[#334155] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-[#334155]/80 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl border border-sky-500/40 bg-sky-500/15 p-2 text-sky-400">
+                  <Target className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2
+                    id="modal-listings-profit-target-title"
+                    className="font-display text-base font-bold text-slate-100"
+                  >
+                    {profitTarget ? 'Editar Meta de Lucro' : 'Adicionar Meta de Lucro'}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Referência usada para validar promoções e destacar margens
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfitTargetModalOpen(false)}
+                aria-label="Fechar modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Tipo de Meta
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetFormType('pct');
+                      setTargetError('');
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                      targetFormType === 'pct'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                        : 'border-[#334155] bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    Margem Líquida (%)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetFormType('brl');
+                      setTargetError('');
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                      targetFormType === 'brl'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                        : 'border-[#334155] bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    Lucro Mínimo (R$)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="listings-profit-target-value"
+                  className="mb-1.5 block text-xs font-medium text-slate-300"
+                >
+                  {targetFormType === 'pct'
+                    ? 'Margem Líquida Alvo (%)'
+                    : 'Lucro Líquido Alvo por Unidade / Operação (R$)'}
+                </label>
+                <input
+                  id="listings-profit-target-value"
+                  type="text"
+                  value={targetFormValue}
+                  onChange={(e) => setTargetFormValue(e.target.value)}
+                  placeholder={targetFormType === 'pct' ? 'Ex: 20' : 'Ex: 25,00'}
+                  className="font-tabular min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/85 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              {targetError && (
+                <p className="text-xs font-medium text-rose-400">{targetError}</p>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                {profitTarget && (
+                  <button
+                    type="button"
+                    disabled={targetSaving}
+                    onClick={() => void handleDeleteProfitTarget()}
+                    className="mr-auto rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    Excluir Meta
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={targetSaving}
+                  onClick={() => setProfitTargetModalOpen(false)}
+                  className="min-h-[38px] rounded-xl border border-[#334155] px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={targetSaving}
+                  onClick={() => void handleSaveProfitTarget()}
+                  className="min-h-[38px] rounded-xl bg-sky-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+                >
+                  {targetSaving ? 'Salvando...' : 'Salvar Meta'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

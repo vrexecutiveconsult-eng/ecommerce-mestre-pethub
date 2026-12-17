@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   BadgeDollarSign,
   Boxes,
   Check,
@@ -19,6 +20,7 @@ import {
   Search,
   Sparkles,
   Square,
+  Target,
   Thermometer,
   Trash2,
   TrendingUp,
@@ -70,6 +72,9 @@ interface InventoryProfitViewProps {
   listings: MonitoredListing[];
   catalogAudits: CatalogAuditBreakdown[];
   onInventoryUpdated: (items: InventoryCostItem[]) => void;
+  onProfitTargetUpdated?: (
+    meta: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null
+  ) => void;
   onSendToPricing: (prefill: InventoryToPricePrefill) => void;
   onSendToFactory?: (prefill: FactoryPrefillPayload) => void;
 }
@@ -137,6 +142,7 @@ export function InventoryProfitView({
   listings,
   catalogAudits,
   onInventoryUpdated,
+  onProfitTargetUpdated,
   onSendToPricing,
   onSendToFactory,
 }: InventoryProfitViewProps) {
@@ -205,6 +211,19 @@ export function InventoryProfitView({
     type: 'ok' | 'error';
     text: string;
   } | null>(null);
+
+  // Estado da Meta de Lucro (% ou R$)
+  const [profitTarget, setProfitTarget] = useState<{
+    tipo: 'pct' | 'brl';
+    valor: number;
+    atualizadoEm?: string;
+  } | null>(null);
+  const [profitTargetLoading, setProfitTargetLoading] = useState(false);
+  const [profitTargetModalOpen, setProfitTargetModalOpen] = useState(false);
+  const [targetFormType, setTargetFormType] = useState<'pct' | 'brl'>('pct');
+  const [targetFormValue, setTargetFormValue] = useState<string>('20');
+  const [targetSaving, setTargetSaving] = useState(false);
+  const [targetError, setTargetError] = useState('');
 
   const insights = useMemo(
     () =>
@@ -328,6 +347,210 @@ export function InventoryProfitView({
       canalLiderQtd: topChannelEntry ? topChannelEntry[1] : 0,
     };
   }, [insights]);
+
+  const categoryProfitInsights = useMemo(() => {
+    const map = new Map<
+      string,
+      { count: number; unidades: number; custo: number; faturamento: number; lucro: number }
+    >();
+    for (const row of insights) {
+      const cat = row.item.categoria?.trim() || 'Geral / Outros';
+      const existing = map.get(cat) || {
+        count: 0,
+        unidades: 0,
+        custo: 0,
+        faturamento: 0,
+        lucro: 0,
+      };
+      existing.count += 1;
+      existing.unidades += row.item.estoqueAtual;
+      existing.custo += row.valorEstoqueCusto;
+      existing.faturamento += row.faturamentoPotencialEstoque;
+      existing.lucro += row.lucroRealEstoque;
+      map.set(cat, existing);
+    }
+    return Array.from(map.entries())
+      .map(([categoria, d]) => {
+        const margemPct = d.faturamento > 0 ? (d.lucro / d.faturamento) * 100 : 0;
+        const roiPct = d.custo > 0 ? (d.lucro / d.custo) * 100 : 0;
+        return {
+          categoria,
+          ...d,
+          margemPct,
+          roiPct,
+        };
+      })
+      .sort((a, b) => b.lucro - a.lucro);
+  }, [insights]);
+
+  const loadProfitTarget = useCallback(async () => {
+    if (!authToken) return;
+    setProfitTargetLoading(true);
+    try {
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        meta?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null;
+        error?: string;
+      }>('/api/metas/lucro', {
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+      });
+      if (res.ok && res.data?.ok) {
+        const nextMeta = res.data.meta ?? null;
+        setProfitTarget(nextMeta);
+        onProfitTargetUpdated?.(nextMeta);
+        if (nextMeta) {
+          setTargetFormType(nextMeta.tipo);
+          setTargetFormValue(String(nextMeta.valor));
+        }
+      }
+    } catch {
+      // silencioso
+    } finally {
+      setProfitTargetLoading(false);
+    }
+  }, [authToken, onProfitTargetUpdated]);
+
+  useEffect(() => {
+    void loadProfitTarget();
+  }, [loadProfitTarget]);
+
+  const handleSaveProfitTarget = async () => {
+    if (!authToken) return;
+    setTargetSaving(true);
+    setTargetError('');
+    try {
+      const parsed = parseNumeroBR(targetFormValue);
+      if (parsed <= 0) {
+        setTargetError('Informe um valor positivo maior que zero.');
+        setTargetSaving(false);
+        return;
+      }
+      if (targetFormType === 'pct' && parsed > 100) {
+        setTargetError('Para margem percentual, informe um valor entre 1% e 100%.');
+        setTargetSaving(false);
+        return;
+      }
+
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        meta?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string };
+        error?: string;
+      }>('/api/metas/lucro', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        body: JSON.stringify({ tipo: targetFormType, valor: parsed }),
+      });
+
+      if (res.ok && res.data?.ok && res.data.meta) {
+        setProfitTarget(res.data.meta);
+        onProfitTargetUpdated?.(res.data.meta);
+        setProfitTargetModalOpen(false);
+        setFeedback({
+          type: 'ok',
+          text: `Meta de Lucro configurada com sucesso: ${
+            targetFormType === 'pct'
+              ? `${parsed.toLocaleString('pt-BR')}% de margem líquida`
+              : formatBrl(parsed)
+          }`,
+        });
+      } else {
+        setTargetError(
+          res.data?.error || res.error || 'Falha ao salvar meta de lucro.'
+        );
+      }
+    } catch (err) {
+      setTargetError(err instanceof Error ? err.message : 'Erro ao salvar meta.');
+    } finally {
+      setTargetSaving(false);
+    }
+  };
+
+  const handleDeleteProfitTarget = async () => {
+    if (!authToken) return;
+    setTargetSaving(true);
+    setTargetError('');
+    try {
+      const res = await safeFetchJson<{ ok?: boolean; error?: string }>(
+        '/api/metas/lucro',
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
+      if (res.ok && res.data?.ok) {
+        setProfitTarget(null);
+        onProfitTargetUpdated?.(null);
+        setProfitTargetModalOpen(false);
+        setFeedback({
+          type: 'ok',
+          text: 'Meta de Lucro excluída com sucesso.',
+        });
+      } else {
+        setTargetError(
+          res.data?.error || res.error || 'Falha ao excluir meta.'
+        );
+      }
+    } catch (err) {
+      setTargetError(err instanceof Error ? err.message : 'Erro ao excluir meta.');
+    } finally {
+      setTargetSaving(false);
+    }
+  };
+
+  const profitTargetProgress = useMemo(() => {
+    if (!profitTarget) return null;
+    const { tipo, valor } = profitTarget;
+    if (tipo === 'pct') {
+      const currentMarginPct =
+        kpis.totalFaturamentoPotencial > 0
+          ? (kpis.totalLucroReal / kpis.totalFaturamentoPotencial) * 100
+          : 0;
+      const progressPct = valor > 0 ? (currentMarginPct / valor) * 100 : 0;
+      const reached = currentMarginPct >= valor;
+      const diffPp = currentMarginPct - valor;
+      return {
+        tipo: 'pct' as const,
+        metaValor: valor,
+        metaLabel: `${valor.toLocaleString('pt-BR')}%`,
+        atualValor: currentMarginPct,
+        atualLabel: `${currentMarginPct.toFixed(1)}%`,
+        progressPct: Math.max(0, Math.min(100, progressPct)),
+        reached,
+        diffLabel:
+          diffPp >= 0
+            ? `+${diffPp.toFixed(1)} p.p. acima da meta`
+            : `${Math.abs(diffPp).toFixed(1)} p.p. para atingir`,
+      };
+    } else {
+      const currentLucro = kpis.totalLucroReal;
+      const progressPct = valor > 0 ? (currentLucro / valor) * 100 : 0;
+      const reached = currentLucro >= valor;
+      const diffBrl = currentLucro - valor;
+      return {
+        tipo: 'brl' as const,
+        metaValor: valor,
+        metaLabel: formatBrl(valor),
+        atualValor: currentLucro,
+        atualLabel: formatBrl(currentLucro),
+        progressPct: Math.max(0, Math.min(100, progressPct)),
+        reached,
+        diffLabel:
+          diffBrl >= 0
+            ? `${formatBrl(diffBrl)} acima da meta`
+            : `${formatBrl(Math.abs(diffBrl))} para atingir`,
+      };
+    }
+  }, [profitTarget, kpis.totalLucroReal, kpis.totalFaturamentoPotencial]);
 
   const previewMappedItems = useMemo(() => {
     if (!pendingImport) return [];
@@ -982,13 +1205,13 @@ export function InventoryProfitView({
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-base font-bold text-slate-100">
-              Gestão de Estoque_Custos & Cruzamento com Catálogo Ativo
+              Gestão de Estoque & Cruzamento com Catálogo Ativo
             </h2>
             <p className="mt-1 text-xs text-slate-400">
               Importe sua planilha Excel (.xlsx/.xls), CSV (.csv/.tsv) ou PDF
-              (.pdf) de compras e saldo. O sistema lê automaticamente colunas em
-              português (SKU, Título, Custo Unitário, Peso em g/kg, Estoque e
-              Preço) e calcula lucro real e onde impulsionar cada item.
+              (.pdf) de compras e saldo. Reconhece nativamente planilhas de
+              Custo do UpSeller e Mercado Livre (mapeando SKU, Nome, Custo de Compra,
+              Estoque e Peso) e calcula lucro real, margem líquida e onde impulsionar cada item.
             </p>
           </div>
 
@@ -1083,6 +1306,133 @@ export function InventoryProfitView({
         )}
       </section>
 
+      {/* Banner / Card Executivo: Meta de Lucro da Loja (% ou R$) */}
+      <section className="glass-card rounded-2xl border border-sky-500/20 bg-slate-900/70 p-4 transition-all">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-start gap-3">
+            <div
+              className={`mt-0.5 rounded-xl border p-2.5 ${
+                profitTargetProgress?.reached
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                  : 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+              }`}
+            >
+              <Target className="h-5 w-5 shrink-0" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-sm font-bold text-slate-100">
+                  Meta de Lucro da Loja
+                </h3>
+                {profitTarget && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold border ${
+                      profitTargetProgress?.reached
+                        ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                        : 'border-sky-500/40 bg-sky-500/20 text-sky-300'
+                    }`}
+                  >
+                    {profitTargetProgress?.reached
+                      ? '🎉 Meta Atingida'
+                      : '📈 Em Progresso'}
+                  </span>
+                )}
+              </div>
+
+              {profitTargetProgress ? (
+                <div className="mt-1 space-y-1.5">
+                  <p className="text-xs text-slate-300">
+                    Alvo:{' '}
+                    <strong className="text-white">
+                      {profitTargetProgress.metaLabel}
+                    </strong>{' '}
+                    (
+                    {profitTargetProgress.tipo === 'pct'
+                      ? 'Margem Líquida'
+                      : 'Lucro em Caixa'}
+                    ) · Atual:{' '}
+                    <strong
+                      className={
+                        profitTargetProgress.reached
+                          ? 'text-emerald-400'
+                          : 'text-sky-300'
+                      }
+                    >
+                      {profitTargetProgress.atualLabel}
+                    </strong>{' '}
+                    <span className="text-slate-400">
+                      ({profitTargetProgress.diffLabel})
+                    </span>
+                  </p>
+                  {/* Barra de Progresso */}
+                  <div className="h-2 w-full max-w-md overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-all duration-500 ${
+                        profitTargetProgress.reached
+                          ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                          : 'bg-gradient-to-r from-sky-500 to-cyan-400'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.max(0, profitTargetProgress.progressPct))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Nenhuma meta cadastrada. Defina sua meta de margem líquida (%)
+                  ou lucro real em reais (R$) para acompanhar o termômetro do seu
+                  estoque.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {profitTarget ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetFormType(profitTarget.tipo);
+                    setTargetFormValue(String(profitTarget.valor));
+                    setTargetError('');
+                    setProfitTargetModalOpen(true);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#334155] bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400 hover:text-white"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-sky-400" />
+                  Editar Meta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteProfitTarget()}
+                  disabled={targetSaving}
+                  title="Excluir meta de lucro"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:border-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetFormType('pct');
+                  setTargetFormValue('20');
+                  setTargetError('');
+                  setProfitTargetModalOpen(true);
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
+              >
+                <Target className="h-3.5 w-3.5" />
+                Definir Meta de Lucro
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* 5 KPIs Consolidados com Somas Exatas */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="glass-card rounded-2xl p-4">
@@ -1168,6 +1518,225 @@ export function InventoryProfitView({
             {kpis.canalLiderQtd} SKU(s) prioritário(s)
             {thermometerUpdatedBr ? ` · Calibrado ${thermometerUpdatedBr}` : ''}
           </p>
+        </div>
+      </section>
+
+      {/* Gráfico de Projeção de Margem Líquida & Rentabilidade por Categoria */}
+      <section className="glass-card rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-[#334155]/70 pb-3">
+          <div>
+            <h3 className="font-display text-sm font-bold text-slate-100">
+              📊 Projeção de Margem Líquida & Rentabilidade por Categoria
+            </h3>
+            <p className="text-xs text-slate-400">
+              Desempenho financeiro consolidado por categoria de produtos no estoque físico atual
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-300">
+            {categoryProfitInsights.length} Categoria(s) Analisada(s)
+          </span>
+        </div>
+
+        {/* Gráfico Visual Comparativo: Margem Líquida (%) & Rentabilidade Projetada (R$) por Categoria */}
+        {categoryProfitInsights.length > 0 && (() => {
+          const topCats = categoryProfitInsights.slice(0, 8);
+          const maxLucro = Math.max(
+            1,
+            ...topCats.map((c) => Math.abs(c.lucro))
+          );
+          const targetPctLine =
+            profitTarget && profitTarget.tipo === 'pct'
+              ? profitTarget.valor
+              : 20;
+
+          return (
+            <div
+              data-testid="category-margin-projection-chart"
+              className="rounded-xl border border-[#334155]/80 bg-slate-950/65 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <div className="flex flex-wrap items-center gap-4">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />
+                    Rentabilidade Líquida (R$) — Na Meta
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" />
+                    Abaixo da Meta
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-0.5 w-4 border-t-2 border-dashed border-sky-400" />
+                    Linha da Meta ({profitTarget?.tipo === 'brl' ? formatBrl(profitTarget.valor) : `${targetPctLine}% Margem`})
+                  </span>
+                </div>
+                <span>Exibindo top {topCats.length} categoria(s)</span>
+              </div>
+
+              <div className="space-y-2.5">
+                {topCats.map((cat) => {
+                  const isTargetMet = profitTarget
+                    ? profitTarget.tipo === 'pct'
+                      ? cat.margemPct >= profitTarget.valor
+                      : cat.lucro >= profitTarget.valor
+                    : cat.margemPct >= 20;
+                  const profitWidthPct = Math.max(
+                    4,
+                    Math.min(100, (Math.max(0, cat.lucro) / maxLucro) * 100)
+                  );
+                  const marginWidthPct = Math.max(
+                    0,
+                    Math.min(100, cat.margemPct)
+                  );
+
+                  return (
+                    <div
+                      key={`chart-${cat.categoria}`}
+                      className="grid grid-cols-1 gap-1.5 sm:grid-cols-12 sm:items-center sm:gap-3 text-xs"
+                    >
+                      <div className="sm:col-span-3 truncate font-semibold text-slate-200" title={cat.categoria}>
+                        {cat.categoria}
+                      </div>
+                      <div className="sm:col-span-6 space-y-1">
+                        {/* Barra Rentabilidade (R$) */}
+                        <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-800/90">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${
+                              cat.lucro < 0
+                                ? 'bg-rose-500'
+                                : isTargetMet
+                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                                  : 'bg-gradient-to-r from-amber-500 to-orange-400'
+                            }`}
+                            style={{ width: `${profitWidthPct}%` }}
+                          />
+                        </div>
+                        {/* Barra Projeção de Margem (%) com marcador da Meta */}
+                        <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-slate-900">
+                          <div
+                            className="h-full rounded-full bg-sky-400/90 transition-all duration-500"
+                            style={{ width: `${marginWidthPct}%` }}
+                          />
+                          {(!profitTarget || profitTarget.tipo === 'pct') && (
+                            <div
+                              title={`Meta: ${targetPctLine}%`}
+                              className="absolute top-0 bottom-0 w-0.5 bg-white/80"
+                              style={{ left: `${Math.min(100, Math.max(0, targetPctLine))}%` }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                      <div className="sm:col-span-3 flex items-center justify-between sm:justify-end gap-2 font-tabular text-[11px]">
+                        <span
+                          className={`font-bold ${
+                            cat.lucro >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {formatBrl(cat.lucro)}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-bold ${
+                            isTargetMet
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          {cat.margemPct.toFixed(1)}%
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {categoryProfitInsights.map((cat) => {
+            const isTargetMet = profitTarget
+              ? profitTarget.tipo === 'pct'
+                ? cat.margemPct >= profitTarget.valor
+                : cat.lucro >= profitTarget.valor
+              : cat.margemPct >= 20;
+
+            return (
+              <div
+                key={cat.categoria}
+                className="rounded-xl border border-[#334155]/80 bg-slate-900/80 p-4 space-y-3 shadow-md"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="font-display text-sm font-bold text-slate-100 truncate"
+                    title={cat.categoria}
+                  >
+                    {cat.categoria}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold border ${
+                      isTargetMet
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {isTargetMet ? '✨ Acima da Meta' : '⚠️ Abaixo da Meta'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="rounded-lg bg-slate-950/60 p-2 border border-[#334155]/50">
+                    <span className="text-slate-400 block text-[10px]">SKUs / Unidades</span>
+                    <strong className="text-white text-sm font-tabular">
+                      {cat.count} SKU · {cat.unidades.toLocaleString('pt-BR')} un.
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-950/60 p-2 border border-[#334155]/50">
+                    <span className="text-slate-400 block text-[10px]">Capital Custo</span>
+                    <strong className="text-sky-300 text-sm font-tabular">
+                      {formatBrl(cat.custo)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-1 border-t border-[#334155]/50">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-400">Lucro Real Líquido:</span>
+                    <strong
+                      className={`font-tabular font-bold ${
+                        cat.lucro >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {formatBrl(cat.lucro)}
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-400">Margem Líquida Média:</span>
+                    <strong
+                      className={`font-tabular font-bold ${
+                        cat.margemPct >= 20 ? 'text-emerald-300' : 'text-sky-300'
+                      }`}
+                    >
+                      {cat.margemPct.toFixed(1)}%
+                    </strong>
+                  </div>
+                  {/* Barra de Margem */}
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-all duration-500 ${
+                        cat.margemPct >= 25
+                          ? 'bg-emerald-400'
+                          : cat.margemPct >= 15
+                          ? 'bg-sky-400'
+                          : 'bg-amber-400'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.max(0, cat.margemPct))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -2627,6 +3196,207 @@ export function InventoryProfitView({
                 Confirmar e Mesclar no Google Sheets ({pendingImport.table.rows.length}{' '}
                 linha(s))
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Configurar Meta de Lucro da Loja (% ou R$) */}
+      {profitTargetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-profit-target-title"
+        >
+          <div className="glass-card max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-sky-500/30 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-[#334155]/80 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl border border-sky-500/40 bg-sky-500/15 p-2 text-sky-400">
+                  <Target className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2
+                    id="modal-profit-target-title"
+                    className="font-display text-base font-bold text-slate-100"
+                  >
+                    Meta de Lucro da Operação
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Defina o objetivo para acompanhar a saúde do seu estoque
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfitTargetModalOpen(false)}
+                aria-label="Fechar modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {/* Seletor de Tipo */}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                  Tipo de Meta
+                </label>
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#334155] bg-slate-900/80 p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetFormType('pct');
+                      if (targetFormType !== 'pct') setTargetFormValue('20');
+                      setTargetError('');
+                    }}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold transition ${
+                      targetFormType === 'pct'
+                        ? 'bg-sky-500 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    % Margem Líquida
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetFormType('brl');
+                      if (targetFormType !== 'brl') setTargetFormValue('50000');
+                      setTargetError('');
+                    }}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold transition ${
+                      targetFormType === 'brl'
+                        ? 'bg-sky-500 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    R$ Lucro em Caixa
+                  </button>
+                </div>
+              </div>
+
+              {/* Campo de Entrada de Valor */}
+              <div>
+                <label
+                  htmlFor="target-value-input"
+                  className="mb-1.5 block text-xs font-semibold text-slate-300"
+                >
+                  {targetFormType === 'pct'
+                    ? 'Margem Líquida Alvo (%)'
+                    : 'Lucro Total Alvo (R$)'}
+                </label>
+                <div className="relative">
+                  <input
+                    id="target-value-input"
+                    type="text"
+                    value={targetFormValue}
+                    onChange={(e) => {
+                      setTargetFormValue(e.target.value);
+                      setTargetError('');
+                    }}
+                    placeholder={targetFormType === 'pct' ? '20' : '50000'}
+                    data-testid="profit-target-input"
+                    className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/90 px-3.5 pr-10 text-sm font-semibold text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                  />
+                  <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                    {targetFormType === 'pct' ? '%' : 'BRL'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Atalhos Rápidos de Meta */}
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  Sugestões Rápidas:
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {targetFormType === 'pct'
+                    ? ['10', '15', '20', '25', '30'].map((val) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setTargetFormValue(val)}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                            targetFormValue === val
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                              : 'border-[#334155] bg-slate-900/60 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          {val}%
+                        </button>
+                      ))
+                    : ['10000', '25000', '50000', '100000'].map((val) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setTargetFormValue(val)}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                            targetFormValue === val
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                              : 'border-[#334155] bg-slate-900/60 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          {formatBrl(Number(val))}
+                        </button>
+                      ))}
+                </div>
+              </div>
+
+              {/* Dica Explicativa */}
+              <div className="rounded-xl border border-[#334155]/60 bg-slate-900/50 p-3 text-xs text-slate-400 leading-relaxed">
+                {targetFormType === 'pct'
+                  ? 'A margem líquida é calculada sobre o faturamento potencial de referência menos taxas de comissão, frete e custos de estoque.'
+                  : 'O lucro em reais representa o total líquido esperado da venda do estoque físico atual.'}
+              </div>
+
+              {targetError && (
+                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+                  {targetError}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-6 flex items-center justify-between gap-2 border-t border-[#334155]/70 pt-4">
+              <div>
+                {profitTarget && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteProfitTarget()}
+                    disabled={targetSaving}
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Excluir Meta
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProfitTargetModalOpen(false)}
+                  disabled={targetSaving}
+                  className="min-h-[38px] rounded-xl border border-[#334155] px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveProfitTarget()}
+                  disabled={targetSaving}
+                  data-testid="save-profit-target-btn"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
+                >
+                  {targetSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" />
+                  )}
+                  {targetSaving ? 'Salvando...' : 'Salvar Meta'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

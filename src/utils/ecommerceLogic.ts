@@ -108,6 +108,14 @@ export interface MonitoredListing {
   freteGratis?: boolean;
   parcelamento?: string;
   vendedor?: string;
+  contaId?: string;
+  sellerSku?: string;
+  originalPrice?: number;
+  precoPromocional?: number;
+  promocaoStatus?: string;
+  promocaoNome?: string;
+  descontoPct?: number;
+  origemTabela?: 'config' | 'catalogo_loja';
 }
 
 export interface PricingDefaults {
@@ -5841,6 +5849,12 @@ export function prepareInventoryImportTable(
   const maxCols = Math.max(...nonEmptyRows.map((r) => r.length), 1);
   const recognitionAliases = [
     'sku',
+    'codigo_do_sku',
+    'codigo_sku',
+    'sku_mestre',
+    'sku_pai',
+    'sku_filho',
+    'codigo_do_produto',
     'mapeado_sku_do_anuncio',
     'mapeado_sku',
     'codigo',
@@ -5853,21 +5867,30 @@ export function prepareInventoryImportTable(
     'variante',
     'ref',
     'titulo',
+    'nome_do_produto',
+    'nome_produto',
     'produto',
     'nome',
     'descricao',
     'item',
     'custo',
-    'custo_compra',
-    'valor_unitario',
+    'custo_de_compra',
+    'preco_de_custo',
     'preco_custo',
+    'custo_compra',
     'custo_unitario',
+    'valor_unitario',
     'peso',
+    'peso_do_pacote',
     'peso_g',
     'peso_volumetria_g',
     'peso_liquido',
     'peso_bruto',
     'estoque',
+    'estoque_disponivel',
+    'saldo_disponivel',
+    'quantidade_disponivel',
+    'estoque_total',
     'estoque_atual',
     'saldo',
     'quantidade',
@@ -5914,15 +5937,50 @@ export function prepareInventoryImportTable(
   let idxTitulo = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
-        ['titulo', 'produto', 'nome_produto', 'nome', 'descricao', 'item', 'anuncio'],
-        ['sku', 'codigo', 'loja', 'id', 'variante']
+        [
+          'nome_do_produto',
+          'nome_produto',
+          'titulo_do_produto',
+          'titulo',
+          'produto',
+          'nome',
+          'descricao',
+          'item',
+          'anuncio',
+        ],
+        ['sku', 'codigo', 'loja', 'id', 'variante', 'custo', 'preco', 'estoque']
       )
     : -1;
   let idxSku = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
-        ['sku', 'sku_mestre', 'codigo', 'cod', 'ref', 'referencia', 'id'],
-        ['mapeado', 'anuncio', 'variante', 'venda', 'preco', 'custo', 'valor', 'mercado']
+        [
+          'codigo_do_sku',
+          'codigo_sku',
+          'sku',
+          'sku_mestre',
+          'codigo_do_produto',
+          'cod_sku',
+          'sku_pai',
+          'sku_filho',
+          'codigo',
+          'cod',
+          'ref',
+          'referencia',
+          'id',
+        ],
+        [
+          'mapeado',
+          'anuncio',
+          'variante',
+          'venda',
+          'preco',
+          'custo',
+          'valor',
+          'mercado',
+          'nome',
+          'titulo',
+        ]
       )
     : -1;
   if (idxSku < 0 && hasDetectedHeader) {
@@ -5942,35 +6000,55 @@ export function prepareInventoryImportTable(
   let idxEstoque = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
-        ['estoque_atual', 'estoque', 'saldo', 'quantidade', 'qtd', 'disponivel'],
-        ['custo', 'valor', 'preco']
+        [
+          'estoque_disponivel',
+          'saldo_disponivel',
+          'quantidade_disponivel',
+          'estoque_total',
+          'estoque_atual',
+          'estoque',
+          'saldo',
+          'quantidade',
+          'qtd',
+          'disponivel',
+        ],
+        ['custo', 'valor', 'preco', 'peso', 'min']
       )
     : -1;
   let idxCusto = hasDetectedHeader
     ? findColumnIndexByAliases(
         normalizedHeaders,
         [
+          'custo_de_compra',
+          'preco_de_custo',
+          'preco_custo',
           'custo_compra',
           'custo_unitario',
           'valor_unitario',
-          'preco_custo',
-          'preco_de_custo',
+          'preco_de_compra',
+          'valor_de_custo',
           'custo',
           'valor_compra',
         ],
-        ['total']
+        ['total', 'venda', 'estoque', 'peso']
       )
     : -1;
   let idxPeso = hasDetectedHeader
-    ? findColumnIndexByAliases(normalizedHeaders, [
-        'peso_volumetria_g',
-        'peso_g',
-        'peso_kg',
-        'peso_liquido',
-        'peso_bruto',
-        'peso',
-        'volumetria',
-      ])
+    ? findColumnIndexByAliases(
+        normalizedHeaders,
+        [
+          'peso_do_pacote',
+          'peso_da_embalagem',
+          'peso_bruto',
+          'peso_liquido',
+          'peso_volumetria_g',
+          'peso_g',
+          'peso_kg',
+          'peso',
+          'volumetria',
+        ],
+        ['custo', 'preco', 'estoque']
+      )
     : -1;
   const idxCategoria = hasDetectedHeader
     ? findColumnIndexByAliases(normalizedHeaders, ['categoria', 'nicho', 'grupo'])

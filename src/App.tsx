@@ -19,11 +19,13 @@ import {
   GitCompareArrows,
   LifeBuoy,
   Link2,
+  Loader2,
   LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  RefreshCw,
   Rocket,
   SearchCheck,
   ShieldCheck,
@@ -31,8 +33,10 @@ import {
   Store,
   Swords,
   Target,
+  Trash2,
   TrendingUp,
   Trophy,
+  Unlink,
   X,
 } from 'lucide-react';
 import {
@@ -130,6 +134,8 @@ interface ConnectedAccountRecord {
   sellerId: string;
   status: string;
   modoConexao?: string;
+  ultimaSincronizacao?: string;
+  qtdAnuncios?: number;
 }
 
 const SIDEBAR_PILLARS: PillarDef[] = [
@@ -348,6 +354,11 @@ export default function App() {
     text: string;
   } | null>(null);
   const [favoriteBusyUrl, setFavoriteBusyUrl] = useState<string | null>(null);
+  const [profitTarget, setProfitTarget] = useState<{
+    tipo: 'pct' | 'brl';
+    valor: number;
+    atualizadoEm?: string;
+  } | null>(null);
 
   // Prefills para ações rápidas entre módulos
   const [rescuePrefill, setRescuePrefill] =
@@ -365,6 +376,10 @@ export default function App() {
 
   // Estados para conexão OAuth do Mercado Livre
   const [connectingMl, setConnectingMl] = useState(false);
+  const [syncingMl, setSyncingMl] = useState(false);
+  const [disconnectModalOpen, setDisconnectModalOpen] = useState(false);
+  const [disconnectPurgeData, setDisconnectPurgeData] = useState(false);
+  const [disconnectingAccount, setDisconnectingAccount] = useState(false);
   const [mlSetupModalOpen, setMlSetupModalOpen] = useState(false);
   const [mlSetupData, setMlSetupData] = useState<{
     notConfigured?: boolean;
@@ -500,6 +515,22 @@ export default function App() {
             : 'all'
         );
         setLastUpdatedBr(payload.lastUpdatedBr || '');
+        try {
+          const resMeta = await safeFetchJson<{
+            ok?: boolean;
+            meta?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null;
+          }>('/api/metas/lucro', {
+            headers: {
+              Authorization: `Bearer ${session.token}`,
+              'Accept-Language': 'pt-BR,pt;q=0.9',
+            },
+          });
+          if (resMeta.ok && resMeta.data?.ok) {
+            setProfitTarget(resMeta.data.meta ?? null);
+          }
+        } catch {
+          // silencioso
+        }
       } catch {
         setWorkspaceError(
           'Erro de comunicação com o servidor ao carregar seus anúncios.'
@@ -693,6 +724,54 @@ export default function App() {
     [selectedAccountId, userConnectedAccounts]
   );
 
+  const accountToDisconnect = useMemo(
+    () =>
+      selectedAccount ??
+      (userConnectedAccounts.length > 0 ? userConnectedAccounts[0] : null),
+    [selectedAccount, userConnectedAccounts]
+  );
+
+  const lastSyncAgeLabel = useMemo(() => {
+    const rawStr =
+      selectedAccount?.ultimaSincronizacao ||
+      userConnectedAccounts.find((a) => Boolean(a.ultimaSincronizacao))
+        ?.ultimaSincronizacao ||
+      lastUpdatedBr ||
+      '';
+    const trimmed = String(rawStr || '').trim();
+    if (!trimmed) return 'Aguardando sincronização';
+
+    let parsedDate: Date | null = null;
+    const brMatch = trimmed.match(
+      /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?/
+    );
+    if (brMatch) {
+      const [, dd, mm, yyyy, hh = '00', min = '00', ss = '00'] = brMatch;
+      const d = new Date(
+        Number(yyyy),
+        Number(mm) - 1,
+        Number(dd),
+        Number(hh),
+        Number(min),
+        Number(ss)
+      );
+      if (!Number.isNaN(d.getTime())) parsedDate = d;
+    } else {
+      const d = new Date(trimmed);
+      if (!Number.isNaN(d.getTime())) parsedDate = d;
+    }
+
+    if (!parsedDate) return `Última atualização: ${trimmed}`;
+    const diffMs = Math.max(0, Date.now() - parsedDate.getTime());
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return 'Última atualização: agora';
+    if (diffMin < 60) return `Última atualização: há ${diffMin} min`;
+    const diffHours = Math.floor(diffMin / 60);
+    if (diffHours < 24) return `Última atualização: há ${diffHours}h`;
+    const diffDays = Math.floor(diffHours / 24);
+    return `Última atualização: há ${diffDays}d`;
+  }, [lastUpdatedBr, selectedAccount, userConnectedAccounts]);
+
   const hasMultipleAccountsInSelectedMkt = useMemo(() => {
     if (!selectedAccount) return false;
     const mktNorm = selectedAccount.marketplace.trim().toLowerCase();
@@ -703,6 +782,134 @@ export default function App() {
       ).length > 1
     );
   }, [selectedAccount, userConnectedAccounts]);
+
+  const handleSyncMercadoLivre = useCallback(
+    async (targetContaId?: string) => {
+      if (!authSession || syncingMl) return;
+      setSyncingMl(true);
+      setMlConnectFeedback(null);
+      try {
+        const body: { contaId?: string; force: boolean } = { force: true };
+        if (targetContaId && targetContaId !== 'all') {
+          body.contaId = targetContaId;
+        } else if (selectedAccountId && selectedAccountId !== 'all') {
+          body.contaId = selectedAccountId;
+        }
+
+        const res = await safeFetchJson<{
+          ok?: boolean;
+          mensagem?: string;
+          itensAtualizados?: number;
+          error?: string;
+        }>('/api/ml/sincronizar', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authSession.token}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+          body: JSON.stringify(body),
+        });
+
+        if (res.status === 401) {
+          handleLogout();
+          return;
+        }
+
+        if (res.ok && res.data?.ok) {
+          const count = res.data.itensAtualizados ?? 0;
+          setMlConnectFeedback({
+            type: 'ok',
+            text:
+              res.data.mensagem ||
+              `Sincronização concluída com sucesso! ${count} anúncio(s) atualizado(s) com promoções.`,
+          });
+          await loadWorkspace(authSession, false);
+        } else {
+          setMlConnectFeedback({
+            type: 'error',
+            text:
+              res.data?.error ||
+              res.error ||
+              'Não foi possível concluir a sincronização com o Mercado Livre.',
+          });
+        }
+      } catch (err) {
+        setMlConnectFeedback({
+          type: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Erro ao comunicar com o servidor para sincronização.',
+        });
+      } finally {
+        setSyncingMl(false);
+      }
+    },
+    [authSession, syncingMl, selectedAccountId, handleLogout, loadWorkspace]
+  );
+
+  const handleDisconnectAccount = useCallback(async () => {
+    if (!authSession || !accountToDisconnect || disconnectingAccount) return;
+    setDisconnectingAccount(true);
+    setMlConnectFeedback(null);
+    try {
+      const purgeParam = disconnectPurgeData ? '?purgeData=1' : '';
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      }>(`/api/contas/${accountToDisconnect.id}${purgeParam}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${authSession.token}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+      });
+
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+
+      if (res.ok && res.data?.ok) {
+        const storeName = accountToDisconnect.nomeConta;
+        setMlConnectFeedback({
+          type: 'ok',
+          text: `Conta "${storeName}" desconectada com sucesso. Os tokens de acesso foram removidos.`,
+        });
+        setSelectedAccountId('all');
+        setDisconnectModalOpen(false);
+        setDisconnectPurgeData(false);
+        await loadWorkspace(authSession, false);
+      } else {
+        setMlConnectFeedback({
+          type: 'error',
+          text:
+            res.data?.error ||
+            res.error ||
+            'Não foi possível desconectar a conta. Tente novamente.',
+        });
+      }
+    } catch (err) {
+      setMlConnectFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao comunicar com o servidor para desconectar conta.',
+      });
+    } finally {
+      setDisconnectingAccount(false);
+    }
+  }, [
+    authSession,
+    accountToDisconnect,
+    disconnectingAccount,
+    disconnectPurgeData,
+    handleLogout,
+    loadWorkspace,
+  ]);
 
   const scopedUpsellerSkuMap = useMemo(() => {
     if (!selectedAccount) return upsellerSkuMap;
@@ -737,11 +944,18 @@ export default function App() {
 
   const scopedListings = useMemo(() => {
     if (!selectedAccount) return listings;
+    const acctIdNorm = selectedAccount.id.trim().toLowerCase();
     const acctNameNorm = selectedAccount.nomeConta.trim().toLowerCase();
     const acctMktNorm = selectedAccount.marketplace.trim().toLowerCase();
     const acctSellerNorm = selectedAccount.sellerId.trim().toLowerCase();
 
     return listings.filter((item) => {
+      if (item.contaId && item.contaId.trim().toLowerCase() === acctIdNorm) {
+        return true;
+      }
+      if (item.contaId && item.contaId.trim().toLowerCase() !== acctIdNorm) {
+        return false;
+      }
       if (acctSellerNorm && item.url.toLowerCase().includes(acctSellerNorm)) {
         return true;
       }
@@ -1007,28 +1221,72 @@ export default function App() {
         'Accept-Language': 'pt-BR,pt;q=0.9',
       },
       body: JSON.stringify({
+        id: listing.id,
         sheetRow: listing.sheetRow,
         url: listing.url,
         grupoProduto: listing.grupoProduto,
+        origemTabela: listing.origemTabela,
       }),
     });
     const data = res.data || {};
     if (!res.ok) {
       return {
         ok: false,
-        error: res.error || 'Falha ao excluir anúncio da planilha.',
+        error: res.error || 'Falha ao excluir anúncio da base de dados.',
       };
     }
     setListings((prev) =>
       prev
         .filter((item) => item.id !== listing.id)
         .map((item) =>
-          data.deletedRow && item.sheetRow && item.sheetRow > data.deletedRow
+          data.deletedRow &&
+          item.origemTabela === listing.origemTabela &&
+          item.sheetRow &&
+          item.sheetRow > data.deletedRow
             ? { ...item, sheetRow: item.sheetRow - 1 }
             : item
         )
     );
     return { ok: true };
+  };
+
+  const handleBulkDeleteListings = async (
+    listingsToDelete: MonitoredListing[]
+  ): Promise<{ ok: boolean; deletedCount?: number; error?: string }> => {
+    if (!authSession) return { ok: false, error: 'Sessão expirada.' };
+    if (listingsToDelete.length === 0) return { ok: true, deletedCount: 0 };
+    const res = await safeFetchJson<{
+      ok?: boolean;
+      deletedCount?: number;
+      error?: string;
+    }>('/api/listings/bulk-delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authSession.token}`,
+        'Accept-Language': 'pt-BR,pt;q=0.9',
+      },
+      body: JSON.stringify({
+        items: listingsToDelete.map((l) => ({
+          id: l.id,
+          sheetRow: l.sheetRow,
+          url: l.url,
+          grupoProduto: l.grupoProduto,
+          origemTabela: l.origemTabela,
+        })),
+      }),
+    });
+    const data = res.data || {};
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'Falha ao excluir anúncios selecionados.',
+      };
+    }
+    const deletedIds = new Set(listingsToDelete.map((l) => l.id));
+    setListings((prev) => prev.filter((item) => !deletedIds.has(item.id)));
+    void loadWorkspace(authSession, false);
+    return { ok: true, deletedCount: data.deletedCount ?? listingsToDelete.length };
   };
 
   const openAddModal = (defaultMode: CatalogImportMode = 'anuncio_unico') => {
@@ -1592,6 +1850,52 @@ export default function App() {
                 </select>
               </div>
 
+              {/* Indicador Última Atualização + Botão Sincronizar Agora */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  data-testid="last-sync-age-label"
+                  className="hidden items-center gap-1 rounded-lg border border-[#334155]/80 bg-slate-900/60 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 xl:inline-flex whitespace-nowrap"
+                >
+                  {lastSyncAgeLabel}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSyncMercadoLivre()}
+                  disabled={syncingMl}
+                  title={
+                    selectedAccount?.ultimaSincronizacao
+                      ? `Última sincronização: ${selectedAccount.ultimaSincronizacao}. Clique para sincronizar agora.`
+                      : 'Sincronizar anúncios e promoções reais do Mercado Livre'
+                  }
+                  data-testid="sync-mercadolivre-btn"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      syncingMl ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    {syncingMl ? 'Sincronizando...' : '🔄 Sincronizar Agora'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Botão Discreto Desconectar Loja (quando houver loja conectada) */}
+              {accountToDisconnect && (
+                <button
+                  type="button"
+                  onClick={() => setDisconnectModalOpen(true)}
+                  title={`Desconectar a loja ${accountToDisconnect.nomeConta}`}
+                  data-testid="disconnect-account-btn"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-2 text-xs font-semibold text-rose-300 transition hover:border-rose-400 hover:bg-rose-500/20 whitespace-nowrap"
+                >
+                  <Unlink className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">🔌 Desconectar Loja</span>
+                </button>
+              )}
+
               {/* Botão Oficial: Conectar Conta Mercado Livre (OAuth) */}
               <button
                 type="button"
@@ -1899,12 +2203,18 @@ export default function App() {
             )}
             {activeModule === 'gestao' && (
               <ListingsManagerView
+                authToken={authSession.token}
+                usuario={authSession.user.usuario}
                 listings={scopedListings}
                 storeCompetitors={scopedStoreCompetitors}
                 favorites={scopedFavorites}
                 catalogAudits={scopedCatalogAudits}
+                inventoryItems={scopedInventoryItems}
+                profitTarget={profitTarget}
+                onProfitTargetUpdated={setProfitTarget}
                 onUpdateListing={handleUpdateListing}
                 onDeleteListing={handleDeleteListing}
+                onBulkDeleteListings={handleBulkDeleteListings}
                 onDeleteFavorite={handleDeleteFavorite}
                 onDeleteCatalog={handleDeleteCatalog}
                 onOpenAddModal={(mode) => openAddModal(mode || 'anuncio_unico')}
@@ -1993,6 +2303,7 @@ export default function App() {
                 listings={scopedListings}
                 catalogAudits={scopedCatalogAudits}
                 onInventoryUpdated={setInventoryItems}
+                onProfitTargetUpdated={setProfitTarget}
                 onSendToPricing={(prefill) => {
                   setPricePrefill(prefill);
                   setActiveModule('precificar');
@@ -2378,6 +2689,97 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmar Desconexão da Loja */}
+      {disconnectModalOpen && accountToDisconnect && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-disconnect-title"
+        >
+          <div className="glass-card max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-rose-500/30 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-[#334155]/80 pb-3">
+              <div className="flex items-center gap-2.5 text-rose-400">
+                <AlertTriangle className="h-5 w-5 shrink-0" />
+                <div>
+                  <h2
+                    id="modal-disconnect-title"
+                    className="font-display text-base font-bold text-slate-100"
+                  >
+                    Desconectar Loja
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    {accountToDisconnect.nomeConta} · {accountToDisconnect.marketplace || 'Mercado Livre'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDisconnectModalOpen(false)}
+                aria-label="Fechar modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs text-slate-300">
+              <p>
+                Tem certeza de que deseja desconectar a conta{' '}
+                <strong className="text-white">{accountToDisconnect.nomeConta}</strong>
+                {accountToDisconnect.sellerId ? ` (ID: ${accountToDisconnect.sellerId})` : ''}?
+              </p>
+              <div className="rounded-xl border border-[#334155] bg-slate-900/80 p-3 text-slate-300 space-y-1.5">
+                <p className="font-semibold text-slate-200">Ações que serão realizadas:</p>
+                <ul className="list-inside list-disc space-y-1 text-slate-400">
+                  <li>Os tokens OAuth de acesso serão revogados e excluídos da base de dados.</li>
+                  <li>As sincronizações automáticas a cada 24 horas serão pausadas.</li>
+                </ul>
+              </div>
+
+              <label className="flex items-start gap-2.5 cursor-pointer rounded-xl border border-[#334155]/70 bg-slate-900/50 p-3 hover:border-slate-500">
+                <input
+                  type="checkbox"
+                  checked={disconnectPurgeData}
+                  onChange={(e) => setDisconnectPurgeData(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-700 bg-slate-800 text-rose-500 focus:ring-rose-400"
+                />
+                <span className="text-xs text-slate-300">
+                  <strong className="text-slate-100">Excluir também anúncios sincronizados</strong>
+                  <br />
+                  Remove do catálogo todos os itens importados desta conta.
+                </span>
+              </label>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDisconnectModalOpen(false)}
+                disabled={disconnectingAccount}
+                className="min-h-[38px] rounded-xl border border-[#334155] bg-slate-900/80 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDisconnectAccount()}
+                disabled={disconnectingAccount}
+                data-testid="confirm-disconnect-btn"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
+              >
+                {disconnectingAccount ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                {disconnectingAccount ? 'Desconectando...' : 'Confirmar Desconexão'}
+              </button>
+            </div>
           </div>
         </div>
       )}
