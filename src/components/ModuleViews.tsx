@@ -58,6 +58,7 @@ import {
   RADAR_PLATFORM_TABS,
   RadarLeaderTerm,
   RadarListing,
+  resolveMlOfficialPermalink,
   RadarPlatformTab,
   RadarSentimentAnalysis,
   safeFetchJson,
@@ -3026,7 +3027,10 @@ export function AdRescueView({
     }
 
     const opt = selectableStoreOptions.find((o) => o.itemId === cleanId);
-    const targetUrl = explicitUrl || opt?.url || `https://produto.mercadolivre.com.br/${cleanId}`;
+    const targetUrl = resolveMlOfficialPermalink(
+      explicitUrl || opt?.url,
+      cleanId
+    );
     setUrlAnuncio(targetUrl);
     if (opt) {
       setTituloAtual(opt.titulo);

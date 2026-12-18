@@ -32,6 +32,7 @@ import {
   generateListingSuggestions,
   isAllowedBrazilMarketplaceUrl,
   parseNumeroBR,
+  resolveMlOfficialPermalink,
   safeFetchJson,
   type CatalogAuditBreakdown,
   type CatalogImportMode,
@@ -124,6 +125,9 @@ function ListingThumbnail({
   sizeClass?: string;
 }) {
   const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [src]);
   if (!src || broken) {
     return (
       <div
@@ -192,7 +196,11 @@ export function ListingsManagerView({
       setPromosError('');
       try {
         const params = new URLSearchParams();
-        if (selectedAccountId && selectedAccountId !== 'todos') {
+        if (
+          selectedAccountId &&
+          selectedAccountId !== 'todos' &&
+          selectedAccountId !== 'all'
+        ) {
           params.set('contaId', selectedAccountId);
         }
         if (forceRefresh) {
@@ -998,6 +1006,24 @@ export function ListingsManagerView({
                 </>
               )}
 
+              {promosData?.aviso_permissao && (
+                <div
+                  role="alert"
+                  data-testid="promocoes-permission-warning"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-500/50 bg-amber-500/15 p-3.5 text-xs text-amber-100"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                  <div>
+                    <div className="font-bold text-amber-200">
+                      {promosData.aviso_permissao}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-amber-200/80">
+                      O Mercado Livre retornou erro de autorização (401/403) ao consultar as campanhas promocionais. Reconecte sua conta no topo da tela para liberar a leitura direta.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {promosError && (
                 <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
                   {promosError}
@@ -1034,20 +1060,27 @@ export function ListingsManagerView({
                       </thead>
                       <tbody className="font-tabular divide-y divide-[#334155]/60 text-slate-200">
                         {visiblePromos.map((promo) => {
-                          const safeLink = isAllowedBrazilMarketplaceUrl(promo.url)
-                            ? promo.url
-                            : `https://produto.mercadolivre.com.br/${promo.itemId}`;
+                          const safeLink = resolveMlOfficialPermalink(
+                            promo.permalink || promo.url,
+                            promo.itemId
+                          );
+                          const displayTitle = String(
+                            promo.title || promo.titulo || promo.itemId
+                          ).trim();
+                          const displaySku = String(
+                            promo.SELLER_SKU || promo.sellerSku || ''
+                          ).trim();
                           const isStarted = promo.status === 'started';
                           return (
                             <tr
                               key={`${promo.contaId}-${promo.itemId}-${promo.promocaoId}-${promo.status}`}
                               className="transition hover:bg-slate-800/35"
                             >
-                              <td className="max-w-sm py-3 pl-4 pr-3 font-sans">
+                              <td className="min-w-[290px] max-w-md py-3 pl-4 pr-3 font-sans">
                                 <div className="flex items-start gap-3">
                                   <ListingThumbnail
                                     src={promo.thumbnail}
-                                    alt={promo.titulo}
+                                    alt={displayTitle}
                                     sizeClass="h-12 w-12"
                                   />
                                   <div className="min-w-0 flex-1">
@@ -1055,17 +1088,29 @@ export function ListingsManagerView({
                                       href={safeLink}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="line-clamp-2 font-semibold text-slate-100 hover:text-sky-300 hover:underline"
+                                      className="block font-semibold leading-snug text-slate-100 hover:text-sky-300 hover:underline"
                                     >
-                                      {promo.titulo}
+                                      {displayTitle}
                                     </a>
-                                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                                      <span className="font-mono text-sky-300">
-                                        {promo.sellerSku || promo.itemId}
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-400">
+                                      <span className="font-mono text-slate-300">
+                                        {promo.itemId}
                                       </span>
-                                      <span>·</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono text-sky-300">
+                                        SKU: {displaySku || 'Não informado'}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
                                       <span>{promo.promocaoNome}</span>
-                                      <span>·</span>
+                                      {promo.promocaoTipo && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono text-slate-300">
+                                            {promo.promocaoTipo}
+                                          </span>
+                                        </>
+                                      )}
+                                      <span aria-hidden="true">·</span>
                                       <span>{promo.nomeConta}</span>
                                     </div>
                                   </div>
@@ -1165,10 +1210,10 @@ export function ListingsManagerView({
                                   href={safeLink}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
+                                  data-testid={`promo-open-listing-${promo.itemId}`}
+                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20"
                                 >
-                                  Abrir no ML
-                                  <ExternalLink className="h-3 w-3" />
+                                  Abrir Anúncio ↗
                                 </a>
                               </td>
                             </tr>

@@ -187,8 +187,11 @@ export interface MlPromocaoRealItem {
   sellerId: string;
   itemId: string;
   titulo: string;
+  title?: string;
   sellerSku: string;
+  SELLER_SKU?: string;
   url: string;
+  permalink?: string;
   thumbnail: string;
   promocaoId: string;
   promocaoNome: string;
@@ -239,6 +242,8 @@ export interface MlPromocoesResponse {
     totalLucroPositivo: number;
     totalPrejuizo?: number;
   };
+  aviso_permissao?: string | null;
+  permissionError?: boolean;
   message?: string;
 }
 

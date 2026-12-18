@@ -11570,11 +11570,137 @@ export function deduceAutoBuyerProfileAndObjections(params: {
   };
 }
 
+export const ML_PROMOTIONS_PERMISSION_WARNING =
+  'Reconecte a conta do Mercado Livre para autorizar leitura de promoções';
 
+export function buildMlPromotionsHeaders(accessToken: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${accessToken}`,
+    version: 'v2',
+    Accept: 'application/json',
+  };
+}
 
+export function normalizeMlPromotionStatus(
+  rawStatus: unknown
+): 'started' | 'candidate' | 'pending' | null {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (s === 'started' || s === 'active') return 'started';
+  if (s === 'pending') return 'pending';
+  if (s === 'candidate') return 'candidate';
+  return null;
+}
 
+export function extractMlPromotionPriceAndDiscount(params: {
+  rawPromo: Record<string, unknown>;
+  fallbackPrice: number;
+  fallbackOriginalPrice?: number;
+}): {
+  originalPrice: number;
+  dealPrice: number;
+  descontoPct: number;
+} {
+  const { rawPromo, fallbackPrice, fallbackOriginalPrice } = params;
+  const originalPrice = Number(
+    (
+      Number(rawPromo.original_price) ||
+      fallbackOriginalPrice ||
+      fallbackPrice ||
+      0
+    ).toFixed(2)
+  );
+  const rawDealPrice =
+    Number(rawPromo.price) ||
+    Number(rawPromo.suggested_discounted_price) ||
+    Number(rawPromo.min_discounted_price) ||
+    Number(rawPromo.deal_price) ||
+    0;
+  const discountRaw = Number(rawPromo.discount_percentage) || 0;
 
+  const dealPrice =
+    rawDealPrice > 0
+      ? Number(rawDealPrice.toFixed(2))
+      : originalPrice > 0 && discountRaw > 0
+        ? Number((originalPrice * (1 - discountRaw / 100)).toFixed(2))
+        : Number((fallbackPrice || 0).toFixed(2));
 
+  const descontoPct =
+    discountRaw > 0
+      ? Number(discountRaw.toFixed(1))
+      : originalPrice > 0 && dealPrice > 0 && dealPrice < originalPrice
+        ? Number((((originalPrice - dealPrice) / originalPrice) * 100).toFixed(1))
+        : 0;
 
+  return {
+    originalPrice,
+    dealPrice,
+    descontoPct,
+  };
+}
 
+export function extractMlItemNumericDigits(rawIdOrUrl: unknown): string {
+  const s = String(rawIdOrUrl || '').trim().toUpperCase();
+  if (!s) return '';
+  const match = s.match(/MLB[-_]?(\d{5,16})/);
+  return match ? match[1] : '';
+}
 
+export function isSyntheticMlItemUrl(rawUrl: unknown): boolean {
+  const s = String(rawUrl || '').trim();
+  if (!s) return true;
+  return /^https?:\/\/(?:produto\.)?mercadolivre\.com\.br\/MLB-?\d+\/?$/i.test(s);
+}
+
+export function resolveMlOfficialPermalink(
+  rawPermalink: unknown,
+  itemId: unknown
+): string {
+  const clean = String(rawPermalink || '').trim();
+  const isBrokenUnhyphenated =
+    /^https?:\/\/produto\.mercadolivre\.com\.br\/MLB\d+\/?$/i.test(clean);
+  if (clean && !isBrokenUnhyphenated && isAllowedBrazilMarketplaceUrl(clean)) {
+    return clean;
+  }
+  const digits =
+    extractMlItemNumericDigits(itemId) || extractMlItemNumericDigits(clean);
+  return digits ? `https://produto.mercadolivre.com.br/MLB-${digits}` : '';
+}
+
+export function extractMlSellerSkuFromItemBody(
+  body: Record<string, unknown> | null | undefined
+): string {
+  if (!body || typeof body !== 'object') return '';
+  const attrs = Array.isArray(body.attributes)
+    ? (body.attributes as Array<Record<string, unknown>>)
+    : [];
+  const skuAttr = attrs.find(
+    (a) => String(a.id || '').toUpperCase() === 'SELLER_SKU'
+  );
+  const directSku = String(
+    skuAttr?.value_name || skuAttr?.value_id || ''
+  ).trim();
+  if (directSku) return directSku;
+
+  const customField = String(body.seller_custom_field || '').trim();
+  if (customField) return customField;
+
+  const variations = Array.isArray(body.variations)
+    ? (body.variations as Array<Record<string, unknown>>)
+    : [];
+  for (const v of variations) {
+    const vAttrs = Array.isArray(v.attributes)
+      ? (v.attributes as Array<Record<string, unknown>>)
+      : [];
+    const vSkuAttr = vAttrs.find(
+      (a) => String(a.id || '').toUpperCase() === 'SELLER_SKU'
+    );
+    const vSku = String(
+      vSkuAttr?.value_name ||
+        vSkuAttr?.value_id ||
+        v.seller_custom_field ||
+        ''
+    ).trim();
+    if (vSku) return vSku;
+  }
+  return '';
+}

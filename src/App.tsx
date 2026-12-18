@@ -1010,6 +1010,7 @@ export default function App() {
           mensagem?: string;
           totalItemsSynced?: number;
           itensAtualizados?: number;
+          aviso_permissao?: string | null;
           error?: string;
         }>('/api/ml/sincronizar', {
           method: 'POST',
@@ -1029,13 +1030,20 @@ export default function App() {
         if (res.ok && res.data?.ok) {
           const count =
             res.data.totalItemsSynced ?? res.data.itensAtualizados ?? 0;
-          setMlConnectFeedback({
-            type: 'ok',
-            text:
-              res.data.message ||
-              res.data.mensagem ||
-              `Sincronização concluída com sucesso! ${count} anúncio(s) atualizado(s) com promoções.`,
-          });
+          if (res.data.aviso_permissao) {
+            setMlConnectFeedback({
+              type: 'error',
+              text: `${res.data.aviso_permissao} (${count} anúncio(s) sincronizado(s)).`,
+            });
+          } else {
+            setMlConnectFeedback({
+              type: 'ok',
+              text:
+                res.data.message ||
+                res.data.mensagem ||
+                `Sincronização concluída com sucesso! ${count} anúncio(s) atualizado(s) com promoções.`,
+            });
+          }
           await loadWorkspace(authSession, false);
           await Promise.all([
             fetchMlRealMetrics(authSession, { force: true }),
@@ -2304,6 +2312,7 @@ export default function App() {
                 ? `${authSession.user.nomeExibicao} · ${selectedAccount.nomeConta}`
                 : authSession.user.nomeExibicao
             }
+            accountKey={selectedAccountId}
             stats={executiveSummary.stats}
             loading={workspaceLoading || mlResumoLoading}
             hasConnectedOAuth={hasConnectedOAuth}

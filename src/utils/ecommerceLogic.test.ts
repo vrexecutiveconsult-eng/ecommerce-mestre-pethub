@@ -3553,10 +3553,14 @@ test('XLSX workbook + prepareInventoryImportTable detects dynamic SKU, Código, 
 });
 
 import {
+  ML_PROMOTIONS_PERMISSION_WARNING,
+  buildMlPromotionsHeaders,
   calculateExactRoasItemMetrics,
   classifyCampaignAdDecision,
   classifyPromotionProfitability,
   deduceAutoBuyerProfileAndObjections,
+  extractMlPromotionPriceAndDiscount,
+  normalizeMlPromotionStatus,
   selectStrictRealWinningListing,
 } from './ecommerceLogic';
 
@@ -3566,6 +3570,51 @@ test('classifyPromotionProfitability separates lucrativa, prejuizo, and sem_cust
   assert.equal(classifyPromotionProfitability(-4.2, 'Com Custo'), 'prejuizo');
   assert.equal(classifyPromotionProfitability(15, 'Sem Custo'), 'sem_custo');
   assert.equal(classifyPromotionProfitability(null, 'Com Custo'), 'sem_custo');
+});
+
+test('buildMlPromotionsHeaders includes mandatory version: v2 header and Bearer token', () => {
+  const headers = buildMlPromotionsHeaders('tok-test-123');
+  assert.equal(headers.Authorization, 'Bearer tok-test-123');
+  assert.equal(headers.version, 'v2');
+  assert.equal(headers.Accept, 'application/json');
+  assert.equal(
+    ML_PROMOTIONS_PERMISSION_WARNING,
+    'Reconecte a conta do Mercado Livre para autorizar leitura de promoções'
+  );
+});
+
+test('normalizeMlPromotionStatus maps active/started, candidate, pending, and ignores finished', () => {
+  assert.equal(normalizeMlPromotionStatus('started'), 'started');
+  assert.equal(normalizeMlPromotionStatus('ACTIVE'), 'started');
+  assert.equal(normalizeMlPromotionStatus('candidate'), 'candidate');
+  assert.equal(normalizeMlPromotionStatus('pending'), 'pending');
+  assert.equal(normalizeMlPromotionStatus('finished'), null);
+  assert.equal(normalizeMlPromotionStatus(''), null);
+});
+
+test('extractMlPromotionPriceAndDiscount parses explicit price, suggested_discounted_price, and percentage fallback', () => {
+  const direct = extractMlPromotionPriceAndDiscount({
+    rawPromo: { original_price: 200, price: 160 },
+    fallbackPrice: 199,
+  });
+  assert.equal(direct.originalPrice, 200);
+  assert.equal(direct.dealPrice, 160);
+  assert.equal(direct.descontoPct, 20);
+
+  const suggested = extractMlPromotionPriceAndDiscount({
+    rawPromo: { suggested_discounted_price: 85, discount_percentage: 15 },
+    fallbackPrice: 100,
+  });
+  assert.equal(suggested.originalPrice, 100);
+  assert.equal(suggested.dealPrice, 85);
+  assert.equal(suggested.descontoPct, 15);
+
+  const pctOnly = extractMlPromotionPriceAndDiscount({
+    rawPromo: { original_price: 120, discount_percentage: 25 },
+    fallbackPrice: 120,
+  });
+  assert.equal(pctOnly.dealPrice, 90);
+  assert.equal(pctOnly.descontoPct, 25);
 });
 
 test('calculateExactRoasItemMetrics blocks missing/zero cost and computes exact ROAS and daily budget when cost > 0', () => {
@@ -3666,5 +3715,62 @@ test('deduceAutoBuyerProfileAndObjections automatically infers buyer profile and
   assert.ok(petRes.principaisQueixasCategoria.length >= 3);
 });
 
+import {
+  extractMlSellerSkuFromItemBody,
+  isSyntheticMlItemUrl,
+  resolveMlOfficialPermalink,
+} from './ecommerceLogic';
 
+test('resolveMlOfficialPermalink preserves literal ML permalinks and never emits unhyphenated MLB URLs', () => {
+  const official = 'https://produto.mercadolivre.com.br/MLB-4120983110-tapete-higienico-30un-_JM';
+  assert.equal(resolveMlOfficialPermalink(official, 'MLB4120983110'), official);
 
+  const catalogOfficial = 'https://www.mercadolivre.com.br/tapete-higienico-caes/p/MLB22113344';
+  assert.equal(resolveMlOfficialPermalink(catalogOfficial, 'MLB4120983110'), catalogOfficial);
+
+  // Rejects unhyphenated synthetic URL and produces hyphenated fallback
+  assert.equal(
+    resolveMlOfficialPermalink('https://produto.mercadolivre.com.br/MLB4120983110', 'MLB4120983110'),
+    'https://produto.mercadolivre.com.br/MLB-4120983110'
+  );
+
+  // Empty permalink uses hyphenated fallback
+  assert.equal(
+    resolveMlOfficialPermalink('', 'MLB5099881122'),
+    'https://produto.mercadolivre.com.br/MLB-5099881122'
+  );
+
+  // Unsafe javascript: link falls back safely to hyphenated ML URL
+  assert.equal(
+    resolveMlOfficialPermalink('javascript:alert(1)', 'MLB5099881122'),
+    'https://produto.mercadolivre.com.br/MLB-5099881122'
+  );
+
+  assert.equal(isSyntheticMlItemUrl('https://produto.mercadolivre.com.br/MLB-4120983110'), true);
+  assert.equal(isSyntheticMlItemUrl('https://produto.mercadolivre.com.br/MLB4120983110'), true);
+  assert.equal(isSyntheticMlItemUrl(official), false);
+});
+
+test('extractMlSellerSkuFromItemBody extracts SELLER_SKU from attributes, seller_custom_field, or variations', () => {
+  assert.equal(
+    extractMlSellerSkuFromItemBody({
+      attributes: [{ id: 'SELLER_SKU', value_name: 'SKU-PET-01' }],
+    }),
+    'SKU-PET-01'
+  );
+  assert.equal(
+    extractMlSellerSkuFromItemBody({
+      attributes: [],
+      seller_custom_field: 'CUSTOM-SKU-99',
+    }),
+    'CUSTOM-SKU-99'
+  );
+  assert.equal(
+    extractMlSellerSkuFromItemBody({
+      attributes: [],
+      variations: [{ attributes: [{ id: 'SELLER_SKU', value_name: 'VAR-SKU-77' }] }],
+    }),
+    'VAR-SKU-77'
+  );
+  assert.equal(extractMlSellerSkuFromItemBody({ attributes: [] }), '');
+});
