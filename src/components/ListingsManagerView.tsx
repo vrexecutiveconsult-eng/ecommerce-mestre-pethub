@@ -1,16 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Flame,
+  ImageOff,
   Layers,
   LayoutGrid,
   LayoutList,
   LifeBuoy,
   Lightbulb,
+  Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Star,
   Store,
@@ -48,6 +52,8 @@ import {
   mapPeriodToWindowField,
   type MlItemRealMetrics,
   type MlMetricsPeriodKey,
+  type MlPromocaoRealItem,
+  type MlPromocoesResponse,
   type MlRealMetricsResponse,
 } from '../types/mlMetrics';
 
@@ -75,6 +81,7 @@ interface ListingsManagerViewProps {
   inventoryItems?: InventoryCostItem[];
   profitTarget?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null;
   hasConnectedOAuth?: boolean;
+  selectedAccountId?: string;
   mlRealMetrics?: MlRealMetricsResponse | null;
   mlMetricsLoading?: boolean;
   mlMetricsRefreshing?: boolean;
@@ -105,7 +112,39 @@ interface ListingsManagerViewProps {
   onOpenAddModal: (defaultMode?: CatalogImportMode) => void;
 }
 
-type ManagerSubTab = 'listings' | 'ranking' | 'catalogs' | 'favorites';
+type ManagerSubTab = 'listings' | 'promocoes' | 'ranking' | 'catalogs' | 'favorites';
+
+function ListingThumbnail({
+  src,
+  alt,
+  sizeClass = 'h-11 w-11',
+}: {
+  src?: string;
+  alt: string;
+  sizeClass?: string;
+}) {
+  const [broken, setBroken] = useState(false);
+  if (!src || broken) {
+    return (
+      <div
+        className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-xl border border-[#334155] bg-slate-900/90 text-slate-500`}
+        title={alt}
+      >
+        <ImageOff className="h-4 w-4" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      onError={() => setBroken(true)}
+      className={`${sizeClass} shrink-0 rounded-xl border border-[#334155] bg-slate-950 object-cover`}
+    />
+  );
+}
 
 export function ListingsManagerView({
   listings,
@@ -115,6 +154,7 @@ export function ListingsManagerView({
   inventoryItems = [],
   profitTarget = null,
   hasConnectedOAuth = false,
+  selectedAccountId = '',
   mlRealMetrics = null,
   mlMetricsLoading = false,
   mlMetricsRefreshing = false,
@@ -134,6 +174,65 @@ export function ListingsManagerView({
 }: ListingsManagerViewProps) {
   const [subTab, setSubTab] = useState<ManagerSubTab>('listings');
   const [showInlineRanking, setShowInlineRanking] = useState(true);
+  const [promosData, setPromosData] = useState<MlPromocoesResponse | null>(null);
+  const [promosLoading, setPromosLoading] = useState(false);
+  const [promosError, setPromosError] = useState('');
+  const [promoStatusFilter, setPromoStatusFilter] = useState<
+    'todas' | 'lucrativa' | 'prejuizo' | 'ativas' | 'elegiveis' | 'sem_custo'
+  >('todas');
+  const [promoSearch, setPromoSearch] = useState('');
+
+  const fetchRealPromotions = useCallback(
+    async (forceRefresh = false) => {
+      if (!authToken || !hasConnectedOAuth) {
+        setPromosData(null);
+        return;
+      }
+      setPromosLoading(true);
+      setPromosError('');
+      try {
+        const params = new URLSearchParams();
+        if (selectedAccountId && selectedAccountId !== 'todos') {
+          params.set('contaId', selectedAccountId);
+        }
+        if (forceRefresh) {
+          params.set('refresh', '1');
+        }
+        const qs = params.toString();
+        const res = await safeFetchJson<MlPromocoesResponse & { error?: string }>(
+          `/api/ml/promocoes${qs ? `?${qs}` : ''}`,
+          {
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Accept-Language': 'pt-BR,pt;q=0.9',
+            },
+          }
+        );
+        if (!res.ok || !res.data?.ok) {
+          setPromosError(
+            res.data?.error ||
+              res.error ||
+              'Não foi possível carregar as promoções reais do Mercado Livre.'
+          );
+          return;
+        }
+        setPromosData(res.data);
+      } catch {
+        setPromosError('Erro de conexão ao consultar promoções oficiais no Mercado Livre.');
+      } finally {
+        setPromosLoading(false);
+      }
+    },
+    [authToken, hasConnectedOAuth, selectedAccountId]
+  );
+
+  useEffect(() => {
+    if (hasConnectedOAuth && authToken) {
+      void fetchRealPromotions(false);
+    } else {
+      setPromosData(null);
+    }
+  }, [fetchRealPromotions, hasConnectedOAuth, authToken]);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [tipoFilter, setTipoFilter] = useState<'Todos' | 'Meu Anuncio' | 'Concorrente'>(
@@ -658,6 +757,22 @@ export function ListingsManagerView({
             Anúncios Monitorados ({listings.length})
           </button>
 
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'promocoes'}
+            onClick={() => setSubTab('promocoes')}
+            data-testid="manager-tab-promocoes"
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+              subTab === 'promocoes'
+                ? 'bg-amber-400 text-slate-950'
+                : 'border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400 hover:text-white'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            Promoções Reais ({promosData?.promocoes.length ?? 0})
+          </button>
+
           {hasConnectedOAuth && (
             <button
               type="button"
@@ -735,6 +850,339 @@ export function ListingsManagerView({
           </button>
         </div>
       </div>
+
+      {subTab === 'promocoes' && (() => {
+        const allPromos: MlPromocaoRealItem[] = promosData?.promocoes || [];
+        const qPromo = promoSearch.trim().toLowerCase();
+        const visiblePromos = allPromos.filter((p) => {
+          if (promoStatusFilter === 'lucrativa' && p.classificacao !== 'lucrativa') return false;
+          if (promoStatusFilter === 'prejuizo' && p.classificacao !== 'prejuizo') return false;
+          if (promoStatusFilter === 'ativas' && p.status !== 'started') return false;
+          if (promoStatusFilter === 'elegiveis' && p.status === 'started') return false;
+          if (promoStatusFilter === 'sem_custo' && p.status_custo !== 'Sem Custo') return false;
+          if (!qPromo) return true;
+          return (
+            p.titulo.toLowerCase().includes(qPromo) ||
+            p.sellerSku.toLowerCase().includes(qPromo) ||
+            p.itemId.toLowerCase().includes(qPromo) ||
+            p.promocaoNome.toLowerCase().includes(qPromo)
+          );
+        });
+
+        const totalAtivas = promosData?.resumo?.totalAtivas ?? allPromos.filter((p) => p.status === 'started').length;
+        const totalElegiveis = promosData?.resumo?.totalElegiveis ?? allPromos.filter((p) => p.status !== 'started').length;
+        const totalLucroPos = promosData?.resumo?.totalLucroPositivo ?? allPromos.filter((p) => p.classificacao === 'lucrativa').length;
+        const totalPrejuizo = promosData?.resumo?.totalPrejuizo ?? allPromos.filter((p) => p.classificacao === 'prejuizo').length;
+        const totalSemCusto = promosData?.resumo?.totalSemCusto ?? allPromos.filter((p) => p.status_custo === 'Sem Custo').length;
+
+        return (
+          <div className="space-y-4" data-testid="promocoes-reais-panel">
+            <div className="glass-card rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-base font-bold text-slate-100">
+                      Central de Promoções Reais — Mercado Livre
+                    </h2>
+                    <DataOriginBadge
+                      origin="leitura_direta"
+                      detail="API /seller-promotions"
+                    />
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Cruzamento direto de campanhas ativas e elegíveis com tarifa ML, frete e custo real do UpSeller por SKU.
+                  </p>
+                </div>
+
+                {hasConnectedOAuth && (
+                  <button
+                    type="button"
+                    disabled={promosLoading}
+                    onClick={() => void fetchRealPromotions(true)}
+                    data-testid="refresh-promocoes-btn"
+                    className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    {promosLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {promosLoading ? 'Consultando ML...' : '🔄 Atualizar Promoções Reais'}
+                  </button>
+                )}
+              </div>
+
+              {!hasConnectedOAuth ? (
+                <div className="rounded-xl border border-dashed border-[#334155] bg-slate-900/60 p-8 text-center">
+                  <Flame className="mx-auto h-8 w-8 text-amber-400" />
+                  <h3 className="mt-2 text-sm font-bold text-slate-100">
+                    Conecte sua conta do Mercado Livre para ler promoções oficiais
+                  </h3>
+                  <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                    Assim que sua loja estiver conectada via OAuth no topo da tela, listaremos automaticamente todas as promoções ativas e disponíveis com margem e lucro líquido real.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
+                      <div className="text-[11px] text-slate-400">Total Mapeado</div>
+                      <div className="font-tabular mt-1 text-lg font-bold text-slate-100">
+                        {allPromos.length}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3">
+                      <div className="text-[11px] text-emerald-300">✅ Já Ativadas</div>
+                      <div className="font-tabular mt-1 text-lg font-bold text-emerald-300">
+                        {totalAtivas}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                      <div className="text-[11px] text-amber-300">🔥 Disponíveis p/ Ativar</div>
+                      <div className="font-tabular mt-1 text-lg font-bold text-amber-300">
+                        {totalElegiveis}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-emerald-500/35 bg-slate-900/75 p-3">
+                      <div className="text-[11px] text-emerald-300">🟢 Válidas com Lucro</div>
+                      <div className="font-tabular mt-1 text-lg font-bold text-emerald-400">
+                        {totalLucroPos}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
+                      <div className="text-[11px] text-rose-300">🔴 Risco Prejuízo / Sem Custo</div>
+                      <div className="font-tabular mt-1 text-lg font-bold text-rose-300">
+                        {totalPrejuizo} / {totalSemCusto}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ['todas', `Todas (${allPromos.length})`],
+                          ['lucrativa', `🟢 Válidas c/ Lucro (${totalLucroPos})`],
+                          ['prejuizo', `🔴 Risco Prejuízo (${totalPrejuizo})`],
+                          ['ativas', `✅ Já Ativadas (${totalAtivas})`],
+                          ['elegiveis', `🔥 Disponíveis (${totalElegiveis})`],
+                          ['sem_custo', `⚠️ Sem Custo (${totalSemCusto})`],
+                        ] as const
+                      ).map(([fId, fLabel]) => (
+                        <button
+                          key={fId}
+                          type="button"
+                          onClick={() => setPromoStatusFilter(fId)}
+                          className={`min-h-[32px] rounded-xl px-3 py-1 text-xs font-semibold transition whitespace-nowrap ${
+                            promoStatusFilter === fId
+                              ? 'bg-sky-500 text-slate-950'
+                              : 'border border-[#334155] bg-slate-900/75 text-slate-300 hover:border-sky-400'
+                          }`}
+                        >
+                          {fLabel}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative min-w-[230px]">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={promoSearch}
+                        onChange={(e) => setPromoSearch(e.target.value)}
+                        placeholder="Filtrar promoção, SKU ou anúncio..."
+                        className="min-h-[36px] w-full rounded-xl border border-[#334155] bg-slate-900/85 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {promosError && (
+                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                  {promosError}
+                </div>
+              )}
+            </div>
+
+            {hasConnectedOAuth && (
+              <div className="glass-card overflow-hidden rounded-2xl">
+                {promosLoading && allPromos.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 p-10 text-xs text-slate-300">
+                    <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                    Consultando promoções reais em /seller-promotions no Mercado Livre...
+                  </div>
+                ) : visiblePromos.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-400">
+                    {allPromos.length === 0
+                      ? 'Nenhuma promoção ativa ou elegível retornada para esta conta no momento.'
+                      : 'Nenhuma promoção encontrada com o filtro selecionado.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[1040px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#334155] bg-slate-900/70 text-slate-400">
+                          <th className="py-3 pl-4 pr-3 font-semibold">Anúncio &amp; Campanha</th>
+                          <th className="px-3 py-3 text-right font-semibold">Preço Cheio → Promo</th>
+                          <th className="px-3 py-3 text-right font-semibold">Tarifa ML + Frete</th>
+                          <th className="px-3 py-3 text-right font-semibold">Custo UpSeller</th>
+                          <th className="px-3 py-3 text-right font-semibold">Lucro Líquido Real</th>
+                          <th className="px-3 py-3 font-semibold">Status &amp; Viabilidade</th>
+                          <th className="py-3 pl-3 pr-4 text-right font-semibold">Ação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="font-tabular divide-y divide-[#334155]/60 text-slate-200">
+                        {visiblePromos.map((promo) => {
+                          const safeLink = isAllowedBrazilMarketplaceUrl(promo.url)
+                            ? promo.url
+                            : `https://produto.mercadolivre.com.br/${promo.itemId}`;
+                          const isStarted = promo.status === 'started';
+                          return (
+                            <tr
+                              key={`${promo.contaId}-${promo.itemId}-${promo.promocaoId}-${promo.status}`}
+                              className="transition hover:bg-slate-800/35"
+                            >
+                              <td className="max-w-sm py-3 pl-4 pr-3 font-sans">
+                                <div className="flex items-start gap-3">
+                                  <ListingThumbnail
+                                    src={promo.thumbnail}
+                                    alt={promo.titulo}
+                                    sizeClass="h-12 w-12"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <a
+                                      href={safeLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="line-clamp-2 font-semibold text-slate-100 hover:text-sky-300 hover:underline"
+                                    >
+                                      {promo.titulo}
+                                    </a>
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                      <span className="font-mono text-sky-300">
+                                        {promo.sellerSku || promo.itemId}
+                                      </span>
+                                      <span>·</span>
+                                      <span>{promo.promocaoNome}</span>
+                                      <span>·</span>
+                                      <span>{promo.nomeConta}</span>
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-3 text-right whitespace-nowrap">
+                                <div className="text-[11px] text-slate-400 line-through">
+                                  {formatBrl(promo.original_price)}
+                                </div>
+                                <div className="text-sm font-bold text-amber-300">
+                                  {formatBrl(promo.deal_price)}
+                                </div>
+                                {promo.desconto_pct > 0 && (
+                                  <span className="text-[10px] font-semibold text-emerald-300">
+                                    -{promo.desconto_pct.toFixed(1)}% OFF
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="px-3 py-3 text-right whitespace-nowrap text-slate-300">
+                                <div>Tarifa: {formatBrl(promo.tarifa_ml)}</div>
+                                <div className="text-[11px] text-slate-400">
+                                  Frete: {formatBrl(promo.frete)} · Imp: {formatBrl(promo.imposto_valor)}
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-3 text-right whitespace-nowrap">
+                                {promo.status_custo === 'Com Custo' && promo.custo_real !== null ? (
+                                  <span className="font-semibold text-slate-100">
+                                    {formatBrl(promo.custo_real)}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-sans text-[11px] font-semibold text-amber-200">
+                                    Cadastrar Custo
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="px-3 py-3 text-right whitespace-nowrap">
+                                {promo.status_custo === 'Com Custo' && promo.lucro_liquido !== null ? (
+                                  <div>
+                                    <div
+                                      className={`text-sm font-bold ${
+                                        promo.lucro_liquido > 0
+                                          ? 'text-emerald-400'
+                                          : 'text-rose-400'
+                                      }`}
+                                    >
+                                      {formatBrl(promo.lucro_liquido)}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400">
+                                      Margem: {(promo.margem_real ?? 0).toFixed(1)}%
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="font-sans text-[11px] text-slate-500">
+                                    Aguardando custo
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="px-3 py-3 font-sans">
+                                <div className="flex flex-col items-start gap-1.5">
+                                  <span
+                                    className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${
+                                      isStarted
+                                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                                        : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                                    }`}
+                                  >
+                                    {isStarted
+                                      ? '✅ Você já ativou'
+                                      : '🔥 Promoção Válida — Ativar'}
+                                  </span>
+
+                                  <span
+                                    className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                                      promo.classificacao === 'lucrativa'
+                                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                        : promo.classificacao === 'prejuizo'
+                                          ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                                          : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                    }`}
+                                  >
+                                    {promo.classificacao === 'lucrativa'
+                                      ? '🟢 Válida com Lucro'
+                                      : promo.classificacao === 'prejuizo'
+                                        ? '🔴 Não Dá Lucro — Risco de Prejuízo'
+                                        : '⚠️ Cadastrar Custo'}
+                                  </span>
+                                </div>
+                              </td>
+
+                              <td className="py-3 pl-3 pr-4 text-right font-sans whitespace-nowrap">
+                                <a
+                                  href={safeLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
+                                >
+                                  Abrir no ML
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {subTab === 'ranking' && hasConnectedOAuth && (
         <HourlyRankingsPanel
@@ -1451,33 +1899,44 @@ export function ListingsManagerView({
                             )}
                           </td>
                           <td className="max-w-xs px-3 py-3 align-top">
-                            <div
-                              className="truncate font-semibold text-slate-100"
-                              title={item.titulo || item.grupoProduto}
-                            >
-                              {item.titulo || item.grupoProduto}
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                              <span className="text-sky-300 font-medium">{item.marketplace}</span>
-                              <span>·</span>
-                              <span>{item.full ? 'Full' : 'Normal'}</span>
-                              {item.catalogo && (
-                                <>
-                                  <span>·</span>
-                                  <span className="text-amber-300 font-medium">Catálogo</span>
-                                </>
+                            <div className="flex items-start gap-2.5">
+                              {item.realMetrics?.thumbnail && (
+                                <ListingThumbnail
+                                  src={item.realMetrics.thumbnail}
+                                  alt={item.titulo || item.grupoProduto}
+                                  sizeClass="h-10 w-10"
+                                />
                               )}
-                              {item.url && (
-                                <a
-                                  href={item.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="ml-1 inline-flex items-center text-slate-400 hover:text-sky-300"
-                                  title="Abrir anúncio original"
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  className="truncate font-semibold text-slate-100"
+                                  title={item.titulo || item.grupoProduto}
                                 >
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
+                                  {item.titulo || item.grupoProduto}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                  <span className="text-sky-300 font-medium">{item.marketplace}</span>
+                                  <span>·</span>
+                                  <span>{item.full ? 'Full' : 'Normal'}</span>
+                                  {item.catalogo && (
+                                    <>
+                                      <span>·</span>
+                                      <span className="text-amber-300 font-medium">Catálogo</span>
+                                    </>
+                                  )}
+                                  {item.url && (
+                                    <a
+                                      href={item.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="ml-1 inline-flex items-center text-slate-400 hover:text-sky-300"
+                                      title="Abrir anúncio original"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
                             </div>
 
                             {/* Badges de Promoção Ativa ou Campanha Elegível */}

@@ -29,14 +29,19 @@ import {
   buildOfficialBrazilSearchUrl,
   buildStructuredSeoDescription,
   calculateAdFactoryQualityScore,
+  calculateExactRoasItemMetrics,
   calculateMultiPlatformPricingAdvice,
+  calculatePricingBreakdown,
   calculateRadarKpis,
   calculateRadarLeaderTerms,
   calculateRankingTemperature,
+  classifyCampaignAdDecision,
+  classifyPromotionProfitability,
   cleanAdRescueCopyText,
   computeNicheDaily24hProjection,
   computeListingChangelogDiffs,
   computePlatformDefaults2026,
+  deduceAutoBuyerProfileAndObjections,
   detectBrazilMarketplaceFromUrl,
   detectGenericSeoAdjectives,
   detectOfferKitVsUnit,
@@ -83,6 +88,7 @@ import {
   RADAR_PLATFORM_TABS,
   resolveListingRealCostEconomics,
   scaleCompetitorSalesForPeriod,
+  selectStrictRealWinningListing,
   summarizeHourlyCurveStats,
   truncateSeoTitle60,
   type AdFactoryQualityScoreBreakdown,
@@ -153,6 +159,7 @@ const TAB_MAPA_SKUS_UPSELLER = 'Mapa_SKUs_UpSeller';
 const TAB_CONTAS_CONECTADAS = 'Contas_Conectadas';
 const TAB_TOKENS_OAUTH_CIFRADOS = 'Tokens_OAuth_Cifrados';
 const TAB_CHANGELOG_ANUNCIOS = 'Changelog_Anuncios';
+const TAB_ROAS_ITENS = 'Roas_Itens';
 
 const HEADERS_HISTORICO_HORA = [
   'Usuario',
@@ -366,6 +373,28 @@ const HEADERS_CHANGELOG_ANUNCIOS = [
   'Valor_Novo',
   'Titulo_Atual',
   'Detalhes_JSON',
+];
+
+const HEADERS_ROAS_ITENS = [
+  'Usuario',
+  'Conta_ID',
+  'Item_ID',
+  'SKU',
+  'Titulo',
+  'Thumbnail',
+  'URL',
+  'Preco',
+  'Custo_Real',
+  'Tarifa_ML',
+  'Frete',
+  'Imposto_Pct',
+  'Lucro_Liquido',
+  'Margem_Liquida_Real',
+  'ROAS_Objetivo',
+  'ACOS_Maximo',
+  'Orcamento_Diario_Sugerido',
+  'Status',
+  'Atualizado_Em',
 ];
 
 const HEADERS_CONFIGURACAO = [
@@ -5767,10 +5796,10 @@ async function handleAdFactoryGenerate(
   const marca = typeof body.marca === 'string' ? body.marca.trim() : '';
   const faixaPreco = typeof body.faixaPreco === 'string' ? body.faixaPreco.trim() : '';
   const custo = Math.max(0, Number(body.custo) || 0);
-  const publicoAlvo =
+  const publicoAlvoRaw =
     typeof body.publicoAlvo === 'string' ? body.publicoAlvo.trim() : '';
   const tom = body.tom === 'Casual' ? 'Casual' : 'Profissional';
-  const garantiasBrindes =
+  const garantiasBrindesRaw =
     typeof body.garantiasBrindes === 'string' ? body.garantiasBrindes.trim() : '';
   const fichaTecnica =
     typeof body.fichaTecnica === 'string' ? body.fichaTecnica.trim() : '';
@@ -5808,6 +5837,16 @@ async function handleAdFactoryGenerate(
   const realKeywords = keywordResearch.realKeywords;
   const leaderTitles = keywordResearch.leaderTitles;
 
+  const autoDeducedProfile = deduceAutoBuyerProfileAndObjections({
+    produto,
+    marca,
+    fichaTecnica,
+    realKeywords: realKeywords.map((k) => k.keyword),
+  });
+  const publicoAlvo = publicoAlvoRaw || autoDeducedProfile.perfilComprador;
+  const garantiasBrindes =
+    garantiasBrindesRaw || 'Nota Fiscal eletrônica e garantia legal no Brasil';
+
   const fallbackStrategy = buildFallbackAdFactoryStrategy({
     produto,
     marca,
@@ -5833,6 +5872,8 @@ async function handleAdFactoryGenerate(
       qualidadeScore,
       realKeywords,
       competitorSnapshot,
+      perfilCompradorDeduzido: publicoAlvo,
+      queixasCategoriaDeduzidas: autoDeducedProfile.principaisQueixasCategoria,
     });
     return;
   }
@@ -5849,6 +5890,9 @@ async function handleAdFactoryGenerate(
     : 'Nenhum concorrente informado.';
 
   const forbiddenTermsDisplay = FORBIDDEN_GENERIC_SEO_TERMS.slice(0, 16).join(', ');
+  const queixasSummary = autoDeducedProfile.principaisQueixasCategoria
+    .map((q) => `- ${q}`)
+    .join('\n');
 
   const prompt = `
 Você é um copywriter técnico sênior e estrategista de SEO especialista em marketplaces brasileiros (Mercado Livre, Shopee, Magalu).
@@ -5858,15 +5902,18 @@ REGRA CRÍTICA DE SEO TÉCNICO REAL (TOLERÂNCIA ZERO PARA ENCHIMENTO):
 - É ESTRITAMENTE PROIBIDO inventar especificações que não constam na Ficha Técnica do cliente.
 - É ESTRITAMENTE PROIBIDO usar adjetivos genéricos ou vazios de spam no título ou na descrição, tais como: ${forbiddenTermsDisplay}.
 - Use exclusivamente as palavras-chave REAIS pesquisadas no Brasil + atributos técnicos concretos (modelo, material, medidas, capacidade, quantidade, compatibilidade, uso prático).
+- Deduza rigorosamente o perfil exato do comprador brasileiro desta categoria e responda às principais queixas/dúvidas reais antes da compra.
 
 DADOS DO PRODUTO DO CLIENTE:
 - Produto: ${produto}
 - Marca: ${marca || 'Não informada'}
 - Faixa de Preço: ${faixaPreco || 'Não informada'}
 - Custo Unitário: R$ ${custo.toFixed(2)}
-- Público-Alvo: ${publicoAlvo || 'Consumidores no Brasil'}
+- Perfil de Comprador Deduzido: ${publicoAlvo}
+- Queixas Típicas da Categoria:
+${queixasSummary}
 - Tom de Comunicação: ${tom}
-- Garantias / Brindes: ${garantiasBrindes || 'Garantia padrão e Nota Fiscal'}
+- Garantias / Cobertura Legal: ${garantiasBrindes}
 - Ficha Técnica Real: ${fichaTecnica}
 
 PALAVRAS-CHAVE REAIS PESQUISADAS NO BRASIL ANTES DA CRIAÇÃO (.com.br):
@@ -6030,6 +6077,8 @@ REGRAS OBRIGATÓRIAS DE SAÍDA (RESPONDA ESTRITAMENTE EM JSON VÁLIDO):
       qualidadeScore,
       realKeywords,
       competitorSnapshot,
+      perfilCompradorDeduzido: publicoAlvo,
+      queixasCategoriaDeduzidas: autoDeducedProfile.principaisQueixasCategoria,
     });
   } catch {
     const qualidadeScore = calculateAdFactoryQualityScore({
@@ -6045,6 +6094,8 @@ REGRAS OBRIGATÓRIAS DE SAÍDA (RESPONDA ESTRITAMENTE EM JSON VÁLIDO):
       qualidadeScore,
       realKeywords,
       competitorSnapshot,
+      perfilCompradorDeduzido: publicoAlvo,
+      queixasCategoriaDeduzidas: autoDeducedProfile.principaisQueixasCategoria,
     });
   }
 }
@@ -15537,6 +15588,7 @@ interface MlAccountMetricsCacheEntry {
   origemDados: 'leitura_direta';
   seloOrigem: '🟢 Leitura Direta';
   items: MlItemRealMetrics[];
+  dailyVisitsByItem: Map<string, Map<string, number>>;
   rankings: MlAccountRankings;
   resumoGeral: {
     totalAnuncios: number;
@@ -15757,17 +15809,21 @@ function buildMlAccountRankings(
 async function fetchMlItemVisitsWindows(
   accessToken: string,
   itemIds: string[]
-): Promise<Map<string, { h24: number; d7: number; d15: number; d30: number }>> {
+): Promise<{
+  totals: Map<string, { h24: number; d7: number; d15: number; d30: number }>;
+  dailyVisitsByItem: Map<string, Map<string, number>>;
+}> {
   const visitsMap = new Map<
     string,
     { h24: number; d7: number; d15: number; d30: number }
   >();
+  const dailyVisitsByItem = new Map<string, Map<string, number>>();
   const uniqueIds = Array.from(
     new Set(
       itemIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean)
     )
   );
-  if (uniqueIds.length === 0) return visitsMap;
+  if (uniqueIds.length === 0) return { totals: visitsMap, dailyVisitsByItem };
 
   const parseTimeWindowEntry = (entry: Record<string, unknown>) => {
     const itemId = String(entry.item_id || '').trim().toUpperCase();
@@ -15782,6 +15838,23 @@ async function fetchMlItemVisitsWindows(
     });
 
     if (sorted.length > 0) {
+      const dayMap = new Map<string, number>();
+      for (const row of sorted) {
+        const rawDt = String(row.date || '').trim();
+        const dayVis = Math.max(0, Math.round(Number(row.total) || 0));
+        if (/^\d{4}-\d{2}-\d{2}/.test(rawDt)) {
+          const key = rawDt.slice(0, 10);
+          dayMap.set(key, (dayMap.get(key) || 0) + dayVis);
+        } else {
+          const ts = Date.parse(rawDt);
+          if (ts && !Number.isNaN(ts)) {
+            const { dateKeyBr } = toBrasiliaDateAndHour(ts);
+            dayMap.set(dateKeyBr, (dayMap.get(dateKeyBr) || 0) + dayVis);
+          }
+        }
+      }
+      dailyVisitsByItem.set(itemId, dayMap);
+
       const sumLast = (days: number) =>
         sorted
           .slice(-days)
@@ -15937,7 +16010,7 @@ async function fetchMlItemVisitsWindows(
     }
   }
 
-  return visitsMap;
+  return { totals: visitsMap, dailyVisitsByItem };
 }
 
 interface MlItemOrdersAccumulator {
@@ -16296,13 +16369,15 @@ async function computeAndCacheMlAccountRealMetrics(
     }
 
     // 3) Em paralelo: Visitas Reais (24h/7d/15d/30d) e Pedidos Pagos Reais
-    const [visitsMap, ordersMap] = await Promise.all([
+    const [visitsRes, ordersMap] = await Promise.all([
       fetchMlItemVisitsWindows(
         accessToken,
         baseItems.map((b) => b.itemId)
       ),
       fetchMlPaidOrdersMetrics(accessToken, sellerId),
     ]);
+    const visitsMap = visitsRes.totals;
+    const dailyVisitsByItem = visitsRes.dailyVisitsByItem;
 
     const items: MlItemRealMetrics[] = baseItems.map((b) => {
       const v = visitsMap.get(b.itemId) || { h24: 0, d7: 0, d15: 0, d30: 0 };
@@ -16393,6 +16468,7 @@ async function computeAndCacheMlAccountRealMetrics(
       origemDados: 'leitura_direta',
       seloOrigem: '🟢 Leitura Direta',
       items,
+      dailyVisitsByItem,
       rankings: buildMlAccountRankings(items, '30d'),
       resumoGeral: summarizeOrdersAccountForList(items),
     };
@@ -16583,7 +16659,7 @@ async function fetchMlOfficialItemDetailForUser(
   const categoryId = String(itemJson.category_id || '').trim();
 
   // Descrição, atributos da categoria e visitas reais em paralelo
-  const [descResp, catAttrResp, visitsMap] = await Promise.all([
+  const [descResp, catAttrResp, visitsRes] = await Promise.all([
     fetch(`https://api.mercadolibre.com/items/${itemId}/description`, {
       headers: {
         Authorization: `Bearer ${tokenInfo.accessToken}`,
@@ -16605,6 +16681,7 @@ async function fetchMlOfficialItemDetailForUser(
       : Promise.resolve(null),
     fetchMlItemVisitsWindows(tokenInfo.accessToken, [itemId]),
   ]);
+  const visitsMap = visitsRes.totals;
 
   let descricaoAtual = '';
   if (descResp && descResp.ok) {
@@ -17112,12 +17189,16 @@ interface MlRealPromotionEntry {
   deal_price: number;
   desconto_pct: number;
   preco_atual: number;
+  tarifa_ml: number;
+  frete: number;
+  imposto_valor: number;
   custo_real: number | null;
   lucro_liquido: number | null;
   margem_real: number | null;
   lucro_preco_atual: number | null;
   margem_preco_atual: number | null;
   status_custo: 'Com Custo' | 'Sem Custo';
+  classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
 }
 
 async function handleMlPromotions(
@@ -17336,6 +17417,17 @@ async function handleMlPromotions(
               upsellerSkuMap,
             });
 
+            const tarifaMl = Number(
+              ((dealPrice * (promoEcon.comissaoPct / 100)) + promoEcon.taxaFixa).toFixed(2)
+            );
+            const impostoValor = Number(
+              (dealPrice * (promoEcon.impostoPct / 100)).toFixed(2)
+            );
+            const classificacao = classifyPromotionProfitability(
+              promoEcon.lucro_liquido,
+              promoEcon.status_custo
+            );
+
             promocoes.push({
               contaId: acc.contaId,
               nomeConta,
@@ -17356,12 +17448,16 @@ async function handleMlPromotions(
               deal_price: dealPrice,
               desconto_pct: descontoPct,
               preco_atual: meta.preco,
+              tarifa_ml: tarifaMl,
+              frete: promoEcon.freteEstimado,
+              imposto_valor: impostoValor,
               custo_real: promoEcon.custo_real,
               lucro_liquido: promoEcon.lucro_liquido,
               margem_real: promoEcon.margem_real,
               lucro_preco_atual: currentEcon.lucro_liquido,
               margem_preco_atual: currentEcon.margem_real,
               status_custo: promoEcon.status_custo,
+              classificacao,
             });
           }
         }
@@ -17372,7 +17468,10 @@ async function handleMlPromotions(
     const totalElegiveis = promocoes.filter((p) => p.status !== 'started').length;
     const totalSemCusto = promocoes.filter((p) => p.status_custo === 'Sem Custo').length;
     const totalLucroPositivo = promocoes.filter(
-      (p) => p.lucro_liquido !== null && p.lucro_liquido > 0
+      (p) => p.classificacao === 'lucrativa'
+    ).length;
+    const totalPrejuizo = promocoes.filter(
+      (p) => p.classificacao === 'prejuizo'
     ).length;
 
     const payload = {
@@ -17391,6 +17490,7 @@ async function handleMlPromotions(
         totalElegiveis,
         totalSemCusto,
         totalLucroPositivo,
+        totalPrejuizo,
       },
     };
     setCachedMlPayload(cacheKey, payload);
@@ -17436,8 +17536,10 @@ async function fetchMlProductAdsForSeller(params: {
       clicks: number;
       impressions: number;
       revenue: number;
+      units: number;
       acos: number | null;
       roas: number | null;
+      campaignId?: string;
       campaignName?: string;
     }
   >;
@@ -17595,11 +17697,15 @@ async function fetchMlProductAdsForSeller(params: {
       clicks: number;
       impressions: number;
       revenue: number;
+      units: number;
       acos: number | null;
       roas: number | null;
+      campaignId?: string;
       campaignName?: string;
     }
   >();
+
+  const campaignNameById = new Map(campaigns.map((c) => [c.id, c.nome]));
 
   const adsUrls = [
     `https://api.mercadolibre.com/advertising/product_ads/ads/search?advertiser_id=${encodeURIComponent(
@@ -17640,13 +17746,20 @@ async function fetchMlProductAdsForSeller(params: {
         const clicks = Math.max(0, Math.round(Number(m.clicks) || 0));
         const impressions = Math.max(0, Math.round(Number(m.prints || m.impressions) || 0));
         const revenue = Number(Number(m.total_amount || m.amount || 0).toFixed(2));
+        const units = Math.max(0, Math.round(Number(m.units_quantity || 0)));
         const roasRaw = Number(m.roas);
         const acosRaw = Number(m.acos);
+        const campaignId = String(ad.campaign_id || '').trim() || undefined;
+        const campaignName =
+          String(ad.campaign_name || '').trim() ||
+          (campaignId ? campaignNameById.get(campaignId) : undefined) ||
+          undefined;
         adsByItemId.set(itemId, {
           spend,
           clicks,
           impressions,
           revenue,
+          units,
           roas:
             Number.isFinite(roasRaw) && roasRaw > 0
               ? Number(roasRaw.toFixed(2))
@@ -17659,7 +17772,8 @@ async function fetchMlProductAdsForSeller(params: {
               : revenue > 0 && spend > 0
                 ? Number(((spend / revenue) * 100).toFixed(2))
                 : null,
-          campaignName: String(ad.campaign_name || '').trim() || undefined,
+          campaignId,
+          campaignName,
         });
       }
       if (results.length > 0 || resp.ok) break;
@@ -17739,6 +17853,7 @@ async function handleMlAdsCampaigns(
     }
 
     const allCampaigns: Array<Record<string, unknown>> = [];
+    const adsItems: Array<Record<string, unknown>> = [];
     const sugestoesCampanhas: AdsCampaignSuggestionItem[] = [];
     const warnings: string[] = [];
     let faturamentoTotalConta = 0;
@@ -17784,25 +17899,70 @@ async function handleMlAdsCampaigns(
           inventoryItems,
           upsellerSkuMap,
         });
-        sugestoesCampanhas.push(
-          buildCampaignSuggestionForListing({
+
+        const sugg = buildCampaignSuggestionForListing({
+          itemId: item.itemId,
+          titulo: item.titulo,
+          sellerSku: item.sellerSku,
+          url: item.url,
+          thumbnail: item.thumbnail || '',
+          preco: item.preco,
+          visitas30d: w.visitas,
+          unidades30d: w.unidades,
+          faturamento30d: w.faturamento,
+          taxaConversaoPct: w.taxaConversaoPct,
+          full: item.full,
+          catalogo: item.catalogo,
+          costEcon,
+          hasActiveAd: Boolean(adStats),
+          adStats,
+        });
+        sugestoesCampanhas.push(sugg);
+
+        if (adStats) {
+          const tacosReal =
+            w.faturamento > 0
+              ? Number(((adStats.spend / w.faturamento) * 100).toFixed(2))
+              : null;
+          const decisionInfo = classifyCampaignAdDecision({
+            roasReal: adStats.roas,
+            acosReal: adStats.acos,
+            roasObjetivo: costEcon.roas_objetivo,
+            acosMaximo: costEcon.margem_real,
+            investimento: adStats.spend,
+            receitaAds: adStats.revenue,
+            vendas: adStats.units,
+            statusCusto: costEcon.status_custo,
+            margemReal: costEcon.margem_real,
+          });
+          adsItems.push({
             itemId: item.itemId,
+            contaId: acc.contaId,
+            nomeConta,
             titulo: item.titulo,
             sellerSku: item.sellerSku,
-            url: item.url,
             thumbnail: item.thumbnail || '',
+            url: item.url,
             preco: item.preco,
-            visitas30d: w.visitas,
-            unidades30d: w.unidades,
-            faturamento30d: w.faturamento,
-            taxaConversaoPct: w.taxaConversaoPct,
-            full: item.full,
-            catalogo: item.catalogo,
-            costEcon,
-            hasActiveAd: Boolean(adStats),
-            adStats,
-          })
-        );
+            campaignId: adStats.campaignId || '',
+            campaignName: adStats.campaignName || 'Campanha Ativa ML',
+            investimento: adStats.spend,
+            cliques: adStats.clicks,
+            impressoes: adStats.impressions,
+            vendas: adStats.units,
+            receitaAds: adStats.revenue,
+            faturamentoTotalItem: w.faturamento,
+            roasReal: adStats.roas,
+            acosReal: adStats.acos,
+            tacosReal,
+            margemReal: costEcon.margem_real,
+            roasObjetivo: costEcon.roas_objetivo,
+            acosMaximo: costEcon.margem_real,
+            status_custo: costEcon.status_custo,
+            decisao: decisionInfo.decisao,
+            motivoDecisao: decisionInfo.motivo,
+          });
+        }
       }
     }
 
@@ -17836,6 +17996,57 @@ async function handleMlAdsCampaigns(
         ? Number(((gastoTotalAds / faturamentoTotalConta) * 100).toFixed(2))
         : null;
 
+    // Monta card automático de Sugestão de Nova Campanha com itens lucrativos reais prontos para escalar
+    const scaleCandidates = sugestoesCampanhas
+      .filter(
+        (s) =>
+          s.status_custo === 'Com Custo' &&
+          s.margem_real !== null &&
+          s.margem_real >= 12 &&
+          s.roas_objetivo !== null &&
+          s.roas_objetivo > 0 &&
+          (!s.emCampanhaAtiva || s.acao_recomendada === 'Escalar')
+      )
+      .sort(
+        (a, b) =>
+          b.unidades30d - a.unidades30d ||
+          (b.margem_real ?? 0) - (a.margem_real ?? 0)
+      )
+      .slice(0, 5);
+
+    const novaCampanhaSugerida =
+      scaleCandidates.length > 0
+        ? {
+            nomeSugerido: `PADS · Escala Lucrativa · ${
+              targetAccounts[0]?.nomeConta || targetAccounts[0]?.contaId || 'Loja ML'
+            }`,
+            roasObjetivo: Number(
+              (
+                scaleCandidates.reduce((acc, c) => acc + (c.roas_objetivo || 0), 0) /
+                scaleCandidates.length
+              ).toFixed(2)
+            ),
+            orcamentoDiario: Number(
+              scaleCandidates
+                .reduce((acc, c) => acc + (c.orcamento_diario_sugerido || 20), 0)
+                .toFixed(2)
+            ),
+            linkPainelAds: 'https://www.mercadolivre.com.br/publicidade',
+            motivo:
+              'Selecionados exclusivamente anúncios com custo real cadastrado do UpSeller, margem líquida positiva e histórico real de conversão.',
+            anunciosRecomendados: scaleCandidates.map((c) => ({
+              itemId: c.itemId,
+              titulo: c.titulo,
+              sellerSku: c.sellerSku,
+              thumbnail: c.thumbnail,
+              preco: c.preco,
+              margemReal: Number((c.margem_real ?? 0).toFixed(2)),
+              roasObjetivo: Number((c.roas_objetivo ?? 0).toFixed(2)),
+              orcamentoSugerido: c.orcamento_diario_sugerido,
+            })),
+          }
+        : null;
+
     const payload = {
       ok: true,
       hasConnectedOAuth: true,
@@ -17849,7 +18060,9 @@ async function handleMlAdsCampaigns(
       atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
       linkPainelAds: 'https://www.mercadolivre.com.br/publicidade',
       campanhas: allCampaigns,
+      adsItems,
       sugestoesCampanhas,
+      novaCampanhaSugerida,
       totais: {
         gastoTotalAds,
         cliquesTotais,
@@ -18348,6 +18561,659 @@ async function handleMlListingsWithRealCost(
   }
 }
 
+async function handleMlPeriodSummary(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
+  const rawPeriodo = String(req.query.periodo || '30d').trim().toLowerCase();
+  const normalizedPeriodo: 'hoje' | '7d' | '15d' | '30d' =
+    rawPeriodo === 'hoje' || rawPeriodo === '24h' || rawPeriodo === '1d'
+      ? 'hoje'
+      : rawPeriodo === '7d'
+        ? '7d'
+        : rawPeriodo === '15d'
+          ? '15d'
+          : '30d';
+  const daysCount =
+    normalizedPeriodo === 'hoje'
+      ? 1
+      : normalizedPeriodo === '7d'
+        ? 7
+        : normalizedPeriodo === '15d'
+          ? 15
+          : 30;
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+  try {
+    const {
+      oauthAccounts,
+      targetAccounts,
+      inventoryItems,
+      upsellerSkuMap,
+    } = await resolveTargetOAuthAccountsForUser(user.usuario, reqContaId);
+
+    if (oauthAccounts.length === 0) {
+      res.status(200).json({
+        ok: true,
+        hasConnectedOAuth: false,
+        contaId: reqContaId || 'todos',
+        nomeConta: 'Sem conta conectada',
+        sellerId: '',
+        periodo: normalizedPeriodo,
+        origemDados: 'leitura_direta',
+        seloOrigem: '🟢 Leitura Direta',
+        atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+        totais: {
+          faturamento: 0,
+          pedidosPagos: 0,
+          unidadesVendidas: 0,
+          ticketMedio: 0,
+          visitas: 0,
+          cliques: 0,
+          taxaConversaoPct: 0,
+          lucroLiquidoReal: null,
+          itensComCusto: 0,
+          totalItensComVenda: 0,
+          anunciosAtivos: 0,
+          pctFull: 0,
+          pctCatalogo: 0,
+        },
+        serieDiaria: [],
+        anuncioVencedorReal: null,
+        topAnunciosPeriodo: [],
+        message: 'Nenhuma conta do Mercado Livre conectada via OAuth.',
+      });
+      return;
+    }
+
+    if (targetAccounts.length === 0) {
+      res.status(404).json({
+        error: `Conta "${reqContaId}" não encontrada nas conexões OAuth do usuário.`,
+      });
+      return;
+    }
+
+    const entries = await Promise.all(
+      targetAccounts.map((acc) =>
+        computeAndCacheMlAccountRealMetrics(user.usuario, acc.contaId, forceRefresh)
+      )
+    );
+
+    // Gera série de datas exatas no fuso de Brasília (do mais antigo até hoje)
+    const nowMs = Date.now();
+    const dateSlots: Array<{ dateKeyBr: string; dataBr: string }> = [];
+    for (let i = daysCount - 1; i >= 0; i -= 1) {
+      const slotInfo = toBrasiliaDateAndHour(nowMs - i * 86400_000);
+      if (!dateSlots.some((s) => s.dateKeyBr === slotInfo.dateKeyBr)) {
+        dateSlots.push({
+          dateKeyBr: slotInfo.dateKeyBr,
+          dataBr: slotInfo.dateDisplayBr,
+        });
+      }
+    }
+    const dateSlotSet = new Set(dateSlots.map((d) => d.dateKeyBr));
+
+    // Acumuladores diários com zero garantido para dias sem movimento
+    const dailyAcc = new Map<
+      string,
+      {
+        dateKeyBr: string;
+        dataBr: string;
+        faturamento: number;
+        unidades: number;
+        pedidos: number;
+        visitas: number;
+        cliques: number;
+        lucroLiquido: number;
+      }
+    >();
+    for (const slot of dateSlots) {
+      dailyAcc.set(slot.dateKeyBr, {
+        dateKeyBr: slot.dateKeyBr,
+        dataBr: slot.dataBr,
+        faturamento: 0,
+        unidades: 0,
+        pedidos: 0,
+        visitas: 0,
+        cliques: 0,
+        lucroLiquido: 0,
+      });
+    }
+
+    const allItems = entries.flatMap((e) => e.items);
+    const mergedDailyVisitsByItem = new Map<string, Map<string, number>>();
+    for (const e of entries) {
+      for (const [id, dayMap] of e.dailyVisitsByItem.entries()) {
+        mergedDailyVisitsByItem.set(id.toUpperCase(), dayMap);
+      }
+    }
+
+    const periodItemCandidates: Array<{
+      itemId: string;
+      contaId: string;
+      nomeConta: string;
+      sellerId: string;
+      sellerSku: string;
+      titulo: string;
+      url: string;
+      thumbnail: string;
+      preco: number;
+      estoqueAtual: number;
+      visitas: number;
+      cliques: number;
+      unidadesVendidas: number;
+      pedidosPagos: number;
+      faturamento: number;
+      taxaConversaoPct: number;
+      custo_real: number | null;
+      lucro_liquido: number | null;
+      margem_real: number | null;
+      status_custo: 'Com Custo' | 'Sem Custo';
+      origemDados: 'leitura_direta';
+      seloOrigem: '🟢 Leitura Direta';
+    }> = [];
+
+    let lucroLiquidoAcumulado = 0;
+    let itensComCustoEVenda = 0;
+    let totalItensComVenda = 0;
+
+    for (const item of allItems) {
+      const econ = resolveListingRealCostEconomics({
+        precoVenda: item.preco,
+        sellerSku: item.sellerSku,
+        itemId: item.itemId,
+        titulo: item.titulo,
+        listingTypeId: item.listingTypeId,
+        catalogListing: item.catalogo,
+        inventoryItems,
+        upsellerSkuMap,
+      });
+
+      const dayVisitsMap = mergedDailyVisitsByItem.get(item.itemId.toUpperCase());
+      let itemVisitas = 0;
+      let itemUnidades = 0;
+      let itemPedidos = 0;
+      let itemFaturamento = 0;
+
+      for (const slot of dateSlots) {
+        const dv = dayVisitsMap?.get(slot.dateKeyBr) || 0;
+        itemVisitas += dv;
+        const b = dailyAcc.get(slot.dateKeyBr);
+        if (b) {
+          b.visitas += dv;
+          b.cliques += dv;
+        }
+      }
+
+      for (const dp of item.historicoDiario || []) {
+        if (!dateSlotSet.has(dp.dateKeyBr)) continue;
+        itemUnidades += dp.unidades;
+        itemPedidos += dp.pedidos;
+        itemFaturamento += dp.faturamento;
+
+        const b = dailyAcc.get(dp.dateKeyBr);
+        if (b) {
+          b.unidades += dp.unidades;
+          b.pedidos += dp.pedidos;
+          b.faturamento = Number((b.faturamento + dp.faturamento).toFixed(2));
+          if (econ.status_custo === 'Com Custo' && econ.lucro_liquido !== null) {
+            b.lucroLiquido = Number(
+              (b.lucroLiquido + econ.lucro_liquido * dp.unidades).toFixed(2)
+            );
+          }
+        }
+      }
+
+      if (itemUnidades > 0) {
+        totalItensComVenda += 1;
+        if (econ.status_custo === 'Com Custo' && econ.lucro_liquido !== null) {
+          itensComCustoEVenda += 1;
+          lucroLiquidoAcumulado += econ.lucro_liquido * itemUnidades;
+        }
+      }
+
+      const convPct =
+        itemVisitas > 0
+          ? Number(((itemUnidades / itemVisitas) * 100).toFixed(2))
+          : 0;
+
+      periodItemCandidates.push({
+        itemId: item.itemId,
+        contaId: item.contaId,
+        nomeConta: item.nomeConta,
+        sellerId: item.sellerId,
+        sellerSku: item.sellerSku,
+        titulo: item.titulo,
+        url: item.url,
+        thumbnail: item.thumbnail || '',
+        preco: item.preco,
+        estoqueAtual: item.estoqueAtual,
+        visitas: itemVisitas,
+        cliques: itemVisitas,
+        unidadesVendidas: itemUnidades,
+        pedidosPagos: itemPedidos,
+        faturamento: Number(itemFaturamento.toFixed(2)),
+        taxaConversaoPct: convPct,
+        custo_real: econ.custo_real,
+        lucro_liquido: econ.lucro_liquido,
+        margem_real: econ.margem_real,
+        status_custo: econ.status_custo,
+        origemDados: 'leitura_direta',
+        seloOrigem: '🟢 Leitura Direta',
+      });
+    }
+
+    const serieDiaria = dateSlots.map((slot) => dailyAcc.get(slot.dateKeyBr)!);
+    const totalFaturamento = Number(
+      serieDiaria.reduce((acc, d) => acc + d.faturamento, 0).toFixed(2)
+    );
+    const totalUnidades = serieDiaria.reduce((acc, d) => acc + d.unidades, 0);
+    const totalPedidos = serieDiaria.reduce((acc, d) => acc + d.pedidos, 0);
+    const totalVisitas = serieDiaria.reduce((acc, d) => acc + d.visitas, 0);
+    const ticketMedio =
+      totalPedidos > 0
+        ? Number((totalFaturamento / totalPedidos).toFixed(2))
+        : totalUnidades > 0
+          ? Number((totalFaturamento / totalUnidades).toFixed(2))
+          : 0;
+    const taxaConversaoPct =
+      totalVisitas > 0
+        ? Number(((totalUnidades / totalVisitas) * 100).toFixed(2))
+        : 0;
+
+    const ativos = allItems.filter((it) => it.status === 'active');
+    const anunciosAtivos = ativos.length;
+    const pctFull =
+      allItems.length > 0
+        ? Number(
+            (
+              (allItems.filter((it) => it.full).length / allItems.length) *
+              100
+            ).toFixed(1)
+          )
+        : 0;
+    const pctCatalogo =
+      allItems.length > 0
+        ? Number(
+            (
+              (allItems.filter((it) => it.catalogo).length / allItems.length) *
+              100
+            ).toFixed(1)
+          )
+        : 0;
+
+    const anuncioVencedorReal =
+      selectStrictRealWinningListing(periodItemCandidates);
+
+    const topAnunciosPeriodo = [...periodItemCandidates]
+      .filter((c) => c.unidadesVendidas > 0 || c.visitas > 0)
+      .sort(
+        (a, b) =>
+          b.unidadesVendidas - a.unidadesVendidas ||
+          b.faturamento - a.faturamento ||
+          b.visitas - a.visitas
+      )
+      .slice(0, 10);
+
+    const primaryAccount = targetAccounts[0];
+    res.status(200).json({
+      ok: true,
+      hasConnectedOAuth: true,
+      contaId:
+        targetAccounts.length === 1
+          ? primaryAccount.contaId
+          : reqContaId || 'todos',
+      nomeConta:
+        targetAccounts.length === 1
+          ? primaryAccount.nomeConta || primaryAccount.contaId
+          : `${targetAccounts.length} contas conectadas`,
+      sellerId: targetAccounts.length === 1 ? primaryAccount.sellerId : '',
+      periodo: normalizedPeriodo,
+      origemDados: 'leitura_direta',
+      seloOrigem: '🟢 Leitura Direta',
+      atualizadoEmBr: formatMsAsBrasiliaDateTime(
+        Math.max(...entries.map((e) => e.atualizadoEmMs))
+      ),
+      totais: {
+        faturamento: totalFaturamento,
+        pedidosPagos: totalPedidos,
+        unidadesVendidas: totalUnidades,
+        ticketMedio,
+        visitas: totalVisitas,
+        cliques: totalVisitas,
+        taxaConversaoPct,
+        lucroLiquidoReal:
+          itensComCustoEVenda > 0
+            ? Number(lucroLiquidoAcumulado.toFixed(2))
+            : null,
+        itensComCusto: itensComCustoEVenda,
+        totalItensComVenda,
+        anunciosAtivos,
+        pctFull,
+        pctCatalogo,
+      },
+      serieDiaria,
+      anuncioVencedorReal,
+      topAnunciosPeriodo,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao calcular resumo real do período no Mercado Livre.',
+    });
+  }
+}
+
+function mapRoasSheetRowsForUser(
+  rows: Array<Record<string, string>>,
+  usuario: string,
+  contaIdFilter?: string
+) {
+  const userNorm = usuario.trim().toLowerCase();
+  const contaNorm = String(contaIdFilter || '').trim().toLowerCase();
+  return rows
+    .filter((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      if (contaNorm && contaNorm !== 'todos') {
+        const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+        if (rConta !== contaNorm) return false;
+      }
+      return Boolean(r.Item_ID || r.SKU);
+    })
+    .map((r) => ({
+      usuario: String(r.Usuario || usuario).trim(),
+      contaId: String(r.Conta_ID || '').trim(),
+      itemId: String(r.Item_ID || '').trim().toUpperCase(),
+      sku: String(r.SKU || '').trim(),
+      titulo: String(r.Titulo || '').trim(),
+      thumbnail: String(r.Thumbnail || '').trim(),
+      url: String(r.URL || '').trim(),
+      preco: parseNumeroBR(r.Preco, 0),
+      custo_real:
+        r.Custo_Real && parseNumeroBR(r.Custo_Real, 0) > 0
+          ? parseNumeroBR(r.Custo_Real, 0)
+          : null,
+      tarifa_ml: parseNumeroBR(r.Tarifa_ML, 0),
+      frete: parseNumeroBR(r.Frete, 0),
+      imposto_pct: parseNumeroBR(r.Imposto_Pct, 6),
+      lucro_liquido:
+        r.Lucro_Liquido !== '' ? parseNumeroBR(r.Lucro_Liquido, 0) : null,
+      margem_liquida_real:
+        r.Margem_Liquida_Real !== ''
+          ? parseNumeroBR(r.Margem_Liquida_Real, 0)
+          : null,
+      roas_objetivo:
+        r.ROAS_Objetivo !== '' && parseNumeroBR(r.ROAS_Objetivo, 0) > 0
+          ? parseNumeroBR(r.ROAS_Objetivo, 0)
+          : null,
+      acos_maximo:
+        r.ACOS_Maximo !== '' ? parseNumeroBR(r.ACOS_Maximo, 0) : null,
+      orcamento_diario_sugerido: parseNumeroBR(r.Orcamento_Diario_Sugerido, 0),
+      status:
+        String(r.Status || '').trim() === 'Sem Custo'
+          ? ('Sem Custo' as const)
+          : ('Calculado' as const),
+      atualizadoEmBr: String(r.Atualizado_Em || '').trim(),
+      sheetRow: Number(r.__sheetRow) || undefined,
+    }));
+}
+
+async function handleGetRoasItems(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+  const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const headers = await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_ROAS_ITENS,
+      HEADERS_ROAS_ITENS
+    );
+    const rows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ROAS_ITENS,
+      headers
+    );
+    const items = mapRoasSheetRowsForUser(rows, user.usuario, reqContaId);
+    res.status(200).json({ ok: true, items });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar cálculos de ROAS salvos.',
+    });
+  }
+}
+
+async function handlePostRoasItem(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const contaId = String(body.contaId || body.conta_id || 'principal').trim();
+  const itemId = String(body.itemId || body.item_id || '').trim().toUpperCase();
+  const sku = String(body.sku || body.sellerSku || '').trim();
+  const titulo = String(body.titulo || itemId || sku).trim();
+  const thumbnail = String(body.thumbnail || '').trim();
+  const rawUrl = String(body.url || '').trim();
+  const url =
+    rawUrl && isAllowedBrazilMarketplaceUrl(rawUrl)
+      ? rawUrl
+      : itemId
+        ? `https://produto.mercadolivre.com.br/${itemId}`
+        : '';
+
+  const preco = Math.max(0, parseNumeroBR(body.preco ?? body.precoVenda, 0));
+  const custoInformado = parseNumeroBR(
+    body.custoReal ?? body.custo_real ?? body.custo,
+    0
+  );
+  const comissaoPct = Math.max(0, parseNumeroBR(body.comissaoPct ?? body.tarifaPct, 14));
+  const taxaFixa = Math.max(0, parseNumeroBR(body.taxaFixa, preco > 0 && preco < 79 ? 6 : 0));
+  const frete = Math.max(0, parseNumeroBR(body.frete, preco >= 79 ? 18.5 : 0));
+  const impostoPct = Math.max(0, Math.min(40, parseNumeroBR(body.impostoPct, 6)));
+  const faturamentoPeriodo = Math.max(0, parseNumeroBR(body.faturamentoPeriodo, 0));
+
+  if (!itemId && !sku) {
+    res.status(400).json({
+      error: 'Informe Item_ID ou SKU para calcular e salvar o ROAS do item.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const [estoqueHeaders, upsellerHeaders, roasHeaders] = await Promise.all([
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        HEADERS_ESTOQUE_CUSTOS
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_MAPA_SKUS_UPSELLER,
+        HEADERS_MAPA_SKUS_UPSELLER
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_ROAS_ITENS,
+        HEADERS_ROAS_ITENS
+      ),
+    ]);
+
+    const [estoqueRows, upsellerRows, roasRows] = await Promise.all([
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_ESTOQUE_CUSTOS, estoqueHeaders),
+      readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_MAPA_SKUS_UPSELLER,
+        upsellerHeaders
+      ).catch(() => []),
+      readSheetTabRecords(accessToken, spreadsheetId, TAB_ROAS_ITENS, roasHeaders),
+    ]);
+
+    const inventoryItems = mapInventorySheetRowsForUser(estoqueRows, user.usuario);
+    const upsellerSkuMap = mapUpsellerSheetRowsForUser(upsellerRows, user.usuario);
+
+    const econResolved = resolveListingRealCostEconomics({
+      precoVenda: preco,
+      sellerSku: sku,
+      itemId,
+      titulo,
+      comissaoPctOverride: comissaoPct > 0 ? comissaoPct : undefined,
+      impostoPctOverride: impostoPct >= 0 ? impostoPct : undefined,
+      taxaFixaOverride: taxaFixa,
+      freteOverride: frete,
+      directCostOverride: custoInformado > 0 ? custoInformado : undefined,
+      inventoryItems,
+      upsellerSkuMap,
+    });
+
+    const effectiveCustoReal =
+      custoInformado > 0 ? custoInformado : econResolved.custo_real ?? 0;
+
+    if (effectiveCustoReal <= 0) {
+      res.status(422).json({
+        ok: false,
+        status: 'Sem Custo',
+        error:
+          'Este item não possui custo real cadastrado maior que zero. Cadastre o custo antes de calcular e salvar o ROAS.',
+      });
+      return;
+    }
+
+    const calc = calculateExactRoasItemMetrics({
+      precoVenda: preco,
+      custoReal: effectiveCustoReal,
+      comissaoPct: econResolved.comissaoPct,
+      taxaFixa: econResolved.taxaFixa,
+      frete: econResolved.freteEstimado,
+      impostoPct: econResolved.impostoPct,
+      faturamentoPeriodo,
+    });
+
+    if (!calc.ok) {
+      res.status(422).json({
+        ok: false,
+        status: 'Sem Custo',
+        error: 'Custo real ou preço de venda inválido para cálculo de ROAS.',
+      });
+      return;
+    }
+
+    const nowBr = getBrasiliaDateParts().dateTimeBr;
+    const rowValues: Array<string | number> = [
+      user.usuario,
+      contaId,
+      itemId,
+      sku || econResolved.matchedSku || '',
+      titulo,
+      thumbnail,
+      url,
+      Number(preco.toFixed(2)),
+      Number(effectiveCustoReal.toFixed(2)),
+      calc.tarifaMl,
+      calc.frete,
+      econResolved.impostoPct,
+      calc.lucroLiquido ?? 0,
+      calc.margemLiquidaReal ?? 0,
+      calc.roasObjetivo ?? 0,
+      calc.acosMaximo ?? 0,
+      calc.orcamentoDiarioSugerido,
+      calc.status,
+      nowBr,
+    ];
+
+    const userNorm = user.usuario.trim().toLowerCase();
+    const contaNorm = contaId.toLowerCase();
+    const itemNorm = itemId.toUpperCase();
+    const skuNorm = normalizeSkuKey(sku || econResolved.matchedSku || '');
+
+    const existingMatch = roasRows.find((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      if (String(r.Conta_ID || '').trim().toLowerCase() !== contaNorm) return false;
+      const rItem = String(r.Item_ID || '').trim().toUpperCase();
+      const rSku = normalizeSkuKey(String(r.SKU || ''));
+      if (itemNorm && rItem === itemNorm) return true;
+      return Boolean(skuNorm && rSku === skuNorm);
+    });
+
+    if (existingMatch && Number(existingMatch.__sheetRow) >= 2) {
+      await updateSheetRowValues(
+        accessToken,
+        spreadsheetId,
+        TAB_ROAS_ITENS,
+        Number(existingMatch.__sheetRow),
+        rowValues
+      );
+    } else {
+      await appendSheetRows(accessToken, spreadsheetId, TAB_ROAS_ITENS, [
+        rowValues,
+      ]);
+    }
+
+    invalidateUserMlResponseCaches(user.usuario);
+    const updatedRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ROAS_ITENS,
+      roasHeaders,
+      { bypassCache: true }
+    );
+    const savedItems = mapRoasSheetRowsForUser(updatedRows, user.usuario, contaId);
+    const savedRecord =
+      savedItems.find(
+        (it) =>
+          (itemNorm && it.itemId === itemNorm) ||
+          (skuNorm && normalizeSkuKey(it.sku) === skuNorm)
+      ) || null;
+
+    res.status(200).json({
+      ok: true,
+      status: calc.status,
+      item: savedRecord,
+      items: savedItems,
+      message: `ROAS Objetivo ${calc.roasObjetivo ? `${calc.roasObjetivo}x` : '—'} calculado e salvo para ${itemId || sku}.`,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao calcular e salvar ROAS do item.',
+    });
+  }
+}
+
 async function handleMlItemFullDetail(
   req: AuthenticatedRequest,
   res: Response
@@ -18803,6 +19669,9 @@ async function startServer(): Promise<void> {
   app.post('/api/ml/sincronizar', requireAuthOrIntegrationToken, handleMlSync);
   app.get('/api/ml/sincronizar', requireAuthOrIntegrationToken, handleMlSync);
   app.get('/api/ml/anuncios', requireAuthOrIntegrationToken, handleMlListingsWithRealCost);
+  app.get('/api/ml/resumo-periodo', requireAuthOrIntegrationToken, handleMlPeriodSummary);
+  app.get('/api/ml/roas-item', requireAuthOrIntegrationToken, handleGetRoasItems);
+  app.post('/api/ml/roas-item', requireAuthOrIntegrationToken, handlePostRoasItem);
   app.get('/api/ml/metricas-reais', requireAuthOrIntegrationToken, handleMlRealMetrics);
   app.post('/api/ml/metricas-reais/atualizar', requireAuthOrIntegrationToken, handleMlRealMetrics);
   app.get('/api/ml/anuncio-detalhe/:itemId', requireAuthOrIntegrationToken, handleMlItemFullDetail);

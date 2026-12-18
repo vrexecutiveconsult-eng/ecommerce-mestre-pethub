@@ -55,6 +55,8 @@ interface CompetitorSummaryViewProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onReloadWorkspace: () => Promise<void> | void;
   onOpenAddModal: (defaultMode?: CatalogImportMode) => void;
+  syncingMl?: boolean;
+  onSyncMl?: () => void;
 }
 
 const PERIOD_OPTIONS: Array<{ id: CompetitorPeriodFilter; label: string }> = [
@@ -97,6 +99,8 @@ export function CompetitorSummaryView({
   onDeleteListing,
   onReloadWorkspace,
   onOpenAddModal,
+  syncingMl = false,
+  onSyncMl,
 }: CompetitorSummaryViewProps) {
   const [period, setPeriod] = useState<CompetitorPeriodFilter>('30d');
   const [searchTerm, setSearchTerm] = useState('');
@@ -577,6 +581,21 @@ export function CompetitorSummaryView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onSyncMl && (
+              <button
+                type="button"
+                onClick={onSyncMl}
+                disabled={syncingMl}
+                data-testid="btn-sync-ml-competitors"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncingMl ? 'animate-spin' : ''}`}
+                />
+                {syncingMl ? 'Sincronizando...' : '🔄 Sincronizar'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleRefreshNow()}

@@ -1,4 +1,8 @@
 import { formatBrl, type MyStoreGlobalStats } from '../utils/ecommerceLogic';
+import type {
+  MlDashboardPeriodKey,
+  MlResumoPeriodoResponse,
+} from '../types/mlMetrics';
 import { DataOriginBadge } from './DataOriginBadge';
 
 interface MyStoreStatsBarProps {
@@ -8,6 +12,15 @@ interface MyStoreStatsBarProps {
   hasConnectedOAuth?: boolean;
   realVisits24h?: number;
   realConversion30dPct?: number;
+  mlResumoPeriodo?: MlResumoPeriodoResponse | null;
+  dashboardPeriod?: MlDashboardPeriodKey;
+}
+
+function formatDashboardPeriodBadge(p: MlDashboardPeriodKey): string {
+  if (p === 'hoje') return 'Hoje';
+  if (p === '7d') return '7d';
+  if (p === '15d') return '15d';
+  return '30d';
 }
 
 export function MyStoreStatsBar({
@@ -17,9 +30,50 @@ export function MyStoreStatsBar({
   hasConnectedOAuth = false,
   realVisits24h,
   realConversion30dPct,
+  mlResumoPeriodo,
+  dashboardPeriod = '30d',
 }: MyStoreStatsBarProps) {
+  const useStrictMlTotals = Boolean(
+    hasConnectedOAuth && mlResumoPeriodo?.ok && mlResumoPeriodo.hasConnectedOAuth
+  );
+  const periodLabel = formatDashboardPeriodBadge(
+    mlResumoPeriodo?.periodo ?? dashboardPeriod
+  );
+
+  const anunciosAtivos = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.anunciosAtivos
+    : stats.anunciosAtivos;
+  const visitasPeriodo = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.visitas
+    : realVisits24h;
+  const vendasPeriodo = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.unidadesVendidas
+    : stats.vendasHoje;
+  const conversaoPeriodo = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.taxaConversaoPct
+    : realConversion30dPct;
+  const faturamentoBruto = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.faturamento
+    : stats.faturamentoBruto;
+  const lucroLiquidoReal = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.lucroLiquidoReal
+    : stats.lucroLiquidoReal;
+  const ticketMedio = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.ticketMedio
+    : stats.ticketMedio;
+  const pctFull = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.pctFull
+    : stats.pctFull;
+  const pctCatalogo = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.pctCatalogo
+    : stats.pctCatalogo;
+
   const profitClass =
-    stats.lucroLiquidoReal >= 0 ? 'text-emerald-400' : 'text-rose-400';
+    lucroLiquidoReal === null
+      ? 'text-amber-300'
+      : lucroLiquidoReal >= 0
+        ? 'text-emerald-400'
+        : 'text-rose-400';
 
   return (
     <section
@@ -31,7 +85,10 @@ export function MyStoreStatsBar({
         <div className="flex flex-wrap items-center gap-2 text-xs font-bold tracking-tight text-slate-100 whitespace-nowrap">
           <span>🏪 Minha Loja (Estatísticas Gerais) · {storeName}</span>
           {hasConnectedOAuth && (
-            <DataOriginBadge origin="leitura_direta" detail="OAuth ML" />
+            <DataOriginBadge
+              origin="leitura_direta"
+              detail={`OAuth ML · ${periodLabel}`}
+            />
           )}
           {loading && (
             <span className="text-[11px] font-normal text-sky-300">
@@ -47,69 +104,77 @@ export function MyStoreStatsBar({
               data-testid="store-stat-anuncios"
               className="text-slate-100"
             >
-              {stats.anunciosAtivos}
+              {anunciosAtivos}
             </strong>
           </div>
 
-          {typeof realVisits24h === 'number' && hasConnectedOAuth && (
+          {typeof visitasPeriodo === 'number' && hasConnectedOAuth && (
             <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">Visitas (24h):</span>
+              <span className="text-slate-400">
+                Visitas ({useStrictMlTotals ? periodLabel : '24h'}):
+              </span>
               <strong
                 data-testid="store-stat-visitas-24h"
                 className="text-sky-300"
               >
-                {realVisits24h.toLocaleString('pt-BR')}
+                {visitasPeriodo.toLocaleString('pt-BR')}
               </strong>
             </div>
           )}
 
           <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">Vendas (24h):</span>
+            <span className="text-slate-400">
+              Vendas ({useStrictMlTotals ? periodLabel : '24h'}):
+            </span>
             <strong data-testid="store-stat-vendas" className="text-emerald-300">
-              {stats.vendasHoje} un.
+              {vendasPeriodo} un.
             </strong>
           </div>
 
-          {typeof realConversion30dPct === 'number' && hasConnectedOAuth && (
+          {typeof conversaoPeriodo === 'number' && hasConnectedOAuth && (
             <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">Conversão (30d):</span>
+              <span className="text-slate-400">
+                Conversão ({useStrictMlTotals ? periodLabel : '30d'}):
+              </span>
               <strong
                 data-testid="store-stat-conversao-30d"
                 className="text-amber-300"
               >
-                {realConversion30dPct.toFixed(2)}%
+                {conversaoPeriodo.toFixed(2)}%
               </strong>
             </div>
           )}
 
           <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">Faturamento Bruto:</span>
+            <span className="text-slate-400">Faturamento ({periodLabel}):</span>
             <strong
               data-testid="store-stat-faturamento"
               className="text-slate-100"
             >
-              {formatBrl(stats.faturamentoBruto)}
+              {formatBrl(faturamentoBruto)}
             </strong>
           </div>
 
           <div className="flex items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-slate-400">Lucro Líquido Real:</span>
             <strong data-testid="store-stat-lucro" className={profitClass}>
-              {formatBrl(stats.lucroLiquidoReal)}
+              {lucroLiquidoReal === null
+                ? 'Cadastrar Custos'
+                : formatBrl(lucroLiquidoReal)}
             </strong>
           </div>
 
           <div className="flex items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-slate-400">Ticket Médio:</span>
             <strong data-testid="store-stat-ticket" className="text-slate-100">
-              {formatBrl(stats.ticketMedio)}
+              {formatBrl(ticketMedio)}
             </strong>
           </div>
 
           <div className="flex items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-slate-400">% no Full:</span>
             <strong data-testid="store-stat-full" className="text-emerald-300">
-              {stats.pctFull.toFixed(1)}%
+              {pctFull.toFixed(1)}%
             </strong>
           </div>
 
@@ -119,7 +184,7 @@ export function MyStoreStatsBar({
               data-testid="store-stat-catalogo"
               className="text-sky-300"
             >
-              {stats.pctCatalogo.toFixed(1)}%
+              {pctCatalogo.toFixed(1)}%
             </strong>
           </div>
         </div>

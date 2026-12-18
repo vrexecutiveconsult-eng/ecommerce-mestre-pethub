@@ -11247,6 +11247,330 @@ export function buildCampaignSuggestionForListing(params: {
   };
 }
 
+export type PromotionProfitClassification =
+  | 'lucrativa'
+  | 'prejuizo'
+  | 'sem_custo';
+
+export function classifyPromotionProfitability(
+  lucroLiquido: number | null | undefined,
+  statusCusto: 'Com Custo' | 'Sem Custo'
+): PromotionProfitClassification {
+  if (
+    statusCusto === 'Sem Custo' ||
+    lucroLiquido === null ||
+    lucroLiquido === undefined ||
+    !Number.isFinite(lucroLiquido)
+  ) {
+    return 'sem_custo';
+  }
+  return lucroLiquido > 0 ? 'lucrativa' : 'prejuizo';
+}
+
+export interface ExactRoasItemCalculationResult {
+  ok: boolean;
+  status: 'Calculado' | 'Sem Custo';
+  tarifaMl: number;
+  frete: number;
+  impostoValor: number;
+  lucroLiquido: number | null;
+  margemLiquidaReal: number | null;
+  roasObjetivo: number | null;
+  acosMaximo: number | null;
+  orcamentoDiarioSugerido: number;
+}
+
+export function calculateExactRoasItemMetrics(params: {
+  precoVenda: number;
+  custoReal: number;
+  comissaoPct: number;
+  taxaFixa: number;
+  frete: number;
+  impostoPct: number;
+  faturamentoPeriodo?: number;
+  diasPeriodo?: number;
+}): ExactRoasItemCalculationResult {
+  const preco = Math.max(0, Number(params.precoVenda) || 0);
+  const custo = Number(params.custoReal) || 0;
+  const comissaoPct = Math.max(0, Number(params.comissaoPct) || 0);
+  const taxaFixa = Math.max(0, Number(params.taxaFixa) || 0);
+  const frete = Math.max(0, Number(params.frete) || 0);
+  const impostoPct = Math.max(0, Number(params.impostoPct) || 0);
+
+  if (custo <= 0 || preco <= 0) {
+    return {
+      ok: false,
+      status: 'Sem Custo',
+      tarifaMl: 0,
+      frete,
+      impostoValor: 0,
+      lucroLiquido: null,
+      margemLiquidaReal: null,
+      roasObjetivo: null,
+      acosMaximo: null,
+      orcamentoDiarioSugerido: 0,
+    };
+  }
+
+  const breakdown = calculatePricingBreakdown({
+    precoVenda: preco,
+    meuCusto: custo,
+    impostoPct,
+    comissaoPct,
+    taxaFixa,
+    freteEstimado: frete,
+  });
+
+  const tarifaMl = Number((breakdown.comissaoRs + taxaFixa).toFixed(2));
+  const impostoValor = Number(breakdown.impostoRs.toFixed(2));
+  const lucroLiquido = Number(breakdown.lucroLiquido.toFixed(2));
+  const margemLiquidaReal = Number(breakdown.margemPct.toFixed(2));
+
+  if (margemLiquidaReal <= 0 || lucroLiquido <= 0) {
+    return {
+      ok: true,
+      status: 'Calculado',
+      tarifaMl,
+      frete: Number(frete.toFixed(2)),
+      impostoValor,
+      lucroLiquido,
+      margemLiquidaReal,
+      roasObjetivo: null,
+      acosMaximo: 0,
+      orcamentoDiarioSugerido: 0,
+    };
+  }
+
+  const margemDec = margemLiquidaReal / 100;
+  const roasObjetivo = Number((1 / margemDec).toFixed(2));
+  const acosMaximo = Number(margemLiquidaReal.toFixed(2));
+  const dias = Math.max(1, Number(params.diasPeriodo) || 30);
+  const dailyRev =
+    params.faturamentoPeriodo && params.faturamentoPeriodo > 0
+      ? params.faturamentoPeriodo / dias
+      : preco * 0.5;
+  const orcamentoDiarioSugerido = Number(
+    Math.max(15, Math.min(250, dailyRev * (margemDec * 0.5) + 15)).toFixed(2)
+  );
+
+  return {
+    ok: true,
+    status: 'Calculado',
+    tarifaMl,
+    frete: Number(frete.toFixed(2)),
+    impostoValor,
+    lucroLiquido,
+    margemLiquidaReal,
+    roasObjetivo,
+    acosMaximo,
+    orcamentoDiarioSugerido,
+  };
+}
+
+export interface WinningListingCandidate {
+  visitas: number;
+  unidadesVendidas: number;
+  taxaConversaoPct: number;
+  faturamento: number;
+}
+
+export function selectStrictRealWinningListing<
+  T extends WinningListingCandidate,
+>(candidates: T[]): T | null {
+  const withRealSales = candidates.filter((c) => c.unidadesVendidas > 0);
+  if (withRealSales.length === 0) return null;
+
+  const sorted = [...withRealSales].sort((a, b) => {
+    const aBoth = a.visitas > 0 && a.unidadesVendidas > 0 ? 1 : 0;
+    const bBoth = b.visitas > 0 && b.unidadesVendidas > 0 ? 1 : 0;
+    if (aBoth !== bBoth) return bBoth - aBoth;
+
+    const aScore = a.unidadesVendidas * (1 + Math.min(20, a.taxaConversaoPct) / 10);
+    const bScore = b.unidadesVendidas * (1 + Math.min(20, b.taxaConversaoPct) / 10);
+    if (Math.abs(bScore - aScore) > 0.01) return bScore - aScore;
+
+    if (b.unidadesVendidas !== a.unidadesVendidas) {
+      return b.unidadesVendidas - a.unidadesVendidas;
+    }
+    if (b.taxaConversaoPct !== a.taxaConversaoPct) {
+      return b.taxaConversaoPct - a.taxaConversaoPct;
+    }
+    if (b.visitas !== a.visitas) return b.visitas - a.visitas;
+    return b.faturamento - a.faturamento;
+  });
+
+  return sorted[0] ?? null;
+}
+
+export type AdsCampaignCardDecision =
+  | 'Escalar'
+  | 'Migrar de Campanha'
+  | 'Retirar da Campanha';
+
+export function classifyCampaignAdDecision(params: {
+  roasReal: number | null;
+  acosReal: number | null;
+  roasObjetivo: number | null;
+  acosMaximo: number | null;
+  investimento: number;
+  receitaAds: number;
+  vendas: number;
+  statusCusto: 'Com Custo' | 'Sem Custo';
+  margemReal: number | null;
+}): { decisao: AdsCampaignCardDecision; motivo: string } {
+  const {
+    roasReal,
+    acosReal,
+    roasObjetivo,
+    acosMaximo,
+    investimento,
+    receitaAds,
+    vendas,
+    statusCusto,
+    margemReal,
+  } = params;
+
+  if (statusCusto === 'Sem Custo') {
+    if (investimento >= 25 && receitaAds <= 0 && vendas <= 0) {
+      return {
+        decisao: 'Retirar da Campanha',
+        motivo: `Gasto de ${formatBrl(investimento)} sem vendas atribuídas e SKU sem custo cadastrado.`,
+      };
+    }
+    return {
+      decisao: 'Migrar de Campanha',
+      motivo: 'Cadastre o custo real do SKU para validar se o ROAS atual preserva margem positiva.',
+    };
+  }
+
+  if (margemReal !== null && margemReal <= 0) {
+    return {
+      decisao: 'Retirar da Campanha',
+      motivo: `Margem pré-Ads de ${margemReal.toFixed(1)}% não cobre os custos do item.`,
+    };
+  }
+
+  if (investimento >= 25 && receitaAds <= 0 && vendas <= 0) {
+    return {
+      decisao: 'Retirar da Campanha',
+      motivo: `Investimento de ${formatBrl(investimento)} sem retorno em vendas atribuídas no período.`,
+    };
+  }
+
+  if (
+    acosReal !== null &&
+    acosMaximo !== null &&
+    acosMaximo > 0 &&
+    acosReal > acosMaximo * 1.1
+  ) {
+    return {
+      decisao: 'Retirar da Campanha',
+      motivo: `ACOS real (${acosReal.toFixed(1)}%) está acima do ACOS máximo sustentável (${acosMaximo.toFixed(1)}%).`,
+    };
+  }
+
+  if (
+    roasReal !== null &&
+    roasObjetivo !== null &&
+    roasReal >= roasObjetivo &&
+    vendas >= 1 &&
+    (acosReal === null || acosMaximo === null || acosReal <= acosMaximo)
+  ) {
+    return {
+      decisao: 'Escalar',
+      motivo: `ROAS real de ${roasReal.toFixed(2)}x supera o objetivo (${roasObjetivo.toFixed(2)}x) com ACOS dentro da margem.`,
+    };
+  }
+
+  if (acosReal !== null && acosMaximo !== null && acosReal > acosMaximo) {
+    return {
+      decisao: 'Migrar de Campanha',
+      motivo: `ACOS (${acosReal.toFixed(1)}%) levemente acima da meta (${acosMaximo.toFixed(1)}%); isolar em campanha com ROAS Objetivo ${roasObjetivo ?? 'ajustado'}x.`,
+    };
+  }
+
+  return {
+    decisao: 'Migrar de Campanha',
+    motivo: roasObjetivo
+      ? `Movimentar para campanha segmentada com ROAS Objetivo ${roasObjetivo.toFixed(2)}x para ganhar volume controlado.`
+      : 'Segmentar em campanha dedicada por faixa de margem.',
+  };
+}
+
+export function deduceAutoBuyerProfileAndObjections(params: {
+  produto: string;
+  marca?: string;
+  fichaTecnica?: string;
+  realKeywords?: string[];
+}): {
+  perfilComprador: string;
+  principaisQueixasCategoria: string[];
+} {
+  const prodLower = `${params.produto} ${params.fichaTecnica || ''}`.toLowerCase();
+  const specs = (params.fichaTecnica || '')
+    .split(/[\n,;•]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 3);
+  const kws = (params.realKeywords || []).filter(Boolean).slice(0, 4);
+
+  let perfilComprador =
+    'Comprador brasileiro exigente em custo-benefício real, entrega rápida e especificações exatas na ficha técnica';
+  const queixas: string[] = [];
+
+  if (/(pet|c[aã]o|c[aã]es|gato|gatos|ra[cç][aã]o|tapete higi|areia|arranhador|coleira)/i.test(prodLower)) {
+    perfilComprador =
+      'Tutores de cães e gatos que priorizam segurança de material, rendimento real do pacote/dose e ausência de vazamentos ou alergias';
+    queixas.push(
+      'Divergência entre capacidade/peso anunciado e tamanho real para o porte do animal',
+      'Falta de informação clara sobre absorção, vedação ou resistência a mordidas/uso diário',
+      'Dúvidas sobre validade, composição segura para pets e envio protegido contra rasgos'
+    );
+  } else if (/(cozinha|garrafa|inox|panela|pote|airfryer|caf[eé]|filtro|copo)/i.test(prodLower)) {
+    perfilComprador =
+      'Consumidores domésticos e entusiastas de praticidade na cozinha que conferem capacidade exata (ml/L), material livre de BPA/ferrugem e vedação térmica';
+    queixas.push(
+      'Vazamento na tampa ou perda rápida de temperatura/vedação',
+      'Capacidade em mL/litros ou diâmetro incompatível com o esperado nas fotos',
+      'Material fino que amassa no transporte ou descasca após poucas lavagens'
+    );
+  } else if (/(ferramenta|furadeira|chave|parafuso|serra|broca|trena|industrial)/i.test(prodLower)) {
+    perfilComprador =
+      'Profissionais autônomos, instaladores e entusiastas de faça-você-mesmo que verificam torque, bitola exata, voltagem/encaixe e durabilidade mecânica';
+    queixas.push(
+      'Falta de clareza sobre encaixe, voltagem (110V/220V/Bivolt) ou compatibilidade de bits/brocas',
+      'Peças com folga ou desgaste prematuro sob carga contínua',
+      'Ausência de lista exata de acessórios inclusos no kit'
+    );
+  } else if (/(fone|carregador|cabo|usb|bluetooth|teclado|mouse|led|suporte|smart)/i.test(prodLower)) {
+    perfilComprador =
+      'Usuários conectados que buscam compatibilidade confirmada (USB-C/iOS/Android/Windows), homologação/segurança elétrica e estabilidade de conexão';
+    queixas.push(
+      'Incompatibilidade com modelo específico de aparelho por falta de especificação do conector',
+      'Autonomia de bateria ou potência (W) real abaixo do indicado no título',
+      'Ausência de certificação ou embalagem frágil sujeita a defeito no transporte'
+    );
+  } else {
+    queixas.push(
+      `Dúvida sobre medidas exatas e atributos técnicos de ${params.produto}`,
+      'Receio de receber versão diferente ou incompleta frente às fotos do anúncio',
+      'Incerteza sobre garantia no Brasil, Nota Fiscal e prazo real de postagem'
+    );
+  }
+
+  if (specs[0]) {
+    queixas.push(`Confirmação objetiva do atributo técnico informado (${specs[0]})`);
+  }
+  if (kws[0]) {
+    queixas.push(`Comparação direta com buscas reais por "${kws[0]}" antes de fechar o carrinho`);
+  }
+
+  return {
+    perfilComprador,
+    principaisQueixasCategoria: queixas.slice(0, 5),
+  };
+}
+
+
 
 
 

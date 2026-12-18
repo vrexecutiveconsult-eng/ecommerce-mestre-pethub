@@ -740,28 +740,80 @@ export function PetRadarView({
     setSentiment(null);
     setSentimentError(null);
 
-    const res = await safeFetchJson<{
-      items?: RadarListing[];
-      resumoPrimeiraPagina?: {
-        topTermosTitulos?: RadarLeaderTerm[];
-      };
-      sourcesUsed?: string[];
-      groundingUrls?: string[];
-      origemDados?: DataOriginType;
+    let res: {
+      ok: boolean;
+      aborted?: boolean;
       error?: string;
-    }>('/api/radar/search', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept-Language': 'pt-BR,pt;q=0.9',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-      body: JSON.stringify({
-        query: cleanTerm,
-        platform: targetPlatform,
-      }),
-      signal: controller.signal,
-    });
+      data: {
+        items?: RadarListing[];
+        resumoPrimeiraPagina?: {
+          topTermosTitulos?: RadarLeaderTerm[];
+        };
+        sourcesUsed?: string[];
+        groundingUrls?: string[];
+        origemDados?: DataOriginType;
+        error?: string;
+      } | null;
+    } | null = null;
+
+    if (targetPlatform === 'mercadolivre') {
+      const mlDirectRes = await safeFetchJson<{
+        ok?: boolean;
+        items?: RadarListing[];
+        resumoPrimeiraPagina?: {
+          topTermosTitulos?: RadarLeaderTerm[];
+        };
+        origemDados?: DataOriginType;
+        error?: string;
+      }>(`/api/ml/radar?q=${encodeURIComponent(cleanTerm)}&limit=45`, {
+        headers: {
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        signal: controller.signal,
+      });
+      if (mlDirectRes.aborted) return;
+      if (mlDirectRes.ok && Array.isArray(mlDirectRes.data?.items) && mlDirectRes.data.items.length > 0) {
+        res = {
+          ok: true,
+          data: {
+            items: mlDirectRes.data.items,
+            resumoPrimeiraPagina: mlDirectRes.data.resumoPrimeiraPagina,
+            sourcesUsed: ['Mercado Livre API Oficial (/sites/MLB/search)'],
+            groundingUrls: mlDirectRes.data.items
+              .map((i) => i.permalink || i.url)
+              .filter(Boolean)
+              .slice(0, 6),
+            origemDados: 'leitura_direta',
+          },
+        };
+      }
+    }
+
+    if (!res) {
+      res = await safeFetchJson<{
+        items?: RadarListing[];
+        resumoPrimeiraPagina?: {
+          topTermosTitulos?: RadarLeaderTerm[];
+        };
+        sourcesUsed?: string[];
+        groundingUrls?: string[];
+        origemDados?: DataOriginType;
+        error?: string;
+      }>('/api/radar/search', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          query: cleanTerm,
+          platform: targetPlatform,
+        }),
+        signal: controller.signal,
+      });
+    }
 
     if (res.aborted) {
       return;
@@ -1797,11 +1849,7 @@ export function AdFactoryView({
   const [marca, setMarca] = useState('');
   const [faixaPreco, setFaixaPreco] = useState('');
   const [custo, setCusto] = useState<number>(32);
-  const [publicoAlvo, setPublicoAlvo] = useState('');
   const [tom, setTom] = useState<'Casual' | 'Profissional'>('Profissional');
-  const [garantiasBrindes, setGarantiasBrindes] = useState(
-    'Garantia 30 dias + Nota Fiscal + Envio Imediato'
-  );
   const [fichaTecnica, setFichaTecnica] = useState(prefill?.beneficio || '');
   const [linkConcorrente, setLinkConcorrente] = useState(prefill?.url || '');
 
@@ -1815,6 +1863,8 @@ export function AdFactoryView({
   const [realKeywords, setRealKeywords] = useState<
     Array<{ keyword: string; count: number }>
   >([]);
+  const [deducedBuyerProfile, setDeducedBuyerProfile] = useState('');
+  const [deducedCategoryComplaints, setDeducedCategoryComplaints] = useState<string[]>([]);
   const [tituloEscolhido, setTituloEscolhido] = useState('');
   const [savingSheet, setSavingSheet] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{
@@ -1875,6 +1925,8 @@ export function AdFactoryView({
         strategy?: AdFactoryStrategyOutput;
         qualidadeScore?: AdFactoryQualityScoreBreakdown;
         realKeywords?: Array<{ keyword: string; count: number }>;
+        perfilCompradorDeduzido?: string;
+        queixasCategoriaDeduzidas?: string[];
         error?: string;
       }>('/api/ad-factory/generate', {
         method: 'POST',
@@ -1887,9 +1939,7 @@ export function AdFactoryView({
           marca: marca.trim(),
           faixaPreco: faixaPreco.trim(),
           custo,
-          publicoAlvo: publicoAlvo.trim(),
           tom,
-          garantiasBrindes: garantiasBrindes.trim(),
           fichaTecnica: cleanFicha,
           linkConcorrente: cleanComp,
         }),
@@ -1910,7 +1960,7 @@ export function AdFactoryView({
           produto: cleanProd,
           strategy: payload.strategy,
           realKeywords: (payload.realKeywords || []).map((k) => k.keyword),
-          garantiasBrindes,
+          garantiasBrindes: 'Nota Fiscal eletrônica e garantia legal no Brasil',
           faixaPreco,
           hasCompetitorLink: Boolean(cleanComp),
         });
@@ -1918,6 +1968,12 @@ export function AdFactoryView({
       setStrategy(payload.strategy);
       setQualidadeScore(computedScore);
       setRealKeywords(payload.realKeywords || []);
+      setDeducedBuyerProfile(payload.perfilCompradorDeduzido || '');
+      setDeducedCategoryComplaints(
+        Array.isArray(payload.queixasCategoriaDeduzidas)
+          ? payload.queixasCategoriaDeduzidas
+          : []
+      );
       setTituloEscolhido(
         payload.strategy.titulos_seo?.[0]?.titulo || truncateSeoTitle60(cleanProd)
       );
@@ -2121,38 +2177,9 @@ export function AdFactoryView({
           </div>
         </div>
 
-        <div>
-          <label
-            htmlFor="fab-publico"
-            className="mb-1.5 block text-xs font-medium text-slate-400"
-          >
-            Público-Alvo
-          </label>
-          <input
-            id="fab-publico"
-            type="text"
-            value={publicoAlvo}
-            onChange={(e) => setPublicoAlvo(e.target.value)}
-            placeholder="ex: Compradores exigentes no Brasil que buscam custo-benefício"
-            className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="fab-garantias"
-            className="mb-1.5 block text-xs font-medium text-slate-400"
-          >
-            Garantias / Brindes
-          </label>
-          <input
-            id="fab-garantias"
-            type="text"
-            value={garantiasBrindes}
-            onChange={(e) => setGarantiasBrindes(e.target.value)}
-            placeholder="ex: Garantia 30 dias + Envio Imediato + NF"
-            className="min-h-[42px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
-          />
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-200">
+          <strong className="text-sky-300">Inteligência Automática Ativa:</strong>{' '}
+          A IA deduz automaticamente o perfil do comprador e as principais queixas da categoria a partir do produto e das buscas reais no Brasil.
         </div>
 
         <div>
@@ -2353,6 +2380,39 @@ export function AdFactoryView({
                 </ul>
               )}
             </section>
+
+            {/* Perfil do Comprador & Queixas Deduzidas Automaticamente pela IA */}
+            {(deducedBuyerProfile || deducedCategoryComplaints.length > 0) && (
+              <div
+                data-testid="factory-auto-buyer-profile"
+                className="glass-card rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.04] p-4 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                    Perfil Exato do Comprador &amp; Queixas da Categoria (Dedução Automática)
+                  </div>
+                  <DataOriginBadge origin="leitura_direta" detail="Categoria & Buscas BR" />
+                </div>
+                {deducedBuyerProfile && (
+                  <p className="text-xs leading-relaxed text-slate-200">
+                    <strong className="text-slate-100">Perfil do Comprador:</strong>{' '}
+                    {deducedBuyerProfile}
+                  </p>
+                )}
+                {deducedCategoryComplaints.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {deducedCategoryComplaints.map((q, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200"
+                      >
+                        {q}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Palavras-chave reais extraídas */}
             {realKeywords.length > 0 && (

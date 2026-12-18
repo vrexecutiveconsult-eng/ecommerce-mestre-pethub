@@ -173,6 +173,8 @@ export function InventoryProfitView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   // Modal adicionar / editar item manual
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -1036,6 +1038,55 @@ export function InventoryProfitView({
     }
   };
 
+  const handleClearAllCosts = async () => {
+    if (inventoryItems.length === 0 || clearingAll) return;
+    setClearingAll(true);
+    setFeedback(null);
+    try {
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        clearedAll?: boolean;
+        deletedCount?: number;
+        items?: InventoryCostItem[];
+        error?: string;
+      }>('/api/custos', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        body: JSON.stringify({ clearAll: true }),
+      });
+      const data = res.data || {};
+      if (!res.ok || !data.ok) {
+        setFeedback({
+          type: 'error',
+          text:
+            data.error ||
+            res.error ||
+            'Não foi possível excluir toda a planilha de custos.',
+        });
+        return;
+      }
+      onInventoryUpdated(Array.isArray(data.items) ? data.items : []);
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+      setConfirmClearAll(false);
+      setFeedback({
+        type: 'ok',
+        text: `Planilha de custos limpa completamente (${data.deletedCount ?? inventoryItems.length} item(ns) removido(s) de @${usuario}).`,
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Erro de conexão ao limpar toda a planilha de custos.',
+      });
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   const handleCalibrateThermometer = async () => {
     if (insights.length === 0 || calibrating) return;
     setCalibrating(true);
@@ -1798,25 +1849,27 @@ export function InventoryProfitView({
           </div>
         </div>
 
-        {/* Barra de Seleção em Massa no Topo da Lista */}
-        {filteredInsights.length > 0 && (
+        {/* Barra de Seleção em Massa + Limpar Toda Planilha no Topo da Lista */}
+        {inventoryItems.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#334155]/70 pt-3">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleToggleSelectAll}
-                data-testid="select-all-inventory-btn"
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[#334155] bg-slate-900/85 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400 hover:text-sky-300"
-              >
-                {allFilteredSelected ? (
-                  <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
-                ) : (
-                  <Square className="h-3.5 w-3.5 text-slate-400" />
-                )}
-                {allFilteredSelected
-                  ? '☑️ Desmarcar Todos'
-                  : '☑️ Selecionar Tudo'}
-              </button>
+              {filteredInsights.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAll}
+                  data-testid="select-all-inventory-btn"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[#334155] bg-slate-900/85 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-sky-400 hover:text-sky-300"
+                >
+                  {allFilteredSelected ? (
+                    <CheckSquare className="h-3.5 w-3.5 text-sky-400" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                  {allFilteredSelected
+                    ? '☑️ Desmarcar Todos'
+                    : '☑️ Selecionar Tudo'}
+                </button>
+              )}
 
               <span className="font-tabular text-xs text-slate-400">
                 {selectedIds.size > 0
@@ -1825,48 +1878,93 @@ export function InventoryProfitView({
               </span>
             </div>
 
-            {selectedIds.size > 0 && (
-              <div className="flex items-center gap-2">
-                {!confirmBulkDelete ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.size > 0 && (
+                <>
+                  {!confirmBulkDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClearAll(false);
+                        setConfirmBulkDelete(true);
+                      }}
+                      disabled={bulkDeleting || clearingAll}
+                      data-testid="bulk-delete-inventory-btn"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      🗑️ Excluir Selecionados ({selectedIds.size})
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/60 px-3 py-1">
+                      <span className="text-xs font-medium text-rose-200">
+                        Apagar {selectedSheetRows.length} de @{usuario}?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkDeleteSelected()}
+                        disabled={bulkDeleting}
+                        data-testid="confirm-bulk-delete-inventory-btn"
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-rose-400 disabled:opacity-50"
+                      >
+                        {bulkDeleting && (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        )}
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkDelete(false)}
+                        disabled={bulkDeleting}
+                        className="rounded-lg border border-slate-600 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {!confirmClearAll ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmBulkDelete(false);
+                    setConfirmClearAll(true);
+                  }}
+                  disabled={clearingAll || bulkDeleting}
+                  data-testid="clear-all-costs-btn"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Excluir Toda Planilha ({inventoryItems.length})
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 rounded-xl border border-rose-500/60 bg-rose-950/75 px-3 py-1">
+                  <span className="text-xs font-semibold text-rose-200">
+                    Excluir todos os {inventoryItems.length} custos?
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setConfirmBulkDelete(true)}
-                    disabled={bulkDeleting}
-                    data-testid="bulk-delete-inventory-btn"
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50 whitespace-nowrap"
+                    onClick={() => void handleClearAllCosts()}
+                    disabled={clearingAll}
+                    data-testid="confirm-clear-all-costs-btn"
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-rose-400 disabled:opacity-50"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    🗑️ Excluir Selecionados ({selectedIds.size})
+                    {clearingAll && <Loader2 className="h-3 w-3 animate-spin" />}
+                    Sim, Excluir Tudo
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/60 px-3 py-1">
-                    <span className="text-xs font-medium text-rose-200">
-                      Apagar {selectedSheetRows.length} de @{usuario}?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleBulkDeleteSelected()}
-                      disabled={bulkDeleting}
-                      data-testid="confirm-bulk-delete-inventory-btn"
-                      className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-rose-400 disabled:opacity-50"
-                    >
-                      {bulkDeleting && (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      )}
-                      Confirmar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmBulkDelete(false)}
-                      disabled={bulkDeleting}
-                      className="rounded-lg border border-slate-600 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-800"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    disabled={clearingAll}
+                    className="rounded-lg border border-slate-600 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>
@@ -2036,11 +2134,13 @@ export function InventoryProfitView({
                 <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#334155]/70 pt-4 md:grid-cols-2 lg:grid-cols-4">
                   <div className="rounded-xl border border-[#334155]/70 bg-slate-900/60 p-3">
                     <div className="text-[11px] font-medium text-slate-400">
-                      Custo, Peso & Saldo
+                      Custo Exato UpSeller, Peso &amp; Saldo
                     </div>
-                    <div className="font-tabular mt-1 text-sm font-bold text-slate-100">
-                      {formatBrl(item.custoCompra)} · {item.pesoKg} kg (
-                      {Math.round(item.pesoKg * 1000)}g)
+                    <div className="font-tabular mt-1 text-sm font-bold text-emerald-300">
+                      Custo: {formatBrl(item.custoCompra)}{' '}
+                      <span className="font-normal text-slate-300">
+                        · {item.pesoKg} kg ({Math.round(item.pesoKg * 1000)}g)
+                      </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                       <span>

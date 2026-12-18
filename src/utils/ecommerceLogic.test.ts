@@ -3552,4 +3552,119 @@ test('XLSX workbook + prepareInventoryImportTable detects dynamic SKU, Código, 
   assert.equal(tableAlt.suggestedMapping.estoqueCol, 3);
 });
 
+import {
+  calculateExactRoasItemMetrics,
+  classifyCampaignAdDecision,
+  classifyPromotionProfitability,
+  deduceAutoBuyerProfileAndObjections,
+  selectStrictRealWinningListing,
+} from './ecommerceLogic';
+
+test('classifyPromotionProfitability separates lucrativa, prejuizo, and sem_custo strictly', () => {
+  assert.equal(classifyPromotionProfitability(12.5, 'Com Custo'), 'lucrativa');
+  assert.equal(classifyPromotionProfitability(0, 'Com Custo'), 'prejuizo');
+  assert.equal(classifyPromotionProfitability(-4.2, 'Com Custo'), 'prejuizo');
+  assert.equal(classifyPromotionProfitability(15, 'Sem Custo'), 'sem_custo');
+  assert.equal(classifyPromotionProfitability(null, 'Com Custo'), 'sem_custo');
+});
+
+test('calculateExactRoasItemMetrics blocks missing/zero cost and computes exact ROAS and daily budget when cost > 0', () => {
+  const blocked = calculateExactRoasItemMetrics({
+    precoVenda: 120,
+    custoReal: 0,
+    comissaoPct: 12,
+    taxaFixa: 0,
+    frete: 18,
+    impostoPct: 6,
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 'Sem Custo');
+  assert.equal(blocked.roasObjetivo, null);
+
+  const valid = calculateExactRoasItemMetrics({
+    precoVenda: 200,
+    custoReal: 80,
+    comissaoPct: 12,
+    taxaFixa: 0,
+    frete: 20,
+    impostoPct: 6,
+    faturamentoPeriodo: 6000,
+  });
+  // custos = 80 + 12 (6%) + 24 (12%) + 20 = 136 -> lucro = 64 -> margem = 32% -> roasObjetivo = 3.13
+  assert.equal(valid.ok, true);
+  assert.equal(valid.status, 'Calculado');
+  assert.equal(valid.lucroLiquido, 64);
+  assert.equal(valid.margemLiquidaReal, 32);
+  assert.equal(valid.roasObjetivo, 3.13);
+  assert.equal(valid.acosMaximo, 32);
+  assert.ok(valid.orcamentoDiarioSugerido >= 15);
+});
+
+test('selectStrictRealWinningListing never selects zero-sales items and prefers real period sales + conversion + visits', () => {
+  const none = selectStrictRealWinningListing([
+    { visitas: 500, unidadesVendidas: 0, taxaConversaoPct: 0, faturamento: 0 },
+  ]);
+  assert.equal(none, null);
+
+  const winner = selectStrictRealWinningListing([
+    { visitas: 1000, unidadesVendidas: 0, taxaConversaoPct: 0, faturamento: 0 },
+    { visitas: 200, unidadesVendidas: 6, taxaConversaoPct: 3.0, faturamento: 600 },
+    { visitas: 120, unidadesVendidas: 8, taxaConversaoPct: 6.67, faturamento: 800 },
+  ]);
+  assert.equal(winner?.unidadesVendidas, 8);
+});
+
+test('classifyCampaignAdDecision assigns Escalar, Migrar de Campanha, and Retirar da Campanha accurately', () => {
+  const scale = classifyCampaignAdDecision({
+    roasReal: 6.2,
+    acosReal: 16.1,
+    roasObjetivo: 3.5,
+    acosMaximo: 28.5,
+    investimento: 120,
+    receitaAds: 744,
+    vendas: 5,
+    statusCusto: 'Com Custo',
+    margemReal: 28.5,
+  });
+  assert.equal(scale.decisao, 'Escalar');
+
+  const withdraw = classifyCampaignAdDecision({
+    roasReal: 1.5,
+    acosReal: 66.7,
+    roasObjetivo: 3.5,
+    acosMaximo: 28.5,
+    investimento: 100,
+    receitaAds: 150,
+    vendas: 1,
+    statusCusto: 'Com Custo',
+    margemReal: 28.5,
+  });
+  assert.equal(withdraw.decisao, 'Retirar da Campanha');
+
+  const migrate = classifyCampaignAdDecision({
+    roasReal: 3.3,
+    acosReal: 30.3,
+    roasObjetivo: 3.5,
+    acosMaximo: 28.5,
+    investimento: 90,
+    receitaAds: 297,
+    vendas: 2,
+    statusCusto: 'Com Custo',
+    margemReal: 28.5,
+  });
+  assert.equal(migrate.decisao, 'Migrar de Campanha');
+});
+
+test('deduceAutoBuyerProfileAndObjections automatically infers buyer profile and category complaints', () => {
+  const petRes = deduceAutoBuyerProfileAndObjections({
+    produto: 'Tapete Higiênico Cães 80x60cm 30un',
+    marca: 'PlacePet',
+    fichaTecnica: 'Gel absorvente com fita adesiva reforçada',
+    realKeywords: ['tapete higienico 80x60'],
+  });
+  assert.match(petRes.perfilComprador, /Tutores de cães e gatos/i);
+  assert.ok(petRes.principaisQueixasCategoria.length >= 3);
+});
+
+
 

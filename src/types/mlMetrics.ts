@@ -1,4 +1,5 @@
 export type MlMetricsPeriodKey = '24h' | '7d' | '15d' | '30d';
+export type MlDashboardPeriodKey = 'hoje' | '7d' | '15d' | '30d';
 
 export interface MlRealWindowStats {
   visitas: number;
@@ -24,6 +25,7 @@ export interface MlItemRealMetrics {
   sellerSku: string;
   titulo: string;
   url: string;
+  thumbnail?: string;
   status: string;
   preco: number;
   originalPrice: number;
@@ -44,6 +46,12 @@ export interface MlItemRealMetrics {
   historicoHorario24h: number[];
   horarioPico: string;
   historicoDiario: MlDailyPurchasePoint[];
+  custo_real?: number | null;
+  margem_real?: number | null;
+  lucro_liquido?: number | null;
+  status_custo?: 'Com Custo' | 'Sem Custo';
+  acos_ideal?: number | null;
+  roas_objetivo?: number | null;
   origemDados: 'leitura_direta';
   seloOrigem: '🟢 Leitura Direta';
 }
@@ -80,6 +88,285 @@ export interface MlRealMetricsResponse {
     maisComprados: MlItemRealMetrics[];
     maiorConversao: MlItemRealMetrics[];
   };
+  message?: string;
+}
+
+export interface MlPeriodDailySeriesPoint {
+  dateKeyBr: string;
+  dataBr: string;
+  faturamento: number;
+  unidades: number;
+  pedidos: number;
+  visitas: number;
+  cliques: number;
+  lucroLiquido: number;
+}
+
+export interface MlPeriodWinningListing {
+  itemId: string;
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  sellerSku: string;
+  titulo: string;
+  url: string;
+  thumbnail: string;
+  preco: number;
+  estoqueAtual: number;
+  visitas: number;
+  cliques: number;
+  unidadesVendidas: number;
+  pedidosPagos: number;
+  faturamento: number;
+  taxaConversaoPct: number;
+  custo_real: number | null;
+  lucro_liquido: number | null;
+  margem_real: number | null;
+  status_custo: 'Com Custo' | 'Sem Custo';
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+}
+
+export interface MlResumoPeriodoResponse {
+  ok: boolean;
+  hasConnectedOAuth: boolean;
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  periodo: MlDashboardPeriodKey;
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+  atualizadoEmBr: string;
+  totais: {
+    faturamento: number;
+    pedidosPagos: number;
+    unidadesVendidas: number;
+    ticketMedio: number;
+    visitas: number;
+    cliques: number;
+    taxaConversaoPct: number;
+    lucroLiquidoReal: number | null;
+    itensComCusto: number;
+    totalItensComVenda: number;
+    anunciosAtivos: number;
+    pctFull: number;
+    pctCatalogo: number;
+  };
+  serieDiaria: MlPeriodDailySeriesPoint[];
+  anuncioVencedorReal: MlPeriodWinningListing | null;
+  topAnunciosPeriodo: MlPeriodWinningListing[];
+  message?: string;
+}
+
+export interface MlRoasItemRecord {
+  usuario: string;
+  contaId: string;
+  itemId: string;
+  sku: string;
+  titulo: string;
+  thumbnail: string;
+  url: string;
+  preco: number;
+  custo_real: number | null;
+  tarifa_ml: number;
+  frete: number;
+  imposto_pct: number;
+  lucro_liquido: number | null;
+  margem_liquida_real: number | null;
+  roas_objetivo: number | null;
+  acos_maximo: number | null;
+  orcamento_diario_sugerido: number;
+  status: 'Calculado' | 'Sem Custo';
+  atualizadoEmBr: string;
+  sheetRow?: number;
+}
+
+export interface MlPromocaoRealItem {
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  itemId: string;
+  titulo: string;
+  sellerSku: string;
+  url: string;
+  thumbnail: string;
+  promocaoId: string;
+  promocaoNome: string;
+  promocaoTipo: string;
+  status: 'started' | 'candidate' | 'pending';
+  statusLabel: 'Ativa' | 'Elegível';
+  original_price: number;
+  deal_price: number;
+  desconto_pct: number;
+  preco_atual: number;
+  tarifa_ml: number;
+  frete: number;
+  imposto_valor: number;
+  custo_real: number | null;
+  lucro_liquido: number | null;
+  margem_real: number | null;
+  lucro_preco_atual: number | null;
+  margem_preco_atual: number | null;
+  status_custo: 'Com Custo' | 'Sem Custo';
+  classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
+}
+
+export interface MlPromocoesResponse {
+  ok: boolean;
+  hasConnectedOAuth: boolean;
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+  cacheHit: boolean;
+  cacheTtlMinutos: number;
+  atualizadoEmBr?: string;
+  campanhasUsuario: Array<{
+    contaId: string;
+    nomeConta: string;
+    sellerId: string;
+    id: string;
+    nome: string;
+    tipo: string;
+    status: string;
+    dataInicio: string;
+    dataFim: string;
+  }>;
+  promocoes: MlPromocaoRealItem[];
+  resumo: {
+    totalPromocoes?: number;
+    totalAtivas: number;
+    totalElegiveis: number;
+    totalSemCusto: number;
+    totalLucroPositivo: number;
+    totalPrejuizo?: number;
+  };
+  message?: string;
+}
+
+export interface MlAdsCampaignDetail {
+  id: string;
+  nome: string;
+  status: string;
+  orcamento_diario: number;
+  roas_objetivo_atual: number | null;
+  gasto: number;
+  cliques: number;
+  impressoes: number;
+  receita_atribuida: number;
+  unidades_ads: number;
+  roas_real: number | null;
+  acos_real: number | null;
+  ctr: number | null;
+  cpc: number | null;
+  link_painel_ads: string;
+  contaId?: string;
+  nomeConta?: string;
+  sellerId?: string;
+}
+
+export interface MlAdsCampanhaItemPerformance {
+  itemId: string;
+  contaId: string;
+  nomeConta: string;
+  titulo: string;
+  sellerSku: string;
+  thumbnail: string;
+  url: string;
+  preco: number;
+  campaignId: string;
+  campaignName: string;
+  investimento: number;
+  cliques: number;
+  impressoes: number;
+  vendas: number;
+  receitaAds: number;
+  faturamentoTotalItem: number;
+  roasReal: number | null;
+  acosReal: number | null;
+  tacosReal: number | null;
+  margemReal: number | null;
+  roasObjetivo: number | null;
+  acosMaximo: number | null;
+  status_custo: 'Com Custo' | 'Sem Custo';
+  decisao: 'Escalar' | 'Migrar de Campanha' | 'Retirar da Campanha';
+  motivoDecisao: string;
+}
+
+export interface MlAdsCampanhasResponse {
+  ok: boolean;
+  hasConnectedOAuth: boolean;
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+  cacheHit: boolean;
+  cacheTtlMinutos: number;
+  periodo?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  atualizadoEmBr?: string;
+  linkPainelAds?: string;
+  campanhas: MlAdsCampaignDetail[];
+  adsItems?: MlAdsCampanhaItemPerformance[];
+  sugestoesCampanhas: Array<Record<string, unknown>>;
+  novaCampanhaSugerida?: {
+    nomeSugerido: string;
+    roasObjetivo: number | null;
+    orcamentoDiario: number;
+    linkPainelAds: string;
+    motivo: string;
+    anunciosRecomendados: Array<{
+      itemId: string;
+      titulo: string;
+      sellerSku: string;
+      thumbnail: string;
+      preco: number;
+      margemReal: number;
+      roasObjetivo: number;
+      orcamentoSugerido: number;
+    }>;
+  } | null;
+  totais: {
+    gastoTotalAds: number;
+    cliquesTotais: number;
+    impressoesTotais: number;
+    receitaAtribuidaAds: number;
+    faturamentoTotalConta: number;
+    roasRealGeral: number | null;
+    acosRealGeral: number | null;
+    tacosPct: number | null;
+  };
+  warnings?: string[];
+  message?: string;
+}
+
+export interface MlBuyerPeakResponse {
+  ok: boolean;
+  hasConnectedOAuth: boolean;
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+  cacheHit: boolean;
+  cacheTtlMinutos: number;
+  periodo?: string;
+  atualizadoEmBr?: string;
+  totalPedidosPagos: number;
+  totalUnidades: number;
+  faturamentoTotal: number;
+  horarioPico: string;
+  diaPico: string;
+  porHora: Array<{
+    horaIndex: number;
+    hora: string;
+    pedidos: number;
+    unidades: number;
+    faturamento: number;
+    participacaoPct: number;
+  }>;
+  porDiaSemana: Array<{
+    diaIndex: number;
+    diaSemana: string;
+    pedidos: number;
+    unidades: number;
+    faturamento: number;
+    participacaoPct: number;
+  }>;
   message?: string;
 }
 
@@ -161,4 +448,13 @@ export function mapPeriodToWindowField(
   if (periodo === '7d') return 'd7';
   if (periodo === '15d') return 'd15';
   return 'd30';
+}
+
+export function mapDashboardPeriodToMetricsKey(
+  periodo: MlDashboardPeriodKey | MlMetricsPeriodKey
+): MlMetricsPeriodKey {
+  if (periodo === 'hoje' || periodo === '24h') return '24h';
+  if (periodo === '7d') return '7d';
+  if (periodo === '15d') return '15d';
+  return '30d';
 }

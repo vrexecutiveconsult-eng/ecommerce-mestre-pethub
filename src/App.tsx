@@ -101,10 +101,13 @@ import { HelpMePriceView } from './components/HelpMePriceView';
 import { MarketTrendsView } from './components/MarketTrendsView';
 import { MasterConsultantView } from './components/MasterConsultantView';
 import { StoreReportsView } from './components/StoreReportsView';
-import type {
-  MlItemRealMetrics,
-  MlMetricsPeriodKey,
-  MlRealMetricsResponse,
+import {
+  mapDashboardPeriodToMetricsKey,
+  type MlDashboardPeriodKey,
+  type MlItemRealMetrics,
+  type MlMetricsPeriodKey,
+  type MlRealMetricsResponse,
+  type MlResumoPeriodoResponse,
 } from './types/mlMetrics';
 
 type PillarId =
@@ -397,13 +400,18 @@ export default function App() {
   } | null>(null);
   const [copiedRedirectUri, setCopiedRedirectUri] = useState(false);
 
-  // Métricas reais oficiais do Mercado Livre via OAuth (Cache 1h)
+  // Métricas reais oficiais do Mercado Livre via OAuth (Cache + Polling 5 min)
   const [mlRealMetrics, setMlRealMetrics] =
     useState<MlRealMetricsResponse | null>(null);
   const [mlRealMetricsLoading, setMlRealMetricsLoading] = useState(false);
   const [mlRealMetricsRefreshing, setMlRealMetricsRefreshing] = useState(false);
   const [mlRealMetricsPeriod, setMlRealMetricsPeriod] =
     useState<MlMetricsPeriodKey>('30d');
+  const [mlDashboardPeriod, setMlDashboardPeriod] =
+    useState<MlDashboardPeriodKey>('30d');
+  const [mlResumoPeriodo, setMlResumoPeriodo] =
+    useState<MlResumoPeriodoResponse | null>(null);
+  const [mlResumoLoading, setMlResumoLoading] = useState(false);
 
   // Estado do formulário do modal de novo anúncio / importação de catálogo
   const [addMode, setAddMode] = useState<CatalogImportMode>('anuncio_unico');
@@ -865,10 +873,76 @@ export default function App() {
     [mlRealMetricsPeriod, selectedAccountId, handleLogout]
   );
 
+  const fetchMlResumoPeriodo = useCallback(
+    async (
+      session: AuthUserSession,
+      options?: {
+        force?: boolean;
+        periodo?: MlDashboardPeriodKey;
+        contaId?: string;
+      }
+    ) => {
+      const force = Boolean(options?.force);
+      const periodo = options?.periodo ?? mlDashboardPeriod;
+      const targetContaId =
+        options?.contaId !== undefined ? options.contaId : selectedAccountId;
+
+      setMlResumoLoading(true);
+      try {
+        const params = new URLSearchParams();
+        params.set('periodo', periodo);
+        if (targetContaId && targetContaId !== 'all') {
+          params.set('contaId', targetContaId);
+        }
+        if (force) {
+          params.set('refresh', '1');
+        }
+        const res = await safeFetchJson<MlResumoPeriodoResponse>(
+          `/api/ml/resumo-periodo?${params.toString()}`,
+          {
+            headers: {
+              Authorization: `Bearer ${session.token}`,
+              'Accept-Language': 'pt-BR,pt;q=0.9',
+            },
+          }
+        );
+        if (res.status === 401) {
+          handleLogout();
+          return;
+        }
+        if (res.ok && res.data?.ok) {
+          setMlResumoPeriodo(res.data);
+        }
+      } catch {
+        // Falha silenciosa para não bloquear a tela principal
+      } finally {
+        setMlResumoLoading(false);
+      }
+    },
+    [mlDashboardPeriod, selectedAccountId, handleLogout]
+  );
+
+  const handleChangeDashboardPeriod = useCallback(
+    (next: MlDashboardPeriodKey) => {
+      setMlDashboardPeriod(next);
+      setMlRealMetricsPeriod(mapDashboardPeriodToMetricsKey(next));
+    },
+    []
+  );
+
+  const handleChangeMetricsPeriod = useCallback(
+    (next: MlMetricsPeriodKey) => {
+      setMlRealMetricsPeriod(next);
+      setMlDashboardPeriod(next === '24h' ? 'hoje' : next);
+    },
+    []
+  );
+
   useEffect(() => {
     if (!authSession) return;
     if (!hasConnectedOAuth) {
       setMlRealMetrics(null);
+      setMlResumoPeriodo(null);
       return;
     }
     void fetchMlRealMetrics(authSession, {
@@ -876,12 +950,45 @@ export default function App() {
       periodo: mlRealMetricsPeriod,
       contaId: selectedAccountId,
     });
+    void fetchMlResumoPeriodo(authSession, {
+      force: false,
+      periodo: mlDashboardPeriod,
+      contaId: selectedAccountId,
+    });
   }, [
     authSession,
     hasConnectedOAuth,
     mlRealMetricsPeriod,
+    mlDashboardPeriod,
     selectedAccountId,
     fetchMlRealMetrics,
+    fetchMlResumoPeriodo,
+  ]);
+
+  // Atualização automática a cada 5 minutos (300.000 ms) quando conectado ao Mercado Livre
+  useEffect(() => {
+    if (!authSession || !hasConnectedOAuth) return;
+    const timer = window.setInterval(() => {
+      void fetchMlRealMetrics(authSession, {
+        force: true,
+        periodo: mlRealMetricsPeriod,
+        contaId: selectedAccountId,
+      });
+      void fetchMlResumoPeriodo(authSession, {
+        force: true,
+        periodo: mlDashboardPeriod,
+        contaId: selectedAccountId,
+      });
+    }, 300_000);
+    return () => window.clearInterval(timer);
+  }, [
+    authSession,
+    hasConnectedOAuth,
+    mlRealMetricsPeriod,
+    mlDashboardPeriod,
+    selectedAccountId,
+    fetchMlRealMetrics,
+    fetchMlResumoPeriodo,
   ]);
 
   const handleSyncMercadoLivre = useCallback(
@@ -930,7 +1037,10 @@ export default function App() {
               `Sincronização concluída com sucesso! ${count} anúncio(s) atualizado(s) com promoções.`,
           });
           await loadWorkspace(authSession, false);
-          await fetchMlRealMetrics(authSession, { force: true });
+          await Promise.all([
+            fetchMlRealMetrics(authSession, { force: true }),
+            fetchMlResumoPeriodo(authSession, { force: true }),
+          ]);
         } else {
           setMlConnectFeedback({
             type: 'error',
@@ -959,6 +1069,7 @@ export default function App() {
       handleLogout,
       loadWorkspace,
       fetchMlRealMetrics,
+      fetchMlResumoPeriodo,
     ]
   );
 
@@ -2194,10 +2305,12 @@ export default function App() {
                 : authSession.user.nomeExibicao
             }
             stats={executiveSummary.stats}
-            loading={workspaceLoading}
+            loading={workspaceLoading || mlResumoLoading}
             hasConnectedOAuth={hasConnectedOAuth}
             realVisits24h={mlRealMetrics?.resumo?.h24.visitas}
             realConversion30dPct={mlRealMetrics?.resumo?.d30.taxaConversaoPct}
+            mlResumoPeriodo={mlResumoPeriodo}
+            dashboardPeriod={mlDashboardPeriod}
           />
 
           {/* Conteúdo do Módulo */}
@@ -2263,16 +2376,22 @@ export default function App() {
                 summaryHistory={summaryHistory}
                 marketSweeps={scopedMarketSweeps}
                 lastUpdatedBr={lastUpdatedBr}
-                syncing={workspaceLoading}
+                syncing={workspaceLoading || syncingMl}
                 hasConnectedOAuth={hasConnectedOAuth}
+                selectedAccountId={selectedAccountId}
+                mlResumoPeriodo={mlResumoPeriodo}
+                mlResumoLoading={mlResumoLoading}
+                dashboardPeriod={mlDashboardPeriod}
+                onChangeDashboardPeriod={handleChangeDashboardPeriod}
                 mlRealMetrics={mlRealMetrics}
                 mlMetricsLoading={mlRealMetricsLoading}
                 mlMetricsRefreshing={mlRealMetricsRefreshing}
                 mlMetricsPeriod={mlRealMetricsPeriod}
-                onChangeMlPeriod={setMlRealMetricsPeriod}
-                onRefreshMlMetrics={() =>
-                  void fetchMlRealMetrics(authSession, { force: true })
-                }
+                onChangeMlPeriod={handleChangeMetricsPeriod}
+                onRefreshMlMetrics={() => {
+                  void fetchMlRealMetrics(authSession, { force: true });
+                  void fetchMlResumoPeriodo(authSession, { force: true });
+                }}
                 onOpenListingInRescue={(item: MlItemRealMetrics) => {
                   setRescuePrefill({
                     titulo: item.titulo,
@@ -2307,6 +2426,8 @@ export default function App() {
                 listings={scopedListings}
                 storeCompetitors={scopedStoreCompetitors}
                 catalogAudits={scopedCatalogAudits}
+                syncingMl={syncingMl}
+                onSyncMl={() => void handleSyncMercadoLivre()}
                 onCompetitorCreated={(created) =>
                   setListings((prev) => [created, ...prev])
                 }
@@ -2354,10 +2475,12 @@ export default function App() {
                 mlMetricsLoading={mlRealMetricsLoading}
                 mlMetricsRefreshing={mlRealMetricsRefreshing}
                 mlMetricsPeriod={mlRealMetricsPeriod}
-                onChangeMlPeriod={setMlRealMetricsPeriod}
-                onRefreshMlMetrics={() =>
-                  void fetchMlRealMetrics(authSession, { force: true })
-                }
+                onChangeMlPeriod={handleChangeMetricsPeriod}
+                onRefreshMlMetrics={() => {
+                  void fetchMlRealMetrics(authSession, { force: true });
+                  void fetchMlResumoPeriodo(authSession, { force: true });
+                }}
+                selectedAccountId={selectedAccountId}
                 onOpenInRescue={(item: MlItemRealMetrics) => {
                   setRescuePrefill({
                     titulo: item.titulo,
@@ -2390,6 +2513,10 @@ export default function App() {
                 favoriteUrls={favoriteUrls}
                 onToggleFavorite={handleToggleFavorite}
                 favoriteBusyUrl={favoriteBusyUrl}
+                selectedAccountId={selectedAccountId}
+                hasConnectedOAuth={hasConnectedOAuth}
+                mlRealMetrics={mlRealMetrics}
+                mlMetricsPeriod={mlRealMetricsPeriod}
               />
             )}
             {activeModule === 'batalha' && (
@@ -2405,6 +2532,8 @@ export default function App() {
               <PlatformPeakView
                 authToken={authSession.token}
                 listings={scopedListings}
+                hasConnectedOAuth={hasConnectedOAuth}
+                selectedAccountId={selectedAccountId}
                 onForceCollect={handleForceCollectNow}
                 forceCollecting={forceCollecting}
               />
