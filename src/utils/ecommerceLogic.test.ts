@@ -3774,3 +3774,326 @@ test('extractMlSellerSkuFromItemBody extracts SELLER_SKU from attributes, seller
   );
   assert.equal(extractMlSellerSkuFromItemBody({ attributes: [] }), '');
 });
+
+import {
+  matchMlListingWithUpSellerAndMap,
+  parseStrictUpSellerDecimalCost,
+  parseUpSellerInventoryMatrix,
+  rankUpSellerSuggestionsForMlListing,
+  stripCatalogPrefixFromTitle,
+  type SkuMapRelationshipRecord,
+} from './ecommerceLogic';
+
+test('parseStrictUpSellerDecimalCost and stripCatalogPrefixFromTitle handle empty/NaN/zero as Sem Custo and clean catalog prefix', () => {
+  assert.equal(
+    stripCatalogPrefixFromTitle('catalog: P54 Carne Molho 100g'),
+    'P54 Carne Molho 100g'
+  );
+  assert.equal(
+    stripCatalogPrefixFromTitle('  CATALOG :  Tapete Higiênico 30un '),
+    'Tapete Higiênico 30un'
+  );
+
+  assert.deepEqual(parseStrictUpSellerDecimalCost('R$ 84,95'), {
+    custo: 84.95,
+    statusCusto: 'Com Custo',
+  });
+  assert.deepEqual(parseStrictUpSellerDecimalCost(42.5), {
+    custo: 42.5,
+    statusCusto: 'Com Custo',
+  });
+  assert.deepEqual(parseStrictUpSellerDecimalCost(''), {
+    custo: null,
+    statusCusto: 'Sem Custo',
+  });
+  assert.deepEqual(parseStrictUpSellerDecimalCost('NaN'), {
+    custo: null,
+    statusCusto: 'Sem Custo',
+  });
+  assert.deepEqual(parseStrictUpSellerDecimalCost(0), {
+    custo: null,
+    statusCusto: 'Sem Custo',
+  });
+  assert.deepEqual(parseStrictUpSellerDecimalCost('-12.50'), {
+    custo: null,
+    statusCusto: 'Sem Custo',
+  });
+});
+
+test('parseUpSellerInventoryMatrix parses Lista de Estoque and Lista de Estoque de Kits without multiplying Custo Médio by kit units', () => {
+  const listaEstoque = [
+    ['Relatório UpSeller - Lista de Estoque'],
+    ['Imagem', 'SKU', 'Título', 'Disponível', 'Estoque Atual', 'Custo Médio'],
+    [
+      'https://http2.mlstatic.com/D_NQ_NP_12345.jpg',
+      '  P54-Carne-100g  ',
+      'catalog: P54 Carne Molho 100g',
+      '42',
+      '45',
+      'R$ 78,40',
+    ],
+    [
+      'https://http2.mlstatic.com/D_NQ_NP_99999.jpg',
+      'SEM-CUSTO-01',
+      'catalog: Brinquedo Mordedor Corda',
+      '10',
+      '10',
+      '',
+    ],
+    ['', 'ZERO-02', 'Tapete 30un', '0', '0', '0'],
+  ];
+
+  const estoqueRes = parseUpSellerInventoryMatrix(listaEstoque, 'PlacePet', {
+    contaId: 'conta-ml-1',
+  });
+  assert.equal(estoqueRes.matchedExactUpSeller, true);
+  assert.equal(estoqueRes.sheetKind, 'lista_estoque');
+  assert.equal(estoqueRes.items.length, 3);
+  assert.equal(estoqueRes.items[0].sku, 'P54-Carne-100g');
+  assert.equal(estoqueRes.items[0].titulo, 'P54 Carne Molho 100g');
+  assert.equal(estoqueRes.items[0].custoCompra, 78.4);
+  assert.equal(estoqueRes.items[0].statusCusto, 'Com Custo');
+  assert.equal(estoqueRes.items[0].estoqueAtual, 42);
+  assert.equal(estoqueRes.items[0].imagem, 'https://http2.mlstatic.com/D_NQ_NP_12345.jpg');
+  assert.equal(estoqueRes.items[0].contaId, 'conta-ml-1');
+
+  assert.equal(estoqueRes.items[1].custoCompra, 0);
+  assert.equal(estoqueRes.items[1].statusCusto, 'Sem Custo');
+  assert.equal(estoqueRes.items[2].custoCompra, 0);
+  assert.equal(estoqueRes.items[2].statusCusto, 'Sem Custo');
+
+  // Lista de Estoque de Kits: Custo Médio já é fechado (nunca multiplicar por Unidades_Kit!)
+  const listaKits = [
+    ['Imagem', 'KIT SKU', 'Título', 'Unidades_Kit', 'Disponível', 'Estoque Atual', 'Custo Médio'],
+    [
+      'http://http2.mlstatic.com/D_NQ_NP_54545.jpg',
+      'KIT-54-CARNE',
+      'catalog: Kit 54 Sachês Carne Molho 100g',
+      '54',
+      '18',
+      '20',
+      '91,80',
+    ],
+  ];
+  const kitRes = parseUpSellerInventoryMatrix(listaKits, 'PlacePet', {
+    contaId: 'conta-ml-1',
+  });
+  assert.equal(kitRes.matchedExactUpSeller, true);
+  assert.equal(kitRes.sheetKind, 'lista_kits');
+  assert.equal(kitRes.items.length, 1);
+  assert.equal(kitRes.items[0].sku, 'KIT-54-CARNE');
+  assert.equal(kitRes.items[0].titulo, 'Kit 54 Sachês Carne Molho 100g');
+  assert.equal(kitRes.items[0].custoCompra, 91.8);
+  assert.equal(kitRes.items[0].imagem, 'https://http2.mlstatic.com/D_NQ_NP_54545.jpg');
+});
+
+test('rankUpSellerSuggestionsForMlListing ranks matching quantities, weights, and flavor keywords (54 sachês -> P54 Carne Molho)', () => {
+  const upSellerItems: InventoryCostItem[] = [
+    {
+      id: 'inv-1',
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      sku: 'P24-FRANGO',
+      titulo: 'catalog: P24 Frango Molho 100g',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 15,
+      custoCompra: 42.5,
+      statusCusto: 'Com Custo',
+      pesoKg: 2.4,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem: '',
+      atualizadoEmBr: '18/12/2026 10:00',
+    },
+    {
+      id: 'inv-2',
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      sku: 'P54-CARNE',
+      titulo: 'catalog: P54 Carne Molho 100g',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 28,
+      custoCompra: 92.3,
+      statusCusto: 'Com Custo',
+      pesoKg: 5.4,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem: 'https://http2.mlstatic.com/D_NQ_NP_54.jpg',
+      atualizadoEmBr: '18/12/2026 10:00',
+    },
+    {
+      id: 'inv-3',
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      sku: 'P54-CORDEIRO',
+      titulo: 'catalog: P54 Cordeiro Molho 100g',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 12,
+      custoCompra: 94.0,
+      statusCusto: 'Com Custo',
+      pesoKg: 5.4,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem: '',
+      atualizadoEmBr: '18/12/2026 10:00',
+    },
+    {
+      id: 'inv-4',
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      sku: 'TAP-30',
+      titulo: 'Tapete Higiênico Super Seco 80x60cm 30un',
+      categoria: 'Tapete Higiênico',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 20,
+      custoCompra: 36.0,
+      statusCusto: 'Com Custo',
+      pesoKg: 2.2,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem: '',
+      atualizadoEmBr: '18/12/2026 10:00',
+    },
+  ];
+
+  const suggestions = rankUpSellerSuggestionsForMlListing({
+    mlTitle: 'Kit 54 Sachês Ração Carne ao Molho Cães Adultos 100g',
+    upSellerItems,
+    limit: 3,
+  });
+
+  assert.ok(suggestions.length >= 2 && suggestions.length <= 3);
+  assert.equal(suggestions[0].sku, 'P54-CARNE');
+  assert.equal(suggestions[0].titulo, 'P54 Carne Molho 100g');
+  assert.ok(suggestions[0].score > suggestions[1].score);
+});
+
+test('matchMlListingWithUpSellerAndMap and resolveListingRealCostEconomics follow exact SKU -> SKU_Map_Relationship -> troca_manual -> top 3 suggestions', () => {
+  const upSellerItems: InventoryCostItem[] = [
+    {
+      id: 'inv-a',
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      sku: 'SKU-EXATO-01',
+      titulo: 'Tapete Higiênico 30un',
+      categoria: 'Tapete Higiênico',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 30,
+      custoCompra: 35.0,
+      statusCusto: 'Com Custo',
+      pesoKg: 2.0,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem: '',
+      atualizadoEmBr: '18/12/2026 10:00',
+    },
+    {
+      id: 'inv-b',
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      sku: 'P54-CARNE',
+      titulo: 'P54 Carne Molho 100g',
+      categoria: 'Ração',
+      marketplace: 'Mercado Livre',
+      estoqueAtual: 14,
+      custoCompra: 89.9,
+      statusCusto: 'Com Custo',
+      pesoKg: 5.4,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem: '',
+      atualizadoEmBr: '18/12/2026 10:00',
+    },
+  ];
+
+  // 1) Exact SKU match (case-insensitive & whitespace trimmed)
+  const exactRes = matchMlListingWithUpSellerAndMap({
+    contaId: 'conta-ml-1',
+    itemId: 'MLB111222333',
+    sellerSku: '  sku-exato-01 ',
+    mlTitle: 'Tapete Higiênico Cães 30 Unidades',
+    upSellerItems,
+    skuMapRelationships: [],
+  });
+  assert.equal(exactRes.vinculado, true);
+  assert.equal(exactRes.tipoVinculo, 'sku_exato');
+  assert.equal(exactRes.custoVinculado?.custoCompra, 35.0);
+
+  // 2) Unlinked ML listing gets top suggestions & Sem Custo
+  const unlinkedRes = matchMlListingWithUpSellerAndMap({
+    contaId: 'conta-ml-1',
+    itemId: 'MLB999888777',
+    sellerSku: '',
+    mlTitle: 'Kit 54 Sachês Ração Carne ao Molho 100g',
+    upSellerItems,
+    skuMapRelationships: [],
+  });
+  assert.equal(unlinkedRes.vinculado, false);
+  assert.equal(unlinkedRes.tipoVinculo, 'sem_vinculo');
+  assert.equal(unlinkedRes.sugestoes[0]?.sku, 'P54-CARNE');
+
+  const unlinkedEcon = resolveListingRealCostEconomics({
+    precoVenda: 159.9,
+    sellerSku: '',
+    itemId: 'MLB999888777',
+    contaId: 'conta-ml-1',
+    titulo: 'Kit 54 Sachês Ração Carne ao Molho 100g',
+    inventoryItems: upSellerItems,
+    skuMapRelationships: [],
+  });
+  assert.equal(unlinkedEcon.status_custo, 'Sem Custo');
+  assert.equal(unlinkedEcon.custo_real, null);
+
+  // 3) Manual relationship confirms the link
+  const manualRels: SkuMapRelationshipRecord[] = [
+    {
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      mlbId: 'MLB999888777',
+      skuUpSeller: 'P54-CARNE',
+      tipoVinculo: 'manual',
+    },
+    {
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      mlbId: 'MLB111222333',
+      skuUpSeller: 'P54-CARNE',
+      tipoVinculo: 'troca_manual',
+    },
+  ];
+  const linkedRes = matchMlListingWithUpSellerAndMap({
+    contaId: 'conta-ml-1',
+    itemId: 'MLB999888777',
+    sellerSku: '',
+    mlTitle: 'Kit 54 Sachês Ração Carne ao Molho 100g',
+    upSellerItems,
+    skuMapRelationships: manualRels,
+  });
+  assert.equal(linkedRes.vinculado, true);
+  assert.equal(linkedRes.tipoVinculo, 'vinculo_manual');
+  assert.equal(linkedRes.custoVinculado?.sku, 'P54-CARNE');
+
+  // 4) Explicit troca_manual overrides exact SKU match
+  const swappedEcon = resolveListingRealCostEconomics({
+    precoVenda: 159.9,
+    sellerSku: 'SKU-EXATO-01',
+    itemId: 'MLB111222333',
+    contaId: 'conta-ml-1',
+    titulo: 'Tapete Higiênico Cães 30 Unidades',
+    inventoryItems: upSellerItems,
+    skuMapRelationships: manualRels,
+  });
+  assert.equal(swappedEcon.status_custo, 'Com Custo');
+  assert.equal(swappedEcon.custo_real, 89.9);
+  assert.equal(swappedEcon.matchedSku, 'P54-CARNE');
+});
+

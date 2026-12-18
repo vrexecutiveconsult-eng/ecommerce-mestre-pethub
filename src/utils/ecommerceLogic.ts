@@ -5875,16 +5875,19 @@ export interface InventoryCostItem {
   id: string;
   sheetRow?: number;
   usuario: string;
+  contaId?: string;
   sku: string;
   titulo: string;
   categoria: CompetitorCategoryName;
   marketplace: MarketplaceName;
   estoqueAtual: number;
   custoCompra: number;
+  statusCusto?: 'Com Custo' | 'Sem Custo';
   pesoKg: number;
   impostoPct: number;
   precoVendaAtual: number;
   url: string;
+  imagem?: string;
   atualizadoEmBr: string;
 }
 
@@ -6163,6 +6166,9 @@ export interface InventoryProvidedFields {
   impostoPct?: boolean;
   precoVendaAtual?: boolean;
   url?: boolean;
+  imagem?: boolean;
+  contaId?: boolean;
+  explicitEmptyCost?: boolean;
 }
 
 export type InventoryImportDraft = Omit<InventoryCostItem, 'id' | 'sheetRow'> & {
@@ -6307,6 +6313,7 @@ export function prepareInventoryImportTable(
   const maxCols = Math.max(...nonEmptyRows.map((r) => r.length), 1);
   const recognitionAliases = [
     'sku',
+    'kit_sku',
     'codigo_do_sku',
     'codigo_sku',
     'sku_mestre',
@@ -6332,12 +6339,14 @@ export function prepareInventoryImportTable(
     'descricao',
     'item',
     'custo',
+    'custo_medio',
     'custo_de_compra',
     'preco_de_custo',
     'preco_custo',
     'custo_compra',
     'custo_unitario',
     'valor_unitario',
+    'imagem',
     'peso',
     'peso_do_pacote',
     'peso_g',
@@ -6413,6 +6422,7 @@ export function prepareInventoryImportTable(
     ? findColumnIndexByAliases(
         normalizedHeaders,
         [
+          'kit_sku',
           'codigo_do_sku',
           'codigo_sku',
           'sku',
@@ -6477,6 +6487,7 @@ export function prepareInventoryImportTable(
     ? findColumnIndexByAliases(
         normalizedHeaders,
         [
+          'custo_medio',
           'custo_de_compra',
           'preco_de_custo',
           'preco_custo',
@@ -6738,7 +6749,7 @@ export function applyConfirmedInventoryMapping(params: {
     const getCellStr = (idx: number): string => String(getCellRaw(idx) ?? '').trim();
 
     // Sempre ler o título REAL da coluna mapeada — ou aceitar atualização por SKU quando a planilha (ex: SKU_Map_Relationship) não possui coluna de Título
-    const rawTitulo = getCellStr(mapping.tituloCol);
+    const rawTitulo = stripCatalogPrefixFromTitle(getCellStr(mapping.tituloCol));
     const rawSku = getCellStr(mapping.skuCol);
     const rawMappedSku = getCellStr(mappedSkuCol);
     const hasRealTitulo =
@@ -6973,19 +6984,30 @@ export function mergeInventoryCostItemRecords(
       ? incoming.precoVendaAtual
       : existing.precoVendaAtual;
 
+  const mergedImagem =
+    incoming.imagem && /^https?:\/\//i.test(incoming.imagem)
+      ? incoming.imagem
+      : existing.imagem || '';
+  const mergedContaId = incoming.contaId || existing.contaId || '';
+  const mergedStatusCusto: 'Com Custo' | 'Sem Custo' =
+    mergedCusto > 0 ? 'Com Custo' : 'Sem Custo';
+
   return {
     ...existing,
     usuario: existing.usuario || incoming.usuario,
+    contaId: mergedContaId,
     sku: mergedSku,
     titulo: mergedTitulo,
     categoria: mergedCategoria,
     marketplace: mergedMarketplace,
     estoqueAtual: mergedEstoque,
     custoCompra: mergedCusto,
+    statusCusto: mergedStatusCusto,
     pesoKg: mergedPeso,
     impostoPct: mergedImposto,
     precoVendaAtual: mergedPreco,
     url: mergedUrl,
+    imagem: mergedImagem,
     atualizadoEmBr: incoming.atualizadoEmBr || existing.atualizadoEmBr,
   };
 }
@@ -7165,16 +7187,19 @@ export function mergeInventoryBatchWithExisting(params: {
         {
           id: `import-${toAppend.length + 1}`,
           usuario: rawItem.usuario,
+          contaId: rawItem.contaId || '',
           sku: rawItem.sku,
           titulo: rawItem.titulo || rawItem.sku,
           categoria: rawItem.categoria,
           marketplace: rawItem.marketplace,
           estoqueAtual: rawItem.estoqueAtual,
           custoCompra: rawItem.custoCompra,
+          statusCusto: rawItem.custoCompra > 0 ? 'Com Custo' : 'Sem Custo',
           pesoKg: rawItem.pesoKg,
           impostoPct: rawItem.impostoPct,
           precoVendaAtual: rawItem.precoVendaAtual,
           url: rawItem.url,
+          imagem: rawItem.imagem || '',
           atualizadoEmBr: rawItem.atualizadoEmBr,
         },
         noExplicitMkt
@@ -10884,6 +10909,7 @@ export function resolveListingRealCostEconomics(params: {
   precoVenda: number;
   sellerSku?: string;
   itemId?: string;
+  contaId?: string;
   titulo?: string;
   listingTypeId?: string;
   catalogListing?: boolean;
@@ -10894,51 +10920,99 @@ export function resolveListingRealCostEconomics(params: {
   directCostOverride?: number;
   inventoryItems: InventoryCostItem[];
   upsellerSkuMap?: UpsellerSkuMapRow[];
+  skuMapRelationships?: SkuMapRelationshipRecord[];
 }): ResolvedRealCostEconomics {
   const preco = Math.max(0, Number(params.precoVenda) || 0);
   const sellerSkuNorm = normalizeSkuKey(params.sellerSku || '');
   const itemMlbUpper = normalizeMlAdId(params.itemId || '') || '';
-  const tituloNorm = String(params.titulo || '').trim().toLowerCase();
+  const contaNorm = String(params.contaId || '').trim().toLowerCase();
+  const tituloNorm = stripCatalogPrefixFromTitle(params.titulo || '').toLowerCase();
 
-  // Descobre SKUs alternativos via Mapa_SKUs_UpSeller
-  const candidateSkus = new Set<string>();
-  if (sellerSkuNorm) candidateSkus.add(sellerSkuNorm);
-
-  for (const mapRow of params.upsellerSkuMap || []) {
-    const mapSku = normalizeSkuKey(mapRow.sku || '');
-    const mapAnuncioSku = normalizeSkuKey(mapRow.mapeadoSkuAnuncio || '');
-    const mapItemId = normalizeMlAdId(mapRow.idAnuncio || '') || '';
-
-    const hitsSku =
-      sellerSkuNorm &&
-      (mapSku === sellerSkuNorm || mapAnuncioSku === sellerSkuNorm);
-    const hitsId = itemMlbUpper && mapItemId === itemMlbUpper;
-    if (hitsSku || hitsId) {
-      if (mapSku) candidateSkus.add(mapSku);
-      if (mapAnuncioSku) candidateSkus.add(mapAnuncioSku);
+  const invList = params.inventoryItems || [];
+  const findInvBySkuPreferConta = (skuKeyNorm: string): InventoryCostItem | undefined => {
+    if (!skuKeyNorm) return undefined;
+    const matches = invList.filter((inv) => normalizeSkuKey(inv.sku || '') === skuKeyNorm);
+    if (matches.length === 0) return undefined;
+    if (contaNorm) {
+      const sameConta = matches.find(
+        (m) => String(m.contaId || '').trim().toLowerCase() === contaNorm
+      );
+      if (sameConta) return sameConta;
     }
-  }
+    return matches[0];
+  };
+
+  const relList = params.skuMapRelationships || [];
+  const matchingManualRel = itemMlbUpper
+    ? relList.find(
+        (rel) =>
+          normalizeMlAdId(rel.mlbId) === itemMlbUpper &&
+          (!contaNorm ||
+            !rel.contaId ||
+            rel.contaId.trim().toLowerCase() === contaNorm)
+      )
+    : undefined;
 
   let matchedInv: InventoryCostItem | undefined;
-  for (const inv of params.inventoryItems || []) {
-    const invSku = normalizeSkuKey(inv.sku || '');
-    const invMlb =
-      extractMlbItemIdFromUrl(inv.url || '') ||
-      normalizeMlAdId(inv.sku || '') ||
-      '';
-    if (invSku && candidateSkus.has(invSku)) {
-      matchedInv = inv;
-      break;
+
+  // Se o usuário trocou manualmente o vínculo para este MLB_ID, aplica a troca explícita primeiro
+  if (
+    matchingManualRel &&
+    String(matchingManualRel.tipoVinculo || '').toLowerCase() === 'troca_manual'
+  ) {
+    matchedInv = findInvBySkuPreferConta(normalizeSkuKey(matchingManualRel.skuUpSeller));
+  }
+
+  // 1) Primeiro por SKU exato (case-insensitive / trim / espaços normalizados)
+  if (!matchedInv && sellerSkuNorm) {
+    matchedInv = findInvBySkuPreferConta(sellerSkuNorm);
+  }
+
+  // 2) Depois por vínculo manual salvo na aba SKU_Map_Relationship (Usuario, Conta_ID, MLB_ID, SKU_UpSeller)
+  if (!matchedInv && matchingManualRel) {
+    matchedInv = findInvBySkuPreferConta(normalizeSkuKey(matchingManualRel.skuUpSeller));
+  }
+
+  // 3) Depois pelo Mapa_SKUs_UpSeller importado ou MLB direto na URL do item
+  if (!matchedInv) {
+    const candidateSkus = new Set<string>();
+    if (sellerSkuNorm) candidateSkus.add(sellerSkuNorm);
+
+    for (const mapRow of params.upsellerSkuMap || []) {
+      const mapSku = normalizeSkuKey(mapRow.sku || '');
+      const mapAnuncioSku = normalizeSkuKey(mapRow.mapeadoSkuAnuncio || '');
+      const mapItemId = normalizeMlAdId(mapRow.idAnuncio || '') || '';
+
+      const hitsSku =
+        sellerSkuNorm &&
+        (mapSku === sellerSkuNorm || mapAnuncioSku === sellerSkuNorm);
+      const hitsId = itemMlbUpper && mapItemId === itemMlbUpper;
+      if (hitsSku || hitsId) {
+        if (mapSku) candidateSkus.add(mapSku);
+        if (mapAnuncioSku) candidateSkus.add(mapAnuncioSku);
+      }
     }
-    if (itemMlbUpper && invMlb && invMlb === itemMlbUpper) {
-      matchedInv = inv;
-      break;
+
+    for (const inv of invList) {
+      const invSku = normalizeSkuKey(inv.sku || '');
+      const invMlb =
+        extractMlbItemIdFromUrl(inv.url || '') ||
+        normalizeMlAdId(inv.sku || '') ||
+        '';
+      if (invSku && candidateSkus.has(invSku)) {
+        matchedInv = inv;
+        break;
+      }
+      if (itemMlbUpper && invMlb && invMlb === itemMlbUpper) {
+        matchedInv = inv;
+        break;
+      }
     }
   }
 
   if (!matchedInv && tituloNorm.length >= 4) {
-    matchedInv = (params.inventoryItems || []).find(
-      (inv) => String(inv.titulo || '').trim().toLowerCase() === tituloNorm
+    matchedInv = invList.find(
+      (inv) => stripCatalogPrefixFromTitle(inv.titulo || '').toLowerCase() === tituloNorm
     );
   }
 
@@ -11704,3 +11778,626 @@ export function extractMlSellerSkuFromItemBody(
   }
   return '';
 }
+
+export interface SkuMapRelationshipRecord {
+  sheetRow?: number;
+  usuario: string;
+  contaId: string;
+  mlbId: string;
+  skuUpSeller: string;
+  tituloMl?: string;
+  tituloUpSeller?: string;
+  tipoVinculo?: string;
+  atualizadoEmBr?: string;
+}
+
+export interface UpSellerTitleSimilaritySuggestion {
+  sku: string;
+  titulo: string;
+  imagem: string;
+  custoCompra: number;
+  statusCusto: 'Com Custo' | 'Sem Custo';
+  estoqueAtual: number;
+  score: number;
+  motivosMatch: string[];
+}
+
+export function stripCatalogPrefixFromTitle(rawTitle: unknown): string {
+  return String(rawTitle ?? '')
+    .replace(/^\s*catalog\s*:\s*/i, '')
+    .trim();
+}
+
+export function parseStrictUpSellerDecimalCost(rawCost: unknown): {
+  custo: number | null;
+  statusCusto: 'Com Custo' | 'Sem Custo';
+} {
+  if (rawCost === null || rawCost === undefined) {
+    return { custo: null, statusCusto: 'Sem Custo' };
+  }
+  if (typeof rawCost === 'number') {
+    if (!Number.isFinite(rawCost) || rawCost <= 0) {
+      return { custo: null, statusCusto: 'Sem Custo' };
+    }
+    return { custo: Number(rawCost.toFixed(2)), statusCusto: 'Com Custo' };
+  }
+  const str = String(rawCost).replace(/\u00A0/g, ' ').trim();
+  if (
+    !str ||
+    /^[-—–]+$/.test(str) ||
+    /^(?:nan|n\/a|na|null|undefined|sem\s*custo)$/i.test(str)
+  ) {
+    return { custo: null, statusCusto: 'Sem Custo' };
+  }
+  const parsed = parseNumeroBR(str, NaN);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return { custo: null, statusCusto: 'Sem Custo' };
+  }
+  return { custo: Number(parsed.toFixed(2)), statusCusto: 'Com Custo' };
+}
+
+function normalizeExactUpSellerHeader(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/\u00A0/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function sanitizeImageHttpUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return s.startsWith('http://') ? `https://${s.slice(7)}` : s;
+  } catch {
+    return '';
+  }
+}
+
+export function parseUpSellerInventoryMatrix(
+  matrix: unknown[][],
+  usuario: string,
+  options?: { contaId?: string }
+): {
+  matchedExactUpSeller: boolean;
+  detectedHeaders: string[];
+  sheetKind: 'lista_estoque' | 'lista_kits' | 'generic';
+  items: InventoryImportDraft[];
+} {
+  const nonEmptyRows = matrix
+    .map((r) => (Array.isArray(r) ? r.map((c) => c ?? '') : []))
+    .filter((r) => r.some((c) => String(c).trim() !== ''));
+
+  if (nonEmptyRows.length === 0) {
+    return {
+      matchedExactUpSeller: false,
+      detectedHeaders: [],
+      sheetKind: 'generic',
+      items: [],
+    };
+  }
+
+  let headerIdx = -1;
+  let skuCol = -1;
+  let isKitSheet = false;
+  let tituloCol = -1;
+  let custoCol = -1;
+  let disponivelCol = -1;
+  let estoqueAtualCol = -1;
+  let imagemCol = -1;
+
+  for (let r = 0; r < Math.min(15, nonEmptyRows.length); r += 1) {
+    const normCells = nonEmptyRows[r].map(normalizeExactUpSellerHeader);
+    const idxKitSku = normCells.findIndex((h) => h === 'kit sku');
+    const idxSku = normCells.findIndex((h) => h === 'sku');
+    const candSkuCol = idxKitSku >= 0 ? idxKitSku : idxSku;
+    const candTituloCol = normCells.findIndex((h) => h === 'titulo');
+    const candCustoCol = normCells.findIndex((h) => h === 'custo medio');
+    const candDispCol = normCells.findIndex((h) => h === 'disponivel');
+    const candEstCol = normCells.findIndex((h) => h === 'estoque atual');
+    const candImgCol = normCells.findIndex((h) => h === 'imagem');
+
+    const hasCoreMatch =
+      candSkuCol >= 0 &&
+      (candCustoCol >= 0 ||
+        candDispCol >= 0 ||
+        candEstCol >= 0 ||
+        candTituloCol >= 0);
+
+    if (hasCoreMatch) {
+      headerIdx = r;
+      skuCol = candSkuCol;
+      isKitSheet = idxKitSku >= 0;
+      tituloCol = candTituloCol;
+      custoCol = candCustoCol;
+      disponivelCol = candDispCol;
+      estoqueAtualCol = candEstCol;
+      imagemCol = candImgCol;
+      break;
+    }
+  }
+
+  if (headerIdx < 0) {
+    return {
+      matchedExactUpSeller: false,
+      detectedHeaders: [],
+      sheetKind: 'generic',
+      items: [],
+    };
+  }
+
+  const headerRow = nonEmptyRows[headerIdx];
+  const detectedHeaders = headerRow.map((c) => String(c ?? '').trim());
+  const dataRows = nonEmptyRows.slice(headerIdx + 1);
+  const nowBr = new Date().toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const contaId = String(options?.contaId || '').trim();
+
+  const items: InventoryImportDraft[] = [];
+  for (const row of dataRows) {
+    const skuOriginal = String(row[skuCol] ?? '').trim();
+    if (!skuOriginal || /^(?:total|subtotal|soma(?:\s+geral)?|resumo)$/i.test(skuOriginal)) {
+      continue;
+    }
+
+    const rawTitle = tituloCol >= 0 ? String(row[tituloCol] ?? '').trim() : '';
+    const cleanedTitle = stripCatalogPrefixFromTitle(rawTitle);
+    if (cleanedTitle && /^(?:total|subtotal|soma(?:\s+geral)?|resumo)$/i.test(cleanedTitle)) {
+      continue;
+    }
+    const titulo = cleanedTitle || skuOriginal;
+
+    // Custo Médio do UpSeller já é o valor fechado do item/kit (nunca multiplicar por Unidades_Kit)
+    const rawCost = custoCol >= 0 ? row[custoCol] : '';
+    const parsedCost = parseStrictUpSellerDecimalCost(rawCost);
+    const custoCompra = parsedCost.custo ?? 0;
+
+    // Estoque: Disponível e Estoque Atual
+    const rawDisp = disponivelCol >= 0 ? String(row[disponivelCol] ?? '').trim() : '';
+    const rawEst = estoqueAtualCol >= 0 ? String(row[estoqueAtualCol] ?? '').trim() : '';
+    const hasDisp = rawDisp !== '' && rawDisp !== '-' && rawDisp !== '—';
+    const hasEst = rawEst !== '' && rawEst !== '-' && rawEst !== '—';
+    const estoqueSource = hasDisp ? row[disponivelCol] : hasEst ? row[estoqueAtualCol] : 0;
+    const estoqueAtual = Math.max(0, Math.round(parseNumeroBR(estoqueSource, 0)));
+
+    const imagem = imagemCol >= 0 ? sanitizeImageHttpUrl(row[imagemCol]) : '';
+    const inferred = identifyBrazilProductCategoryAndWeight(titulo, '');
+
+    items.push({
+      usuario,
+      contaId,
+      sku: skuOriginal,
+      titulo,
+      categoria: inferred.categoria as CompetitorCategoryName,
+      marketplace: 'Mercado Livre',
+      estoqueAtual,
+      custoCompra,
+      statusCusto: parsedCost.statusCusto,
+      pesoKg: inferred.pesoVolumetricoKg,
+      impostoPct: 6,
+      precoVendaAtual: 0,
+      url: '',
+      imagem,
+      atualizadoEmBr: nowBr,
+      providedFields: {
+        sku: true,
+        titulo: Boolean(cleanedTitle),
+        custoCompra: parsedCost.custo !== null,
+        explicitEmptyCost: custoCol >= 0 && parsedCost.custo === null,
+        estoqueAtual: hasDisp || hasEst,
+        imagem: Boolean(imagem),
+        contaId: Boolean(contaId),
+        marketplace: false,
+        categoria: false,
+        pesoKg: false,
+        impostoPct: false,
+        precoVendaAtual: false,
+        url: false,
+      },
+    });
+  }
+
+  return {
+    matchedExactUpSeller: true,
+    detectedHeaders,
+    sheetKind: isKitSheet ? 'lista_kits' : 'lista_estoque',
+    items,
+  };
+}
+
+const PT_SIMILARITY_STOPWORDS = new Set([
+  'de',
+  'da',
+  'do',
+  'dos',
+  'das',
+  'para',
+  'pra',
+  'com',
+  'sem',
+  'ao',
+  'aos',
+  'em',
+  'no',
+  'na',
+  'nos',
+  'nas',
+  'e',
+  'ou',
+  'o',
+  'a',
+  'os',
+  'as',
+  'um',
+  'uma',
+  'kit',
+  'combo',
+  'oferta',
+  'promocao',
+  'original',
+  'novo',
+  'nova',
+  'super',
+  'un',
+  'und',
+  'unid',
+  'unidade',
+  'unidades',
+  'sache',
+  'saches',
+  'pacote',
+  'pacotes',
+  'caixa',
+  'caixas',
+  'cx',
+  'catalog',
+]);
+
+interface ExtractedTitleSignals {
+  normalizedText: string;
+  tokens: string[];
+  tokenSet: Set<string>;
+  bigrams: Set<string>;
+  quantities: Set<number>;
+  weightsCanonical: Set<string>;
+}
+
+function extractTitleSimilaritySignals(
+  titleText: string,
+  skuText = ''
+): ExtractedTitleSignals {
+  const cleanTitle = stripCatalogPrefixFromTitle(titleText)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const cleanSku = String(skuText || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const combined = `${cleanTitle} ${cleanSku}`.trim();
+
+  const quantities = new Set<number>();
+  const qtyPatterns = [
+    /\b(\d{1,4})\s*(?:saches?|un|und|unid|unidades?|potes?|latas?|pacotes?|rolos?|tapetes?|folhas?|capsulas?|comprimidos?|doses?|frascos?|cx|caixas?)\b/gi,
+    /\b(?:kit|combo|pack|cx|caixa)\s*(?:c\/|com|de)?\s*(\d{1,4})\b/gi,
+    /\bc\/\s*(\d{1,4})\b/gi,
+    /\b[pk](?:it)?[-_]?(\d{1,4})\b/gi,
+    /(?:^|[-_\s])(\d{1,4})\s*x(?:\s|$)/gi,
+  ];
+  for (const re of qtyPatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(combined)) !== null) {
+      const q = Number(m[1]);
+      if (Number.isInteger(q) && q >= 2 && q <= 2000) {
+        quantities.add(q);
+      }
+    }
+  }
+
+  const weightsCanonical = new Set<string>();
+  const weightRe = /(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gramas?|ml|l|lt|litros?|cm|mm)\b/gi;
+  let wm: RegExpExecArray | null;
+  while ((wm = weightRe.exec(combined)) !== null) {
+    const val = Number(wm[1].replace(',', '.'));
+    if (!Number.isFinite(val) || val <= 0) continue;
+    const unit = wm[2].toLowerCase();
+    if (unit === 'kg') {
+      weightsCanonical.add(`${Math.round(val * 1000)}g`);
+    } else if (unit === 'g' || unit === 'gr' || unit.startsWith('grama')) {
+      weightsCanonical.add(`${Math.round(val)}g`);
+    } else if (unit === 'l' || unit === 'lt' || unit.startsWith('litro')) {
+      weightsCanonical.add(`${Math.round(val * 1000)}ml`);
+    } else if (unit === 'ml') {
+      weightsCanonical.add(`${Math.round(val)}ml`);
+    } else {
+      weightsCanonical.add(`${val}${unit}`);
+    }
+  }
+
+  const rawTokens = combined
+    .replace(/\b[pk](\d{1,4})\b/gi, '$1')
+    .split(/[^a-z0-9]+/)
+    .map((t) => t.trim())
+    .filter((t) => {
+      if (!t || t.length < 2) return false;
+      if (PT_SIMILARITY_STOPWORDS.has(t)) return false;
+      // Evita duplicar tokens de gramatura já comparados estruturalmente
+      if (/^\d+(?:g|kg|ml|l|cm|mm)$/.test(t)) return false;
+      return true;
+    });
+
+  const dedupedTokens: string[] = [];
+  const tokenSet = new Set<string>();
+  for (const t of rawTokens) {
+    if (!tokenSet.has(t)) {
+      tokenSet.add(t);
+      dedupedTokens.push(t);
+    }
+  }
+
+  const bigrams = new Set<string>();
+  for (let i = 0; i + 1 < rawTokens.length; i += 1) {
+    if (rawTokens[i] !== rawTokens[i + 1]) {
+      bigrams.add(`${rawTokens[i]} ${rawTokens[i + 1]}`);
+    }
+  }
+
+  return {
+    normalizedText: cleanTitle,
+    tokens: dedupedTokens,
+    tokenSet,
+    bigrams,
+    quantities,
+    weightsCanonical,
+  };
+}
+
+export function rankUpSellerSuggestionsForMlListing(params: {
+  mlTitle: string;
+  mlSku?: string;
+  upSellerItems: InventoryCostItem[];
+  limit?: number;
+}): UpSellerTitleSimilaritySuggestion[] {
+  const limit = Math.max(1, Math.min(10, params.limit ?? 3));
+  const mlSignals = extractTitleSimilaritySignals(params.mlTitle, params.mlSku || '');
+
+  const scored: UpSellerTitleSimilaritySuggestion[] = [];
+
+  for (const up of params.upSellerItems || []) {
+    const upCleanTitle = stripCatalogPrefixFromTitle(up.titulo || up.sku);
+    const upSignals = extractTitleSimilaritySignals(upCleanTitle, up.sku || '');
+    if (upSignals.tokens.length === 0 && upSignals.quantities.size === 0) continue;
+
+    const matchedTokens: string[] = [];
+    for (const tk of upSignals.tokens) {
+      if (mlSignals.tokenSet.has(tk)) {
+        matchedTokens.push(tk);
+      } else if (
+        tk.length >= 4 &&
+        mlSignals.tokens.some((mt) => mt.startsWith(tk) || tk.startsWith(mt))
+      ) {
+        matchedTokens.push(tk);
+      }
+    }
+
+    const nonNumericMatched = matchedTokens.filter((t) => !/^\d+$/.test(t));
+    const upRecall =
+      upSignals.tokens.length > 0
+        ? matchedTokens.length / upSignals.tokens.length
+        : 0;
+    const unionSize = new Set([...mlSignals.tokens, ...upSignals.tokens]).size;
+    const jaccard = unionSize > 0 ? matchedTokens.length / unionSize : 0;
+
+    let score = upRecall * 44 + jaccard * 18;
+    const motivosMatch: string[] = [];
+
+    // Comparação de quantidade de unidades / sachês (ex: 54 sachês -> P54)
+    let matchedQty: number | null = null;
+    for (const q of upSignals.quantities) {
+      if (mlSignals.quantities.has(q)) {
+        matchedQty = q;
+        break;
+      }
+    }
+    if (matchedQty !== null) {
+      score += 28;
+      motivosMatch.push(`${matchedQty} unid./sachês`);
+    } else if (upSignals.quantities.size > 0 && mlSignals.quantities.size > 0) {
+      score -= 16;
+    }
+
+    // Comparação de gramatura / litragem
+    let matchedWeight: string | null = null;
+    for (const w of upSignals.weightsCanonical) {
+      if (mlSignals.weightsCanonical.has(w)) {
+        matchedWeight = w;
+        break;
+      }
+    }
+    if (matchedWeight) {
+      score += 18;
+      motivosMatch.push(matchedWeight);
+    } else if (
+      upSignals.weightsCanonical.size > 0 &&
+      mlSignals.weightsCanonical.size > 0
+    ) {
+      score -= 10;
+    }
+
+    // Bigramas (marca/sabor adjacente, ex: "carne molho")
+    let bigramHits = 0;
+    for (const bg of upSignals.bigrams) {
+      if (mlSignals.bigrams.has(bg)) {
+        bigramHits += 1;
+      }
+    }
+    if (bigramHits > 0) {
+      score += Math.min(16, bigramHits * 8);
+    }
+
+    if (nonNumericMatched.length > 0) {
+      motivosMatch.push(`Palavras: ${nonNumericMatched.slice(0, 4).join(', ')}`);
+    }
+
+    // Exige pelo menos 1 sinal real (palavra não-numérica, quantidade ou peso)
+    if (
+      nonNumericMatched.length === 0 &&
+      matchedQty === null &&
+      matchedWeight === null
+    ) {
+      continue;
+    }
+
+    const boundedScore = Math.max(0, Math.min(99, Math.round(score)));
+    if (boundedScore <= 8) continue;
+
+    scored.push({
+      sku: up.sku,
+      titulo: upCleanTitle,
+      imagem: up.imagem || '',
+      custoCompra: up.custoCompra > 0 ? Number(up.custoCompra.toFixed(2)) : 0,
+      statusCusto: up.custoCompra > 0 ? 'Com Custo' : 'Sem Custo',
+      estoqueAtual: up.estoqueAtual,
+      score: boundedScore,
+      motivosMatch,
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.statusCusto !== b.statusCusto) {
+      return a.statusCusto === 'Com Custo' ? -1 : 1;
+    }
+    return a.titulo.length - b.titulo.length;
+  });
+
+  return scored.slice(0, limit);
+}
+
+export function matchMlListingWithUpSellerAndMap(params: {
+  contaId: string;
+  itemId: string;
+  sellerSku?: string;
+  mlTitle: string;
+  upSellerItems: InventoryCostItem[];
+  skuMapRelationships: SkuMapRelationshipRecord[];
+  upsellerSkuMap?: UpsellerSkuMapRow[];
+}): {
+  vinculado: boolean;
+  tipoVinculo: 'sku_exato' | 'vinculo_manual' | 'mapa_upseller' | 'sem_vinculo';
+  custoVinculado: InventoryCostItem | null;
+  sugestoes: UpSellerTitleSimilaritySuggestion[];
+} {
+  const itemMlbUpper = normalizeMlAdId(params.itemId) || params.itemId.trim().toUpperCase();
+  const sellerSkuNorm = normalizeSkuKey(params.sellerSku || '');
+  const contaNorm = String(params.contaId || '').trim().toLowerCase();
+  const invList = params.upSellerItems || [];
+
+  const findInvBySku = (skuKeyNorm: string): InventoryCostItem | undefined => {
+    if (!skuKeyNorm) return undefined;
+    const matches = invList.filter((inv) => normalizeSkuKey(inv.sku) === skuKeyNorm);
+    if (matches.length === 0) return undefined;
+    if (contaNorm) {
+      const sameConta = matches.find(
+        (m) => String(m.contaId || '').trim().toLowerCase() === contaNorm
+      );
+      if (sameConta) return sameConta;
+    }
+    return matches[0];
+  };
+
+  const relMatch = (params.skuMapRelationships || []).find(
+    (r) =>
+      normalizeMlAdId(r.mlbId) === itemMlbUpper &&
+      (!contaNorm || !r.contaId || r.contaId.trim().toLowerCase() === contaNorm)
+  );
+
+  // Caso o usuário tenha trocado manualmente um vínculo, respeita a escolha explícita
+  if (
+    relMatch &&
+    String(relMatch.tipoVinculo || '').toLowerCase() === 'troca_manual'
+  ) {
+    const manualInv = findInvBySku(normalizeSkuKey(relMatch.skuUpSeller));
+    if (manualInv) {
+      return {
+        vinculado: true,
+        tipoVinculo: 'vinculo_manual',
+        custoVinculado: manualInv,
+        sugestoes: [],
+      };
+    }
+  }
+
+  // 1) Primeiro por SKU exato (case-insensitive / trim / espaços normalizados)
+  if (sellerSkuNorm) {
+    const exactInv = findInvBySku(sellerSkuNorm);
+    if (exactInv) {
+      return {
+        vinculado: true,
+        tipoVinculo: 'sku_exato',
+        custoVinculado: exactInv,
+        sugestoes: [],
+      };
+    }
+  }
+
+  // 2) Depois por vínculo manual salvo na aba SKU_Map_Relationship (Usuario, Conta_ID, MLB_ID, SKU_UpSeller)
+  if (relMatch) {
+    const manualInv = findInvBySku(normalizeSkuKey(relMatch.skuUpSeller));
+    if (manualInv) {
+      return {
+        vinculado: true,
+        tipoVinculo: 'vinculo_manual',
+        custoVinculado: manualInv,
+        sugestoes: [],
+      };
+    }
+  }
+
+  // 3) Depois pelo Mapa_SKUs_UpSeller importado
+  for (const mapRow of params.upsellerSkuMap || []) {
+    const mapId = normalizeMlAdId(mapRow.idAnuncio) || '';
+    const mapSku = normalizeSkuKey(mapRow.sku);
+    const mapAdSku = normalizeSkuKey(mapRow.mapeadoSkuAnuncio);
+    const hitsId = itemMlbUpper && mapId === itemMlbUpper;
+    const hitsSku =
+      sellerSkuNorm && (mapSku === sellerSkuNorm || mapAdSku === sellerSkuNorm);
+    if (hitsId || hitsSku) {
+      const inv = findInvBySku(mapSku) || findInvBySku(mapAdSku);
+      if (inv) {
+        return {
+          vinculado: true,
+          tipoVinculo: 'mapa_upseller',
+          custoVinculado: inv,
+          sugestoes: [],
+        };
+      }
+    }
+  }
+
+  // 4) Sem vínculo automático -> retorna as 3 melhores sugestões por semelhança de título
+  const sugestoes = rankUpSellerSuggestionsForMlListing({
+    mlTitle: params.mlTitle,
+    mlSku: params.sellerSku,
+    upSellerItems: invList,
+    limit: 3,
+  });
+
+  return {
+    vinculado: false,
+    tipoVinculo: 'sem_vinculo',
+    custoVinculado: null,
+    sugestoes,
+  };
+}
+

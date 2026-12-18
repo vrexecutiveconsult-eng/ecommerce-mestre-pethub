@@ -153,6 +153,12 @@ export function InventoryProfitView({
     'todos' | 'vinculados' | 'sem_vinculo'
   >('todos');
   const [adsFilter, setAdsFilter] = useState<'todos' | AdsBoostChannel>('todos');
+  const [onlyWithoutCost, setOnlyWithoutCost] = useState(false);
+
+  // Edição inline de custo com lápis (✏️)
+  const [editingInlineItemId, setEditingInlineItemId] = useState<string | null>(null);
+  const [inlineCostInput, setInlineCostInput] = useState<string>('');
+  const [inlineSavingItemId, setInlineSavingItemId] = useState<string | null>(null);
 
   const [thermometerOverrides, setThermometerOverrides] = useState<
     InventoryThermometerOverride[]
@@ -238,9 +244,15 @@ export function InventoryProfitView({
     [inventoryItems, listings, catalogAudits, thermometerOverrides]
   );
 
+  const semCustoCount = useMemo(
+    () => insights.filter((r) => r.item.custoCompra <= 0).length,
+    [insights]
+  );
+
   const filteredInsights = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return insights.filter((row) => {
+      if (onlyWithoutCost && row.item.custoCompra > 0) return false;
       if (catalogFilter === 'vinculados' && !row.matchedInCatalog) return false;
       if (catalogFilter === 'sem_vinculo' && row.matchedInCatalog) return false;
       if (adsFilter !== 'todos' && row.canalRecomendadoAds !== adsFilter) {
@@ -254,7 +266,7 @@ export function InventoryProfitView({
         row.canalRecomendadoAds.toLowerCase().includes(q)
       );
     });
-  }, [insights, searchTerm, catalogFilter, adsFilter]);
+  }, [insights, searchTerm, catalogFilter, adsFilter, onlyWithoutCost]);
 
   const validFilteredIds = useMemo(
     () => filteredInsights.map((r) => r.item.id),
@@ -989,6 +1001,61 @@ export function InventoryProfitView({
       });
     } finally {
       setDeletingRow(null);
+    }
+  };
+
+  const handleSaveInlineCost = async (item: InventoryCostItem) => {
+    const parsedCost = parseNumeroBR(inlineCostInput, 0);
+    setInlineSavingItemId(item.id);
+    setFeedback(null);
+    try {
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        items?: InventoryCostItem[];
+        error?: string;
+      }>('/api/custos/manual', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        body: JSON.stringify({
+          sku: item.sku,
+          titulo: item.titulo,
+          custoCompra: parsedCost,
+          custoMedio: parsedCost,
+          estoqueAtual: item.estoqueAtual,
+          pesoKg: item.pesoKg,
+          impostoPct: item.impostoPct,
+          precoVendaAtual: item.precoVendaAtual,
+          categoria: item.categoria,
+          marketplace: item.marketplace,
+          url: item.url,
+          sheetRow: item.sheetRow,
+        }),
+      });
+      const data = res.data || {};
+      if (res.ok && Array.isArray(data.items)) {
+        onInventoryUpdated(data.items);
+        setEditingInlineItemId(null);
+        setFeedback({
+          type: 'ok',
+          text: `Custo do SKU "${item.sku}" atualizado para R$ ${parsedCost.toFixed(2)} e recalculado na hora!`,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          text: res.error || data.error || 'Falha ao salvar custo do item.',
+        });
+      }
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Erro de conexão ao salvar custo do item.',
+      });
+    } finally {
+      setInlineSavingItemId(null);
     }
   };
 
@@ -1846,6 +1913,20 @@ export function InventoryProfitView({
                 {kpis.channelCounts['Otimizar Oferta Antes'] || 0})
               </option>
             </select>
+
+            <button
+              type="button"
+              onClick={() => setOnlyWithoutCost((prev) => !prev)}
+              data-testid="filter-only-no-cost-btn"
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                onlyWithoutCost
+                  ? 'border-amber-400 bg-amber-500/25 text-amber-200 ring-1 ring-amber-400 shadow-sm'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+              }`}
+            >
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+              ⚠️ Apenas Sem Custo ({semCustoCount})
+            </button>
           </div>
         </div>
 
@@ -2136,9 +2217,81 @@ export function InventoryProfitView({
                     <div className="text-[11px] font-medium text-slate-400">
                       Custo Exato UpSeller, Peso &amp; Saldo
                     </div>
-                    <div className="font-tabular mt-1 text-sm font-bold text-emerald-300">
-                      Custo: {formatBrl(item.custoCompra)}{' '}
-                      <span className="font-normal text-slate-300">
+                    <div className="font-tabular mt-1 flex flex-wrap items-center gap-1.5 text-sm font-bold">
+                      <span className="text-slate-400 font-medium text-xs">Custo:</span>
+                      {editingInlineItemId === item.id ? (
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs text-slate-400">R$</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            autoFocus
+                            value={inlineCostInput}
+                            onChange={(e) => setInlineCostInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveInlineCost(item);
+                              } else if (e.key === 'Escape') {
+                                setEditingInlineItemId(null);
+                              }
+                            }}
+                            className="w-24 rounded border border-sky-400 bg-slate-900 px-1.5 py-0.5 text-xs text-white focus:outline-none"
+                            placeholder="0,00"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveInlineCost(item)}
+                            disabled={inlineSavingItemId === item.id}
+                            title="Confirmar (Enter)"
+                            className="rounded bg-emerald-500 p-1 text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                          >
+                            {inlineSavingItemId === item.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Check className="h-3 w-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingInlineItemId(null)}
+                            disabled={inlineSavingItemId === item.id}
+                            title="Cancelar (Esc)"
+                            className="rounded border border-slate-600 p-1 text-slate-400 hover:text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className={
+                              item.custoCompra > 0
+                                ? 'text-emerald-300'
+                                : 'text-amber-300 font-semibold text-xs'
+                            }
+                          >
+                            {item.custoCompra > 0
+                              ? formatBrl(item.custoCompra)
+                              : '⚠️ Sem Custo'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingInlineItemId(item.id);
+                              setInlineCostInput(
+                                item.custoCompra > 0 ? String(item.custoCompra) : ''
+                              );
+                            }}
+                            title="Editar custo rápido (✏️)"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300 transition"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      <span className="font-normal text-slate-300 text-xs">
                         · {item.pesoKg} kg ({Math.round(item.pesoKg * 1000)}g)
                       </span>
                     </div>

@@ -2512,6 +2512,7 @@ export default function App() {
                 onDeleteFavorite={handleDeleteFavorite}
                 onDeleteCatalog={handleDeleteCatalog}
                 onOpenAddModal={(mode) => openAddModal(mode || 'anuncio_unico')}
+                onInventoryUpdated={setInventoryItems}
               />
             )}
             {activeModule === 'ads' && (
