@@ -43,8 +43,10 @@ import {
   type RadarPlatformTab,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
+import { AdsExecutiveDashboard } from './AdsExecutiveDashboard';
 import type {
   MlAdsCampanhasResponse,
+  MlAdsPeriodKey,
   MlItemRealMetrics,
   MlMetricsPeriodKey,
   MlRealMetricsResponse,
@@ -238,7 +240,7 @@ export function MyStoreAdsView({
   mlRealMetrics = null,
   mlMetricsPeriod = '30d',
 }: MyStoreAdsViewProps) {
-  const [subTab, setSubTab] = useState<AdsSubTab>('meus_anuncios');
+  const [subTab, setSubTab] = useState<AdsSubTab>('gestao_campanhas');
 
   const [mlAnuncios, setMlAnuncios] = useState<MlItemRealMetrics[]>([]);
   const [mlAnunciosLoading, setMlAnunciosLoading] = useState(false);
@@ -250,7 +252,7 @@ export function MyStoreAdsView({
     text: string;
   } | null>(null);
 
-  const [campaignsPeriod, setCampaignsPeriod] = useState<'7d' | '15d' | '30d'>('30d');
+  const [campaignsPeriod, setCampaignsPeriod] = useState<MlAdsPeriodKey>('30d');
   const [campaignsData, setCampaignsData] = useState<MlAdsCampanhasResponse | null>(null);
   const [campaignsLoading, setCampaignsLoading] = useState(false);
   const [campaignsError, setCampaignsError] = useState('');
@@ -315,7 +317,7 @@ export function MyStoreAdsView({
   }, [authToken, selectedAccountId]);
 
   const fetchAdsCampaigns = useCallback(
-    async (force = false, overridePeriod?: '7d' | '15d' | '30d') => {
+    async (force = false, overridePeriod?: MlAdsPeriodKey) => {
       if (!authToken || !hasConnectedOAuth) {
         setCampaignsData(null);
         return;
@@ -1062,22 +1064,6 @@ export function MyStoreAdsView({
           <button
             type="button"
             role="tab"
-            aria-selected={subTab === 'meus_anuncios'}
-            onClick={() => setSubTab('meus_anuncios')}
-            data-testid="tab-ads-meus"
-            className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
-              subTab === 'meus_anuncios'
-                ? 'bg-sky-500 text-slate-950'
-                : 'border border-[#334155] bg-slate-900/70 text-slate-300 hover:border-sky-400/60 hover:text-white'
-            }`}
-          >
-            <Calculator className="h-4 w-4 shrink-0" />
-            Minha Loja &amp; Ads (ROAS Real)
-          </button>
-
-          <button
-            type="button"
-            role="tab"
             aria-selected={subTab === 'gestao_campanhas'}
             onClick={() => setSubTab('gestao_campanhas')}
             data-testid="tab-ads-campanhas"
@@ -1088,7 +1074,23 @@ export function MyStoreAdsView({
             }`}
           >
             <Rocket className="h-4 w-4 shrink-0" />
-            Gestão de Campanhas Ads ({campaignsData?.campanhas.length ?? 0})
+            Performance Executiva &amp; Ads ({campaignsData?.campanhas.length ?? 0})
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'meus_anuncios'}
+            onClick={() => setSubTab('meus_anuncios')}
+            data-testid="tab-ads-meus"
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+              subTab === 'meus_anuncios'
+                ? 'bg-sky-500 text-slate-950'
+                : 'border border-[#334155] bg-slate-900/70 text-slate-300 hover:border-sky-400/60 hover:text-white'
+            }`}
+          >
+            <Calculator className="h-4 w-4 shrink-0" />
+            Calculadora ROAS por Item
           </button>
 
           <button
@@ -1815,371 +1817,24 @@ export function MyStoreAdsView({
       )}
 
       {/* ================================================================= */}
-      {/* SUB-ABA 2: GESTÃO DE CAMPANHAS PRODUCT ADS (MERCADO LIVRE)        */}
+      {/* SUB-ABA 1: PERFORMANCE EXECUTIVA & GESTÃO PRODUCT ADS (ML + UPSELLER) */}
       {/* ================================================================= */}
-      {subTab === 'gestao_campanhas' && (() => {
-        const campanhas = campaignsData?.campanhas || [];
-        const allAdsItems = campaignsData?.adsItems || [];
-        const filteredAdsItems =
-          selectedCampaignFilter === 'todas'
-            ? allAdsItems
-            : allAdsItems.filter(
-                (it) =>
-                  it.campaignId === selectedCampaignFilter ||
-                  it.campaignName === selectedCampaignFilter
-              );
-        const novaCamp = campaignsData?.novaCampanhaSugerida || null;
-        const activeCampaignSummary =
-          selectedCampaignFilter !== 'todas'
-            ? campanhas.find((c) => c.id === selectedCampaignFilter) || null
-            : null;
-
-        return (
-          <div className="space-y-6" data-testid="gestao-campanhas-ads-panel">
-            <div className="glass-card rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-base font-bold text-slate-100">
-                      Gestão de Campanhas Product Ads — Mercado Livre
-                    </h2>
-                    <DataOriginBadge origin="leitura_direta" detail="Product Ads API" />
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    Inspecione cada campanha real, analise Investimento, Cliques, Vendas, ROAS, ACOS e TACOS e veja decisões automáticas por item.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/80 p-1">
-                    {(['7d', '15d', '30d'] as const).map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => {
-                          setCampaignsPeriod(p);
-                          void fetchAdsCampaigns(false, p);
-                        }}
-                        className={`min-h-[30px] rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                          campaignsPeriod === p
-                            ? 'bg-sky-500 text-slate-950'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-
-                  {hasConnectedOAuth && (
-                    <button
-                      type="button"
-                      disabled={campaignsLoading}
-                      onClick={() => void fetchAdsCampaigns(true)}
-                      className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${campaignsLoading ? 'animate-spin' : ''}`} />
-                      {campaignsLoading ? 'Consultando Ads...' : '🔄 Atualizar Campanhas'}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {!hasConnectedOAuth ? (
-                <div className="rounded-xl border border-dashed border-[#334155] bg-slate-900/60 p-8 text-center">
-                  <Rocket className="mx-auto h-8 w-8 text-emerald-400" />
-                  <h3 className="mt-2 text-sm font-bold text-slate-100">
-                    Conecte sua conta do Mercado Livre para gerenciar Product Ads
-                  </h3>
-                  <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
-                    Após conectar o OAuth no topo da página, suas campanhas reais do Mercado Livre Ads serão exibidas aqui com ROAS, ACOS, TACOS e decisões por anúncio.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {/* KPIs Consolidados das Campanhas */}
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                      <div className="text-[11px] text-slate-400">Investimento Ads</div>
-                      <div className="font-tabular mt-1 text-base font-bold text-amber-300">
-                        {formatBrl(
-                          activeCampaignSummary?.gasto ?? campaignsData?.totais.gastoTotalAds ?? 0
-                        )}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                      <div className="text-[11px] text-slate-400">Cliques</div>
-                      <div className="font-tabular mt-1 text-base font-bold text-sky-300">
-                        {(
-                          activeCampaignSummary?.cliques ?? campaignsData?.totais.cliquesTotais ?? 0
-                        ).toLocaleString('pt-BR')}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                      <div className="text-[11px] text-slate-400">Receita Ads</div>
-                      <div className="font-tabular mt-1 text-base font-bold text-emerald-400">
-                        {formatBrl(
-                          activeCampaignSummary?.receita_atribuida ??
-                            campaignsData?.totais.receitaAtribuidaAds ??
-                            0
-                        )}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                      <div className="text-[11px] text-slate-400">ROAS Real</div>
-                      <div className="font-tabular mt-1 text-base font-bold text-emerald-300">
-                        {(activeCampaignSummary?.roas_real ?? campaignsData?.totais.roasRealGeral) !==
-                        null
-                          ? `${(
-                              activeCampaignSummary?.roas_real ??
-                              campaignsData?.totais.roasRealGeral ??
-                              0
-                            ).toFixed(2)}x`
-                          : '—'}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                      <div className="text-[11px] text-slate-400">ACOS Real</div>
-                      <div className="font-tabular mt-1 text-base font-bold text-sky-300">
-                        {(activeCampaignSummary?.acos_real ?? campaignsData?.totais.acosRealGeral) !==
-                        null
-                          ? `${(
-                              activeCampaignSummary?.acos_real ??
-                              campaignsData?.totais.acosRealGeral ??
-                              0
-                            ).toFixed(1)}%`
-                          : '—'}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                      <div className="text-[11px] text-slate-400">TACOS Real</div>
-                      <div className="font-tabular mt-1 text-base font-bold text-slate-100">
-                        {campaignsData?.totais.tacosPct !== null &&
-                        campaignsData?.totais.tacosPct !== undefined
-                          ? `${campaignsData.totais.tacosPct.toFixed(1)}%`
-                          : '—'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Filtro por Campanha */}
-                  <div className="flex flex-col gap-3 border-t border-[#334155]/70 pt-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex flex-1 flex-wrap items-center gap-2">
-                      <label
-                        htmlFor="campaign-filter-select"
-                        className="text-xs font-semibold text-slate-300"
-                      >
-                        Filtrar por Campanha:
-                      </label>
-                      <select
-                        id="campaign-filter-select"
-                        value={selectedCampaignFilter}
-                        onChange={(e) => setSelectedCampaignFilter(e.target.value)}
-                        className="min-h-[38px] min-w-[260px] rounded-xl border border-[#334155] bg-slate-900/85 px-3 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
-                      >
-                        <option value="todas">
-                          Todas as Campanhas ({campanhas.length} campanhas · {allAdsItems.length} itens)
-                        </option>
-                        {campanhas.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.nome} ({c.status} · Invest: {formatBrl(c.gasto)})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <a
-                      href={campaignsData?.linkPainelAds || 'https://www.mercadolivre.com.br/publicidade'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 whitespace-nowrap"
-                    >
-                      Gerenciar no ML Ads ↗
-                    </a>
-                  </div>
-                </>
-              )}
-
-              {campaignsError && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                  {campaignsError}
-                </div>
-              )}
-
-              {campaignsData?.warnings && campaignsData.warnings.length > 0 && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200">
-                  {campaignsData.warnings.join(' · ')}
-                </div>
-              )}
-            </div>
-
-            {/* Card Sugestão de Nova Campanha */}
-            {hasConnectedOAuth && novaCamp && (
-              <div
-                className="glass-card rounded-2xl border border-emerald-500/40 bg-emerald-500/[0.04] p-5 space-y-4"
-                data-testid="nova-campanha-sugerida-card"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                      ✨ Sugestão de Nova Campanha
-                    </span>
-                    <h3 className="font-display mt-1.5 text-base font-bold text-slate-100">
-                      {novaCamp.nomeSugerido}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-300">{novaCamp.motivo}</p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div className="font-tabular text-right text-xs">
-                      <div className="text-slate-400">ROAS Objetivo</div>
-                      <div className="text-base font-bold text-sky-300">
-                        {novaCamp.roasObjetivo ? `${novaCamp.roasObjetivo.toFixed(2)}x` : '—'}
-                      </div>
-                    </div>
-                    <div className="font-tabular text-right text-xs">
-                      <div className="text-slate-400">Orçamento Diário</div>
-                      <div className="text-base font-bold text-amber-300">
-                        {formatBrl(novaCamp.orcamentoDiario)}/dia
-                      </div>
-                    </div>
-                    <a
-                      href={novaCamp.linkPainelAds || 'https://www.mercadolivre.com.br/publicidade'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 whitespace-nowrap"
-                    >
-                      Abrir Campanha no ML ↗
-                    </a>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {novaCamp.anunciosRecomendados.map((rec) => (
-                    <div
-                      key={rec.itemId}
-                      className="flex items-center gap-3 rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3"
-                    >
-                      <AdsThumbnail src={rec.thumbnail} alt={rec.titulo} sizeClass="h-11 w-11" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-semibold text-slate-100">
-                          {rec.titulo}
-                        </div>
-                        <div className="font-tabular mt-0.5 text-[11px] text-slate-400">
-                          ROAS {rec.roasObjetivo.toFixed(2)}x · {formatBrl(rec.orcamentoSugerido)}/dia
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Tabela de Itens nas Campanhas + Decisões 📈 Escalar / 🔄 Migrar / 🛑 Retirar */}
-            {hasConnectedOAuth && (
-              <div className="glass-card overflow-hidden rounded-2xl">
-                {campaignsLoading && filteredAdsItems.length === 0 ? (
-                  <div className="flex items-center justify-center gap-2 p-10 text-xs text-slate-300">
-                    <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-                    Carregando anúncios e métricas das campanhas...
-                  </div>
-                ) : filteredAdsItems.length === 0 ? (
-                  <div className="p-10 text-center text-xs text-slate-400">
-                    Nenhum anúncio ativo encontrado dentro das campanhas selecionadas neste período.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[1040px] border-collapse text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-[#334155] bg-slate-900/70 text-slate-400">
-                          <th className="py-3 pl-4 pr-3 font-semibold">Anúncio &amp; Campanha</th>
-                          <th className="px-3 py-3 text-right font-semibold">Investimento</th>
-                          <th className="px-3 py-3 text-right font-semibold">Cliques</th>
-                          <th className="px-3 py-3 text-right font-semibold">Vendas / Receita</th>
-                          <th className="px-3 py-3 text-right font-semibold">ROAS / ACOS</th>
-                          <th className="px-3 py-3 text-right font-semibold">TACOS Real</th>
-                          <th className="py-3 pl-3 pr-4 text-right font-semibold">Decisão Automática</th>
-                        </tr>
-                      </thead>
-                      <tbody className="font-tabular divide-y divide-[#334155]/60 text-slate-200">
-                        {filteredAdsItems.map((ad) => {
-                          const decBadge =
-                            ad.decisao === 'Escalar'
-                              ? {
-                                  label: '📈 Escalar',
-                                  cls: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300',
-                                }
-                              : ad.decisao === 'Migrar de Campanha'
-                                ? {
-                                    label: '🔄 Migrar de Campanha',
-                                    cls: 'border-amber-500/45 bg-amber-500/15 text-amber-200',
-                                  }
-                                : {
-                                    label: '🛑 Retirar da Campanha',
-                                    cls: 'border-rose-500/45 bg-rose-500/15 text-rose-300',
-                                  };
-                          return (
-                            <tr key={`${ad.campaignId}-${ad.itemId}`} className="hover:bg-slate-800/35">
-                              <td className="max-w-sm py-3 pl-4 pr-3 font-sans">
-                                <div className="flex items-start gap-2.5">
-                                  <AdsThumbnail src={ad.thumbnail} alt={ad.titulo} sizeClass="h-11 w-11" />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="line-clamp-2 font-semibold text-slate-100">
-                                      {ad.titulo}
-                                    </div>
-                                    <div className="mt-0.5 text-[11px] text-slate-400">
-                                      <span className="font-mono text-sky-300">{ad.sellerSku || ad.itemId}</span> ·{' '}
-                                      <span>{ad.campaignName}</span>
-                                    </div>
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="px-3 py-3 text-right font-semibold text-amber-300 whitespace-nowrap">
-                                {formatBrl(ad.investimento)}
-                              </td>
-                              <td className="px-3 py-3 text-right text-sky-300 whitespace-nowrap">
-                                {ad.cliques.toLocaleString('pt-BR')}
-                              </td>
-                              <td className="px-3 py-3 text-right whitespace-nowrap">
-                                <div className="font-bold text-emerald-400">{ad.vendas} un.</div>
-                                <div className="text-[11px] text-slate-400">
-                                  {formatBrl(ad.receitaAds)}
-                                </div>
-                              </td>
-                              <td className="px-3 py-3 text-right whitespace-nowrap">
-                                <div className="font-bold text-slate-100">
-                                  {ad.roasReal !== null ? `${ad.roasReal.toFixed(2)}x` : '—'}
-                                </div>
-                                <div className="text-[11px] text-slate-400">
-                                  ACOS: {ad.acosReal !== null ? `${ad.acosReal.toFixed(1)}%` : '—'}
-                                </div>
-                              </td>
-                              <td className="px-3 py-3 text-right font-semibold text-slate-200 whitespace-nowrap">
-                                {ad.tacosReal !== null ? `${ad.tacosReal.toFixed(1)}%` : '—'}
-                              </td>
-                              <td className="py-3 pl-3 pr-4 text-right font-sans">
-                                <span
-                                  title={ad.motivoDecisao}
-                                  className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${decBadge.cls}`}
-                                >
-                                  {decBadge.label}
-                                </span>
-                                <div className="mt-1 max-w-[210px] ml-auto truncate text-[10px] text-slate-400" title={ad.motivoDecisao}>
-                                  {ad.motivoDecisao}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      {subTab === 'gestao_campanhas' && (
+        <AdsExecutiveDashboard
+          hasConnectedOAuth={hasConnectedOAuth}
+          campaignsData={campaignsData}
+          campaignsLoading={campaignsLoading}
+          campaignsError={campaignsError}
+          campaignsPeriod={campaignsPeriod}
+          selectedCampaignFilter={selectedCampaignFilter}
+          onChangePeriod={(p) => {
+            setCampaignsPeriod(p);
+            void fetchAdsCampaigns(false, p);
+          }}
+          onRefresh={() => void fetchAdsCampaigns(true)}
+          onChangeCampaignFilter={setSelectedCampaignFilter}
+        />
+      )}
 
       {/* ================================================================= */}
       {/* SUB-ABA 2: ANÁLISE DE CONCORRÊNCIA & ADS (4 ENTRADAS)            */}
@@ -2516,7 +2171,7 @@ export function MyStoreAdsView({
                               {it.vendedor} · {it.marketplace}
                             </div>
                             <div className="mt-0.5 text-[11px] text-sky-300/90">
-                              {it.categoria || 'Geral Brasil'} ·{' '}
+                              {it.categoria || 'Categoria não informada'} ·{' '}
                               {it.tipoAnuncio || 'Clássico'} (
                               {(it.comissaoPct ?? 12).toFixed(1)}%
                               {(it.taxaFixa ?? 0) > 0

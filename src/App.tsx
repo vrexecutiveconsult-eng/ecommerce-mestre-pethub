@@ -2610,6 +2610,13 @@ export default function App() {
                 catalogAudits={scopedCatalogAudits}
                 onInventoryUpdated={setInventoryItems}
                 onProfitTargetUpdated={setProfitTarget}
+                selectedAccountId={selectedAccountId}
+                hasConnectedOAuth={hasConnectedOAuth}
+                mlRealMetrics={mlRealMetrics}
+                onRefreshMlMetrics={() => {
+                  void fetchMlRealMetrics(authSession, { force: true });
+                  void fetchMlResumoPeriodo(authSession, { force: true });
+                }}
                 onSendToPricing={(prefill) => {
                   setPricePrefill(prefill);
                   setActiveModule('precificar');

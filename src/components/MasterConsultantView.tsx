@@ -103,7 +103,7 @@ export function MasterConsultantView({
   const [infoMsg, setInfoMsg] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lastModelLabel, setLastModelLabel] = useState(
-    'gemini-2.5-flash-lite (Grátis)'
+    'gemini-3.5-flash-lite (Grátis)'
   );
   const [lastOrigin, setLastOrigin] = useState<DataOriginType>('estimativa');
 

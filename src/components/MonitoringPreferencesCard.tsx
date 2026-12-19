@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { RotateCcw, Save, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { RotateCcw, Save, Search, SlidersHorizontal, Wand2 } from 'lucide-react';
 import {
   DEFAULT_MONITORING_PREFERENCES,
   formatBrl,
@@ -60,6 +60,9 @@ export function MonitoringPreferencesCard({
     Record<string, DraftListingRule>
   >(() => buildDraftRules(listings, priceBandRules));
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [bulkPctBand, setBulkPctBand] = useState('5');
+  const [bulkCriticalStock, setBulkCriticalStock] = useState('5');
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -67,6 +70,9 @@ export function MonitoringPreferencesCard({
 
   useEffect(() => {
     setDraftRules((prev) => {
+      if (!hasUnsavedChanges) {
+        return buildDraftRules(listings, priceBandRules);
+      }
       const next = { ...prev };
       for (const item of listings) {
         if (!next[item.id]) {
@@ -82,7 +88,60 @@ export function MonitoringPreferencesCard({
       }
       return next;
     });
-  }, [listings, priceBandRules]);
+  }, [listings, priceBandRules, hasUnsavedChanges]);
+
+  const filteredRuleListings = useMemo(() => {
+    const q = ruleSearch.trim().toLowerCase();
+    if (!q) return listings;
+    return listings.filter(
+      (item) =>
+        item.titulo.toLowerCase().includes(q) ||
+        item.grupoProduto.toLowerCase().includes(q) ||
+        String(item.sellerSku || '').toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q)
+    );
+  }, [listings, ruleSearch]);
+
+  const handleApplyBulkCustomLimits = () => {
+    const pct = Number(bulkPctBand);
+    const stock = Number(bulkCriticalStock);
+    if (!Number.isFinite(pct) || pct <= 0 || pct >= 90) {
+      setFeedback({
+        type: 'error',
+        text: 'Informe um percentual válido entre 1% e 89% para gerar faixas personalizadas.',
+      });
+      return;
+    }
+    if (!Number.isFinite(stock) || stock < 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Informe um limite de estoque crítico válido (0 ou maior).',
+      });
+      return;
+    }
+    const targetItems =
+      filteredRuleListings.length > 0 ? filteredRuleListings : listings;
+    setDraftRules((prev) => {
+      const next = { ...prev };
+      for (const item of targetItems) {
+        if (item.preco <= 0) continue;
+        const minP = Number((item.preco * (1 - pct / 100)).toFixed(2));
+        const maxP = Number((item.preco * (1 + pct / 100)).toFixed(2));
+        next[item.id] = {
+          criticalStock: String(Math.round(stock)),
+          minPrice: String(minP),
+          maxPrice: String(maxP),
+          enabled: true,
+        };
+      }
+      return next;
+    });
+    setHasUnsavedChanges(true);
+    setFeedback({
+      type: 'success',
+      text: `Limites personalizados (±${pct}% do preço atual e estoque crítico ≤ ${Math.round(stock)} un.) aplicados em ${targetItems.length} anúncio(s). Clique em Salvar Preferências para confirmar.`,
+    });
+  };
 
   const updatePreference = <K extends keyof MonitoringPreferences>(
     key: K,
@@ -268,7 +327,7 @@ export function MonitoringPreferencesCard({
       </div>
 
       {/* Parâmetros Globais de Concorrência */}
-      <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <label
             htmlFor="pref-limite-estoque"
@@ -337,11 +396,34 @@ export function MonitoringPreferencesCard({
             className="font-tabular min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
           />
         </div>
+
+        <div>
+          <label
+            htmlFor="pref-margem-minima"
+            className="mb-1.5 block text-xs font-medium text-slate-400"
+          >
+            Margem mínima de alerta (%)
+          </label>
+          <input
+            id="pref-margem-minima"
+            type="number"
+            min={0}
+            step={0.5}
+            value={preferences.margemMinimaAlertaPct ?? 12}
+            onChange={(e) =>
+              updatePreference(
+                'margemMinimaAlertaPct',
+                Math.max(0, Number(e.target.value))
+              )
+            }
+            className="font-tabular min-h-[40px] w-full rounded-xl border border-[#334155] bg-slate-900/80 px-3.5 text-sm text-slate-100 focus:border-sky-400 focus:outline-none"
+          />
+        </div>
       </div>
 
       <fieldset
         disabled={!preferences.ativoGeral}
-        className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 disabled:opacity-50"
+        className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 disabled:opacity-50"
       >
         <legend className="sr-only">Gatilhos de disparo de alerta</legend>
         <label className="flex min-h-[42px] cursor-pointer items-center gap-2.5 rounded-xl border border-[#334155] bg-slate-900/60 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-400/50">
@@ -403,6 +485,21 @@ export function MonitoringPreferencesCard({
           />
           <span>Desvantagem FULL / Catálogo</span>
         </label>
+
+        <label className="flex min-h-[42px] cursor-pointer items-center gap-2.5 rounded-xl border border-[#334155] bg-slate-900/60 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-400/50">
+          <input
+            id="pref-alerta-margem"
+            type="checkbox"
+            checked={Boolean(preferences.alertaMargemMinima)}
+            onChange={(e) =>
+              updatePreference('alertaMargemMinima', e.target.checked)
+            }
+            className="h-4 w-4 rounded border-[#334155] bg-slate-900 accent-sky-400"
+          />
+          <span>
+            Margem abaixo de {(sanitizedPreview.margemMinimaAlertaPct ?? 12).toFixed(1)}%
+          </span>
+        </label>
       </fieldset>
 
       {/* Regras Individuais por Anúncio: Estoque Crítico e Faixa de Preço Ideal */}
@@ -410,12 +507,11 @@ export function MonitoringPreferencesCard({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-sm font-semibold text-slate-100">
-              Estoque Crítico e Faixa de Preço Ideal por Anúncio
+              Limites Personalizados: Estoque Crítico e Faixa de Preço Ideal por Anúncio
             </h3>
             <p className="text-xs text-slate-400">
-              Os valores abaixo são usados por{' '}
-              <code className="text-sky-300">evaluatePriceAlerts</code> para
-              refinar notificações de preço e ruptura.
+              Defina limites individuais (ou aplique uma faixa personalizada em lote) para
+              refinar alertas de preço, margem e ruptura.
             </p>
           </div>
           <span className="font-tabular text-xs font-medium text-amber-300">
@@ -426,8 +522,60 @@ export function MonitoringPreferencesCard({
           </span>
         </div>
 
+        {listings.length > 0 && (
+          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-[#334155]/70 bg-slate-950/50 p-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={ruleSearch}
+                onChange={(e) => setRuleSearch(e.target.value)}
+                placeholder="Filtrar anúncio por título, SKU ou grupo..."
+                className="min-h-[36px] w-full rounded-lg border border-[#334155] bg-slate-900/80 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-400 font-medium">Aplicar lote:</span>
+              <label className="inline-flex items-center gap-1.5 text-slate-300">
+                <span>Faixa &plusmn;</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={89}
+                  step={0.5}
+                  value={bulkPctBand}
+                  onChange={(e) => setBulkPctBand(e.target.value)}
+                  className="font-tabular w-16 rounded-lg border border-[#334155] bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+                <span>%</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-slate-300">
+                <span>Est. crítico:</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={bulkCriticalStock}
+                  onChange={(e) => setBulkCriticalStock(e.target.value)}
+                  className="font-tabular w-16 rounded-lg border border-[#334155] bg-slate-900 px-2 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+                <span>un.</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleApplyBulkCustomLimits}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25 whitespace-nowrap"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                Aplicar nos Visíveis ({filteredRuleListings.length})
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-3">
-          {listings.map((item) => {
+          {filteredRuleListings.map((item) => {
             const draft = draftRules[item.id] ?? {
               criticalStock:
                 priceBandRules[item.id]?.criticalStock != null

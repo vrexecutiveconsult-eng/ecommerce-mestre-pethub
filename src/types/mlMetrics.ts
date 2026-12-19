@@ -33,6 +33,7 @@ export interface MlItemRealMetrics {
   fotos: number;
   full: boolean;
   catalogo: boolean;
+  catalogProductId?: string;
   tipoAnuncio: 'Clássico' | 'Premium';
   listingTypeId: string;
   categoryId: string;
@@ -49,9 +50,20 @@ export interface MlItemRealMetrics {
   custo_real?: number | null;
   margem_real?: number | null;
   lucro_liquido?: number | null;
+  lucro_liquido_antes_gastos?: number | null;
+  gastos?: number;
+  gasto_operacional_rateado?: number;
+  preco_ideal?: number | null;
+  atinge_meta?: boolean;
+  em_prejuizo?: boolean;
   status_custo?: 'Com Custo' | 'Sem Custo';
   acos_ideal?: number | null;
   roas_objetivo?: number | null;
+  vendas30d?: number;
+  giroDiarioReal?: number;
+  diasCobertura?: number | null;
+  alertaCobertura?: StockCoverageStatus;
+  sugestaoRecompra30d?: number;
   origemDados: 'leitura_direta';
   seloOrigem: '🟢 Leitura Direta';
 }
@@ -206,10 +218,18 @@ export interface MlPromocaoRealItem {
   frete: number;
   imposto_valor: number;
   custo_real: number | null;
+  gastos?: number;
+  gasto_operacional_rateado?: number;
   lucro_liquido: number | null;
+  lucro_liquido_antes_gastos?: number | null;
   margem_real: number | null;
   lucro_preco_atual: number | null;
   margem_preco_atual: number | null;
+  preco_ideal?: number | null;
+  atinge_meta?: boolean;
+  em_prejuizo?: boolean;
+  meta_lucro_label?: string | null;
+  fonte_promocao?: 'seller_promotions' | 'vitrine_original_price';
   status_custo: 'Com Custo' | 'Sem Custo';
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
 }
@@ -222,6 +242,8 @@ export interface MlPromocoesResponse {
   cacheHit: boolean;
   cacheTtlMinutos: number;
   atualizadoEmBr?: string;
+  gastosMensaisTotais?: number;
+  metaLucro?: { tipo: 'pct' | 'brl'; valor: number } | null;
   campanhasUsuario: Array<{
     contaId: string;
     nomeConta: string;
@@ -241,11 +263,82 @@ export interface MlPromocoesResponse {
     totalSemCusto: number;
     totalLucroPositivo: number;
     totalPrejuizo?: number;
+    totalEmPrejuizoOuAbaixoMeta?: number;
   };
   aviso_permissao?: string | null;
   permissionError?: boolean;
   message?: string;
 }
+
+export interface OperationalExpenseRecord {
+  id: string;
+  usuario: string;
+  contaId: string;
+  tipoGasto: string;
+  valorMensal: number;
+  dataCriacao: string;
+}
+
+export interface OperationalExpensesResponse {
+  ok: boolean;
+  contaId: string;
+  totalMensal: number;
+  gastos: OperationalExpenseRecord[];
+  message?: string;
+  error?: string;
+}
+
+export interface MlProfitDiagnosisRecommendation {
+  acaoPrincipal: string;
+  tipoAcao:
+    | 'ajustar_preco'
+    | 'sair_promocao'
+    | 'criar_kit'
+    | 'escalar_ads'
+    | 'otimizar_conversao'
+    | 'cadastrar_custo';
+  precoSugerido: number | null;
+  diagnosticoCurto: string;
+  passosPraticos: string[];
+  impactoEstimado: string;
+}
+
+export interface MlProfitDiagnosisResponse {
+  ok: boolean;
+  origemDados: 'leitura_direta';
+  modelUsed: string;
+  itemId: string;
+  dadosReais: {
+    itemId: string;
+    titulo: string;
+    sellerSku: string;
+    contaId: string;
+    precoAtual: number;
+    precoOriginal: number;
+    precoPromocional: number | null;
+    promocaoAtiva: boolean;
+    promocaoNome: string | null;
+    custoUpSeller: number | null;
+    tarifaMl: number;
+    frete: number;
+    impostoValor: number;
+    gastoOperacionalRateado: number;
+    lucroLiquidoAtual: number | null;
+    margemRealAtualPct: number | null;
+    lucroLiquidoPromocao: number | null;
+    margemRealPromocaoPct: number | null;
+    precoIdealParaMeta: number | null;
+    metaLucroLabel: string;
+    vendasReais30d: number;
+    visitasReais30d: number;
+    taxaConversao30dPct: number;
+    estoqueAtual: number;
+  };
+  recomendacao: MlProfitDiagnosisRecommendation;
+  error?: string;
+}
+
+export type MlAdsPeriodKey = '7d' | '14d' | '30d' | '90d';
 
 export interface MlAdsCampaignDetail {
   id: string;
@@ -288,12 +381,90 @@ export interface MlAdsCampanhaItemPerformance {
   roasReal: number | null;
   acosReal: number | null;
   tacosReal: number | null;
+  ctr: number | null;
+  cvr: number | null;
+  cpc: number | null;
+  cpa: number | null;
+  ticketMedio: number | null;
   margemReal: number | null;
   roasObjetivo: number | null;
   acosMaximo: number | null;
+  custoUnitario: number | null;
+  custoTotal: number | null;
+  tarifasFreteTotal: number | null;
+  impostosTotal: number | null;
+  lucroLiquidoAds: number | null;
+  investimentoAnterior?: number;
+  receitaAdsAnterior?: number;
+  vendasAnterior?: number;
+  acosAnterior?: number | null;
   status_custo: 'Com Custo' | 'Sem Custo';
   decisao: 'Escalar' | 'Migrar de Campanha' | 'Retirar da Campanha';
   motivoDecisao: string;
+}
+
+export interface MlAdsDailyPoint {
+  dateKeyBr: string;
+  dataBr: string;
+  investido: number;
+  receitaAds: number;
+  cliques: number;
+  impressoes: number;
+  vendasAds: number;
+  acosPct: number | null;
+  roas: number | null;
+}
+
+export interface MlAdsPeriodAggregateMetrics {
+  investido: number;
+  receitaAds: number;
+  roas: number | null;
+  acos: number | null;
+  tacos: number | null;
+  vendasAds: number;
+  cliques: number;
+  impressoes: number;
+  faturamentoTotalConta: number;
+  ctr: number | null;
+  cvr: number | null;
+  cpc: number | null;
+  cpa: number | null;
+  ticketMedioAds: number | null;
+  participacaoAdsPct: number | null;
+}
+
+export interface MlAdsExecutiveComparison {
+  atual: MlAdsPeriodAggregateMetrics;
+  anterior: MlAdsPeriodAggregateMetrics;
+  variacaoPct: {
+    investido: number | null;
+    receitaAds: number | null;
+    roas: number | null;
+    acos: number | null;
+    tacos: number | null;
+    vendasAds: number | null;
+    ctr: number | null;
+    cvr: number | null;
+    cpc: number | null;
+    cpa: number | null;
+    ticketMedioAds: number | null;
+    participacaoAdsPct: number | null;
+  };
+}
+
+export interface MlAdsRoiRealBreakdown {
+  receitaAnalisada: number;
+  receitaTotalAds: number;
+  investimentoTotalAds: number;
+  investimentoItensComCusto: number;
+  custosUpSeller: number;
+  impostos: number;
+  tarifasFreteMl: number;
+  lucroLiquidoReal: number;
+  retornoPorRealInvestido: number | null;
+  itensComCustoCount: number;
+  itensSemCustoCount: number;
+  coberturaCustoPct: number;
 }
 
 export interface MlAdsCampanhasResponse {
@@ -306,10 +477,15 @@ export interface MlAdsCampanhasResponse {
   periodo?: string;
   dateFrom?: string;
   dateTo?: string;
+  prevDateFrom?: string;
+  prevDateTo?: string;
   atualizadoEmBr?: string;
   linkPainelAds?: string;
   campanhas: MlAdsCampaignDetail[];
   adsItems?: MlAdsCampanhaItemPerformance[];
+  serieDiaria?: MlAdsDailyPoint[];
+  resumoExecutivo?: MlAdsExecutiveComparison;
+  roiReal?: MlAdsRoiRealBreakdown;
   sugestoesCampanhas: Array<Record<string, unknown>>;
   novaCampanhaSugerida?: {
     nomeSugerido: string;
@@ -334,6 +510,7 @@ export interface MlAdsCampanhasResponse {
     impressoesTotais: number;
     receitaAtribuidaAds: number;
     faturamentoTotalConta: number;
+    vendasAdsTotais?: number;
     roasRealGeral: number | null;
     acosRealGeral: number | null;
     tacosPct: number | null;
@@ -406,6 +583,8 @@ export interface MlOfficialItemDetailPayload {
   status: string;
   permalink: string;
   categoryId: string;
+  categoryName?: string;
+  categoryPath?: string;
   listingTypeId: string;
   tipoAnuncio: 'Clássico' | 'Premium';
   catalogListing: boolean;
@@ -416,6 +595,21 @@ export interface MlOfficialItemDetailPayload {
   pictures: Array<{ id: string; url: string }>;
   descricaoAtual: string;
   attributes: MlTechAttributeEntry[];
+  atributosChave?: {
+    marca?: string;
+    linha?: string;
+    sabor?: string;
+    especieAnimal?: string;
+    faseVida?: string;
+    pesoUnitario?: string;
+    pesoLiquido?: string;
+    unidadesPorEmbalagem?: string;
+    pesoEmbalagem?: string;
+    altura?: string;
+    largura?: string;
+    comprimento?: string;
+    dimensoesEnvio?: string;
+  };
   fichaTecnica: {
     totalCategoria: number;
     totalPreenchidos: number;
@@ -463,3 +657,97 @@ export function mapDashboardPeriodToMetricsKey(
   if (periodo === '15d') return '15d';
   return '30d';
 }
+
+export type StockCoverageStatus =
+  | 'urgente'
+  | 'atencao'
+  | 'saudavel'
+  | 'parado'
+  | 'sem_dados';
+
+export interface MlCatalogBuyBoxInfo {
+  itemId: string;
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  catalogProductId: string;
+  titulo: string;
+  meuPreco: number;
+  winning: boolean;
+  leaderItemId: string;
+  leaderPrice: number;
+  secondPlaceItemId: string | null;
+  secondPlacePrice: number | null;
+  priceDiffToSecond: number | null;
+  priceDiffToLeader: number | null;
+  offersCount: number;
+  checkedAtBr: string;
+  status: 'ganhando' | 'perdendo' | 'indisponivel';
+  error?: string;
+}
+
+export interface MlCatalogBuyBoxResponse {
+  ok: boolean;
+  hasConnectedOAuth: boolean;
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+  cacheHit?: boolean;
+  atualizadoEmBr: string;
+  totalCatalogActive: number;
+  totalWinning: number;
+  totalLosing: number;
+  items: MlCatalogBuyBoxInfo[];
+  byItemId: Record<string, MlCatalogBuyBoxInfo>;
+  message?: string;
+  error?: string;
+}
+
+export interface MlStockSyncItem {
+  id: string;
+  titulo: string;
+  sellerSku: string;
+  status: string;
+  statusLabel: string;
+  estoqueTotal: number;
+  estoqueFull: number;
+  estoqueProprio: number;
+  logisticType: string;
+  isFull: boolean;
+  catalogo?: boolean;
+  catalogProductId?: string;
+  preco: number;
+  permalink: string;
+  thumbnail?: string;
+  alertaEstoque: 'esgotado' | 'critico' | 'normal';
+  vendas30d?: number;
+  giroDiarioReal?: number;
+  diasCobertura?: number | null;
+  alertaCobertura?: StockCoverageStatus;
+  sugestaoRecompra30d?: number;
+  saldoUpSeller?: number | null;
+  temDivergencia?: boolean;
+  divergenciaQtd?: number;
+}
+
+export interface MlStockSyncResponse {
+  ok: boolean;
+  origemDados: 'leitura_direta';
+  seloOrigem: '🟢 Leitura Direta';
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  totalAnuncios: number;
+  totalSincronizados: number;
+  totalEstoqueML: number;
+  totalEstoqueFull: number;
+  totalEstoqueProprio: number;
+  changelogCount: number;
+  divergenciasCount?: number;
+  atualizadoEmBr: string;
+  statusLeitura: 'direta' | 'parcial' | 'cache_seguro';
+  itens: MlStockSyncItem[];
+  items?: unknown[];
+  message?: string;
+  error?: string;
+}
+

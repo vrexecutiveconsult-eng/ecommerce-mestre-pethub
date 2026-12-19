@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
+import { AnimatedMetricNumber } from './MyStoreStatsBar';
 import {
   AlertTriangle,
   Award,
@@ -616,6 +617,7 @@ export function ExecutiveSummaryView({
   lastUpdatedBr,
   syncing,
   hasConnectedOAuth = false,
+  selectedAccountId = '',
   mlResumoPeriodo = null,
   mlResumoLoading = false,
   dashboardPeriod = '30d',
@@ -674,6 +676,36 @@ export function ExecutiveSummaryView({
         : dashboardPeriod === '15d'
           ? '15d'
           : '30d';
+
+  const transitionToken = `${selectedAccountId ?? ''}::${mlResumoPeriodo?.contaId ?? ''}::${activePeriodLabel}`;
+  const prevTransitionTokenRef = useRef<string>(transitionToken);
+  const [fadeActive, setFadeActive] = useState(false);
+
+  useEffect(() => {
+    if (prevTransitionTokenRef.current === transitionToken) {
+      return;
+    }
+    prevTransitionTokenRef.current = transitionToken;
+
+    let rafId: number | null = null;
+    setFadeActive(false);
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(() => {
+        setFadeActive(true);
+      });
+    } else {
+      setFadeActive(true);
+    }
+
+    const timer = window.setTimeout(() => {
+      setFadeActive(false);
+    }, 340);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timer);
+    };
+  }, [transitionToken]);
 
   return (
     <div className="space-y-6">
@@ -814,13 +846,21 @@ export function ExecutiveSummaryView({
 
             {/* KPIs do Período */}
             {hasConnectedOAuth && periodTotais && (
-              <div className="font-tabular mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div
+                onAnimationEnd={() => setFadeActive(false)}
+                className={`font-tabular mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 transition-opacity duration-200 ${
+                  mlResumoLoading ? 'opacity-75' : 'opacity-100'
+                } ${fadeActive ? 'stats-bar-fade-enter' : ''}`}
+              >
                 <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Faturamento ({activePeriodLabel})
                   </div>
                   <div className="mt-1 text-base font-bold text-emerald-300">
-                    {formatBrl(periodTotais.faturamento)}
+                    <AnimatedMetricNumber
+                      value={periodTotais.faturamento}
+                      format={formatBrl}
+                    />
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
@@ -828,7 +868,10 @@ export function ExecutiveSummaryView({
                     Pedidos Pagos
                   </div>
                   <div className="mt-1 text-base font-bold text-slate-100">
-                    {periodTotais.pedidosPagos.toLocaleString('pt-BR')}
+                    <AnimatedMetricNumber
+                      value={periodTotais.pedidosPagos}
+                      format={(n) => Math.round(n).toLocaleString('pt-BR')}
+                    />
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
@@ -836,7 +879,10 @@ export function ExecutiveSummaryView({
                     Unidades Vendidas
                   </div>
                   <div className="mt-1 text-base font-bold text-emerald-400">
-                    {periodTotais.unidadesVendidas.toLocaleString('pt-BR')} un.
+                    <AnimatedMetricNumber
+                      value={periodTotais.unidadesVendidas}
+                      format={(n) => `${Math.round(n).toLocaleString('pt-BR')} un.`}
+                    />
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
@@ -845,7 +891,10 @@ export function ExecutiveSummaryView({
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 text-base font-bold text-sky-300">
                     <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
-                    {periodTotais.visitas.toLocaleString('pt-BR')}
+                    <AnimatedMetricNumber
+                      value={periodTotais.visitas}
+                      format={(n) => Math.round(n).toLocaleString('pt-BR')}
+                    />
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
@@ -853,7 +902,10 @@ export function ExecutiveSummaryView({
                     Conversão Real
                   </div>
                   <div className="mt-1 text-base font-bold text-amber-300">
-                    {periodTotais.taxaConversaoPct.toFixed(2)}%
+                    <AnimatedMetricNumber
+                      value={periodTotais.taxaConversaoPct}
+                      format={(n) => `${n.toFixed(2)}%`}
+                    />
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
@@ -861,7 +913,10 @@ export function ExecutiveSummaryView({
                     Ticket Médio
                   </div>
                   <div className="mt-1 text-base font-bold text-slate-100">
-                    {formatBrl(periodTotais.ticketMedio)}
+                    <AnimatedMetricNumber
+                      value={periodTotais.ticketMedio}
+                      format={formatBrl}
+                    />
                   </div>
                 </div>
               </div>

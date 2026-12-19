@@ -10,14 +10,17 @@ import {
   buildTopCompetitorBars,
   calculateKpis,
   calculatePricingBreakdown,
+  calculateStockCoverageStats,
   computeMyStoreGlobalStats,
   computePlatformDefaults2026,
+  evaluateBuyBoxMatchProfitability,
   extractJsonBlockFromText,
   extractMlbItemIdFromUrl,
   generateSeoTitles,
   normalizeRadarSentimentPayload,
   selectWinningListing,
   type MonitoredListing,
+  type PriceBandRule,
   type RankingSeedCompetitor,
 } from './ecommerceLogic';
 
@@ -4096,4 +4099,650 @@ test('matchMlListingWithUpSellerAndMap and resolveListingRealCostEconomics follo
   assert.equal(swappedEcon.custo_real, 89.9);
   assert.equal(swappedEcon.matchedSku, 'P54-CARNE');
 });
+
+test('calculateStockCoverageStats classifica corretamente urgente, atenção, saudável, parado e sem_dados', () => {
+  // < 7 dias -> urgente + sugestão p/ 30 dias
+  const urgent = calculateStockCoverageStats({
+    estoqueDisponivel: 5,
+    vendas30d: 30,
+    hasSalesData: true,
+  });
+  assert.equal(urgent.giroDiarioReal, 1);
+  assert.equal(urgent.diasCobertura, 5);
+  assert.equal(urgent.alertaCobertura, 'urgente');
+  assert.equal(urgent.sugestaoRecompra30d, 25);
+
+  // 7 a 15 dias -> atencao
+  const attention = calculateStockCoverageStats({
+    estoqueDisponivel: 12,
+    vendas30d: 30,
+    hasSalesData: true,
+  });
+  assert.equal(attention.diasCobertura, 12);
+  assert.equal(attention.alertaCobertura, 'atencao');
+  assert.equal(attention.sugestaoRecompra30d, 18);
+
+  // 16 a 45 dias -> saudavel
+  const healthy = calculateStockCoverageStats({
+    estoqueDisponivel: 30,
+    vendas30d: 30,
+    hasSalesData: true,
+  });
+  assert.equal(healthy.diasCobertura, 30);
+  assert.equal(healthy.alertaCobertura, 'saudavel');
+  assert.equal(healthy.sugestaoRecompra30d, 0);
+
+  // > 45 dias -> parado
+  const slow = calculateStockCoverageStats({
+    estoqueDisponivel: 60,
+    vendas30d: 30,
+    hasSalesData: true,
+  });
+  assert.equal(slow.diasCobertura, 60);
+  assert.equal(slow.alertaCobertura, 'parado');
+
+  // 0 vendas em 30d com estoque > 0 (dados reais conectados) -> parado
+  const zeroSalesWithStock = calculateStockCoverageStats({
+    estoqueDisponivel: 10,
+    vendas30d: 0,
+    hasSalesData: true,
+  });
+  assert.equal(zeroSalesWithStock.alertaCobertura, 'parado');
+  assert.equal(zeroSalesWithStock.diasCobertura, null);
+
+  // Sem dados reais OAuth -> sem_dados
+  const noData = calculateStockCoverageStats({
+    estoqueDisponivel: 10,
+    vendas30d: 0,
+    hasSalesData: false,
+  });
+  assert.equal(noData.alertaCobertura, 'sem_dados');
+});
+
+test('evaluateBuyBoxMatchProfitability valida lucro líquido positivo e Meta de Lucro ao cobrir líder', () => {
+  // Cenário 1: >= 79 reais, lucro positivo e acima da meta de 15%
+  const aboveTarget = evaluateBuyBoxMatchProfitability({
+    leaderPrice: 150,
+    meuCusto: 60,
+    impostoPct: 6,
+    comissaoPct: 12,
+    taxaFixaAtual: 0,
+    freteEstimadoAtual: 18.5,
+    profitTarget: { tipo: 'pct', valor: 15 },
+  });
+  assert.equal(aboveTarget.hasCost, true);
+  assert.equal(aboveTarget.lucroPositivo, true);
+  assert.equal(aboveTarget.atingeMeta, true);
+  assert.ok(aboveTarget.margemPct >= 15);
+
+  // Cenário 2: < 79 reais (ativa taxa fixa 6 e zera frete >= 15), positivo porém abaixo da meta em R$
+  const belowTarget = evaluateBuyBoxMatchProfitability({
+    leaderPrice: 65,
+    meuCusto: 40,
+    impostoPct: 6,
+    comissaoPct: 12,
+    taxaFixaAtual: 0,
+    freteEstimadoAtual: 18.5,
+    profitTarget: { tipo: 'brl', valor: 15 },
+  });
+  assert.equal(belowTarget.hasCost, true);
+  assert.equal(belowTarget.lucroPositivo, true);
+  assert.equal(belowTarget.atingeMeta, false);
+
+  // Cenário 3: Preço do líder gera prejuízo
+  const loss = evaluateBuyBoxMatchProfitability({
+    leaderPrice: 50,
+    meuCusto: 45,
+    impostoPct: 6,
+    comissaoPct: 12,
+    profitTarget: { tipo: 'pct', valor: 10 },
+  });
+  assert.equal(loss.lucroPositivo, false);
+  assert.equal(loss.atingeMeta, false);
+
+  // Cenário 4: Sem custo cadastrado
+  const noCost = evaluateBuyBoxMatchProfitability({
+    leaderPrice: 100,
+    meuCusto: 0,
+    impostoPct: 6,
+    comissaoPct: 12,
+  });
+  assert.equal(noCost.hasCost, false);
+  assert.equal(noCost.lucroPositivo, false);
+});
+
+test('buildComparativeRows aplica limites personalizados por anúncio e alerta de margem mínima', () => {
+  const customListings: MonitoredListing[] = [
+    {
+      ...INITIAL_LISTINGS[0],
+      id: 'MLB-CUSTOM-1',
+      grupoProduto: 'Grupo Teste Custom',
+      preco: 100,
+      estoqueAtual: 20,
+      meuCusto: 60,
+      impostoPct: 6,
+      comissaoPct: 12,
+      taxaFixa: 0,
+      freteEstimado: 18.5,
+    },
+    {
+      ...INITIAL_LISTINGS[1],
+      id: 'MLB-COMP-1',
+      grupoProduto: 'Grupo Teste Custom',
+      preco: 89,
+      estoqueAtual: 25,
+    },
+  ];
+
+  const rules: Record<string, PriceBandRule> = {
+    'MLB-CUSTOM-1': {
+      listingId: 'MLB-CUSTOM-1',
+      minPrice: 95,
+      maxPrice: 120,
+      criticalStock: 10,
+      enabled: true,
+    },
+  };
+
+  const rowsWithRule = buildComparativeRows(
+    customListings,
+    DEFAULT_MONITORING_PREFERENCES,
+    rules
+  );
+  assert.equal(rowsWithRule.length, 1);
+  assert.equal(rowsWithRule[0].hasCustomRule, true);
+  assert.equal(rowsWithRule[0].customMinPrice, 95);
+  assert.equal(rowsWithRule[0].customMaxPrice, 120);
+  assert.equal(rowsWithRule[0].customCriticalStock, 10);
+  assert.equal(rowsWithRule[0].alertaNivel, 'critico');
+  assert.match(rowsWithRule[0].alertaTexto, /abaixo do seu limite mín/i);
+
+  // Teste alerta de margem mínima sem regra de preço personalizada
+  const marginRows = buildComparativeRows(customListings, {
+    ...DEFAULT_MONITORING_PREFERENCES,
+    alertaDiferencaPreco: false,
+    alertaCatalogoFull: false,
+    alertaMargemMinima: true,
+    margemMinimaAlertaPct: 20,
+  });
+  assert.equal(marginRows[0].alertaNivel, 'atencao');
+  assert.match(marginRows[0].alertaTexto, /Margem atual/i);
+});
+
+import {
+  buildAdsHighlightsAndMathConclusions,
+  calculateAdsExecutiveComparison,
+  calculateAdsRealRoiBreakdown,
+} from './ecommerceLogic';
+import type { MlAdsCampanhaItemPerformance } from '../types/mlMetrics';
+
+function makeAdsTestItem(
+  overrides: Partial<MlAdsCampanhaItemPerformance>
+): MlAdsCampanhaItemPerformance {
+  return {
+    itemId: 'MLB0',
+    contaId: 'acc1',
+    nomeConta: 'Conta Principal',
+    titulo: 'Produto Teste',
+    sellerSku: 'SKU-0',
+    thumbnail: '',
+    url: 'https://produto.mercadolivre.com.br/MLB-0',
+    preco: 100,
+    campaignId: 'C1',
+    campaignName: 'Campanha Principal',
+    investimento: 0,
+    cliques: 0,
+    impressoes: 0,
+    vendas: 0,
+    receitaAds: 0,
+    faturamentoTotalItem: 0,
+    roasReal: null,
+    acosReal: null,
+    tacosReal: null,
+    ctr: null,
+    cvr: null,
+    cpc: null,
+    cpa: null,
+    ticketMedio: null,
+    margemReal: null,
+    roasObjetivo: 4,
+    acosMaximo: 25,
+    custoUnitario: null,
+    custoTotal: null,
+    tarifasFreteTotal: null,
+    impostosTotal: null,
+    lucroLiquidoAds: null,
+    status_custo: 'Sem Custo',
+    decisao: 'Escalar',
+    motivoDecisao: 'Teste',
+    ...overrides,
+  };
+}
+
+test('calculateAdsExecutiveComparison calcula todos os 12 KPIs e variações % vs período anterior', () => {
+  const exec = calculateAdsExecutiveComparison(
+    {
+      investido: 1000,
+      receitaAds: 5000,
+      faturamentoTotalConta: 10000,
+      vendasAds: 50,
+      cliques: 1000,
+      impressoes: 50000,
+    },
+    {
+      investido: 800,
+      receitaAds: 4000,
+      faturamentoTotalConta: 10000,
+      vendasAds: 40,
+      cliques: 1000,
+      impressoes: 40000,
+    }
+  );
+
+  // Valores atuais
+  assert.equal(exec.atual.investido, 1000);
+  assert.equal(exec.atual.receitaAds, 5000);
+  assert.equal(exec.atual.roas, 5);
+  assert.equal(exec.atual.acos, 20);
+  assert.equal(exec.atual.tacos, 10);
+  assert.equal(exec.atual.vendasAds, 50);
+  assert.equal(exec.atual.ctr, 2); // 1000 / 50000 * 100
+  assert.equal(exec.atual.cvr, 5); // 50 / 1000 * 100
+  assert.equal(exec.atual.cpc, 1); // 1000 / 1000
+  assert.equal(exec.atual.cpa, 20); // 1000 / 50
+  assert.equal(exec.atual.ticketMedioAds, 100); // 5000 / 50
+  assert.equal(exec.atual.participacaoAdsPct, 50); // 5000 / 10000 * 100
+
+  // Variações % vs anterior
+  assert.equal(exec.variacaoPct.investido, 25); // (1000 - 800) / 800 * 100
+  assert.equal(exec.variacaoPct.receitaAds, 25);
+  assert.equal(exec.variacaoPct.roas, 0);
+  assert.equal(exec.variacaoPct.acos, 0);
+  assert.equal(exec.variacaoPct.tacos, 25); // 10% vs 8%
+  assert.equal(exec.variacaoPct.vendasAds, 25);
+  assert.equal(exec.variacaoPct.ctr, -20); // 2% vs 2.5%
+  assert.equal(exec.variacaoPct.cvr, 25); // 5% vs 4%
+  assert.equal(exec.variacaoPct.cpc, 25); // 1.00 vs 0.80
+  assert.equal(exec.variacaoPct.cpa, 0); // 20 vs 20
+  assert.equal(exec.variacaoPct.ticketMedioAds, 0); // 100 vs 100
+  assert.equal(exec.variacaoPct.participacaoAdsPct, 25); // 50% vs 40%
+
+  // Base anterior zerada retorna null
+  const noBase = calculateAdsExecutiveComparison(
+    {
+      investido: 200,
+      receitaAds: 800,
+      faturamentoTotalConta: 1000,
+      vendasAds: 10,
+      cliques: 100,
+      impressoes: 5000,
+    },
+    {
+      investido: 0,
+      receitaAds: 0,
+      faturamentoTotalConta: 0,
+      vendasAds: 0,
+      cliques: 0,
+      impressoes: 0,
+    }
+  );
+  assert.equal(noBase.variacaoPct.investido, null);
+  assert.equal(noBase.variacaoPct.roas, null);
+});
+
+test('calculateAdsRealRoiBreakdown soma custos UpSeller, tarifas ML, impostos, Ads e lucro líquido', () => {
+  const items: MlAdsCampanhaItemPerformance[] = [
+    makeAdsTestItem({
+      itemId: 'MLB1',
+      titulo: 'Ração Premium 15kg',
+      investimento: 200,
+      cliques: 400,
+      impressoes: 10000,
+      vendas: 10,
+      receitaAds: 1000,
+      faturamentoTotalItem: 1500,
+      roasReal: 5,
+      acosReal: 20,
+      tacosReal: 13.3,
+      margemReal: 35,
+      custoUnitario: 45,
+      custoTotal: 450,
+      tarifasFreteTotal: 180,
+      impostosTotal: 60,
+      lucroLiquidoAds: 110, // 1000 - 450 - 180 - 60 - 200
+      status_custo: 'Com Custo',
+      decisao: 'Escalar',
+      motivoDecisao: 'ROAS acima do objetivo',
+    }),
+    makeAdsTestItem({
+      itemId: 'MLB2',
+      titulo: 'Coleira Antipulgas',
+      investimento: 100,
+      cliques: 150,
+      impressoes: 4000,
+      vendas: 0,
+      receitaAds: 0,
+      faturamentoTotalItem: 0,
+      roasReal: 0,
+      acosReal: null,
+      tacosReal: null,
+      decisao: 'Retirar da Campanha',
+      motivoDecisao: 'Sem retorno',
+      status_custo: 'Sem Custo',
+      // Sem custo cadastrado, mas gasto > 0 e receita === 0 -> deduz -100 no investimentoBaseRoi
+    }),
+  ];
+
+  const roi = calculateAdsRealRoiBreakdown(items, 300);
+  assert.equal(roi.itensComCustoCount, 1);
+  assert.equal(roi.itensSemCustoCount, 1);
+  assert.equal(roi.receitaAnalisada, 1000);
+  assert.equal(roi.custosUpSeller, 450);
+  assert.equal(roi.impostos, 60);
+  assert.equal(roi.tarifasFreteMl, 180);
+  assert.equal(roi.investimentoTotalAds, 300);
+  assert.equal(roi.lucroLiquidoReal, 10); // 1000 - 450 - 60 - 180 - 300 = 10
+  // Retorno por R$ 1,00 = 10 / 300 = 0.03
+  assert.equal(roi.retornoPorRealInvestido, 0.03);
+  assert.equal(roi.coberturaCustoPct, 50);
+});
+
+test('buildAdsHighlightsAndMathConclusions gera destaques reais, conclusões matemáticas e listas lucro vs sem retorno', () => {
+  const sampleItems: MlAdsCampanhaItemPerformance[] = [
+    makeAdsTestItem({
+      itemId: 'MLB10',
+      titulo: 'Tapete Higiênico 30un',
+      campaignId: 'C1',
+      campaignName: 'Escala',
+      investimento: 200,
+      cliques: 500,
+      impressoes: 12000,
+      vendas: 30,
+      receitaAds: 2400,
+      faturamentoTotalItem: 3000,
+      roasReal: 12,
+      acosReal: 8.33,
+      tacosReal: 6.67,
+      cvr: 6,
+      custoUnitario: 30,
+      custoTotal: 900,
+      tarifasFreteTotal: 400,
+      impostosTotal: 144,
+      lucroLiquidoAds: 756,
+      status_custo: 'Com Custo',
+      receitaAdsAnterior: 1500,
+      acosAnterior: 12,
+    }),
+    makeAdsTestItem({
+      itemId: 'MLB20',
+      titulo: 'Areia Sílica 4kg',
+      campaignId: 'C1',
+      campaignName: 'Escala',
+      investimento: 150,
+      cliques: 150,
+      impressoes: 5000,
+      vendas: 15,
+      receitaAds: 900,
+      faturamentoTotalItem: 1200,
+      roasReal: 6,
+      acosReal: 16.67,
+      tacosReal: 12.5,
+      cvr: 10,
+      custoUnitario: 23.33,
+      custoTotal: 350,
+      tarifasFreteTotal: 160,
+      impostosTotal: 54,
+      lucroLiquidoAds: 186,
+      status_custo: 'Com Custo',
+      receitaAdsAnterior: 1200,
+      acosAnterior: 14,
+    }),
+    makeAdsTestItem({
+      itemId: 'MLB30',
+      titulo: 'Brinquedo Mordedor',
+      campaignId: 'C2',
+      campaignName: 'Descoberta',
+      investimento: 250,
+      cliques: 200,
+      impressoes: 7000,
+      vendas: 4,
+      receitaAds: 300,
+      faturamentoTotalItem: 400,
+      roasReal: 1.2,
+      acosReal: 83.33,
+      tacosReal: 62.5,
+      cvr: 2,
+      custoUnitario: 30,
+      custoTotal: 120,
+      tarifasFreteTotal: 60,
+      impostosTotal: 18,
+      lucroLiquidoAds: -148,
+      status_custo: 'Com Custo',
+      decisao: 'Retirar da Campanha',
+      receitaAdsAnterior: 350,
+      acosAnterior: 50,
+    }),
+    makeAdsTestItem({
+      itemId: 'MLB40',
+      titulo: 'Comedouro Inox Sem Venda',
+      campaignId: 'C2',
+      campaignName: 'Descoberta',
+      investimento: 85,
+      cliques: 95,
+      impressoes: 3000,
+      vendas: 0,
+      receitaAds: 0,
+      faturamentoTotalItem: 0,
+      roasReal: 0,
+      acosReal: null,
+      tacosReal: null,
+      cvr: 0,
+      lucroLiquidoAds: -85,
+      decisao: 'Retirar da Campanha',
+    }),
+  ];
+
+  const exec = calculateAdsExecutiveComparison(
+    {
+      investido: 685,
+      receitaAds: 3600,
+      faturamentoTotalConta: 4600,
+      vendasAds: 49,
+      cliques: 945,
+      impressoes: 27000,
+    },
+    {
+      investido: 620,
+      receitaAds: 3050,
+      faturamentoTotalConta: 4200,
+      vendasAds: 40,
+      cliques: 850,
+      impressoes: 24000,
+    }
+  );
+
+  const insights = buildAdsHighlightsAndMathConclusions({
+    items: sampleItems,
+    comparison: exec,
+  });
+
+  const byKey = new Map(insights.highlights.map((h) => [h.key, h]));
+  assert.equal(byKey.get('maior_receita')?.item.itemId, 'MLB10');
+  assert.equal(byKey.get('melhor_roas')?.item.itemId, 'MLB10');
+  assert.equal(byKey.get('melhor_conversao')?.item.itemId, 'MLB20');
+  assert.equal(byKey.get('pior_acos')?.item.itemId, 'MLB30');
+
+  // Listas lado a lado
+  assert.equal(insights.melhoresAnuncios.length, 3);
+  assert.equal(insights.melhoresAnuncios[0].itemId, 'MLB10');
+  assert.equal(insights.semRetornoDireto.length, 1);
+  assert.equal(insights.semRetornoDireto[0].itemId, 'MLB40');
+
+  // Conclusões matemáticas presentes
+  assert.ok(insights.conclusions.some((c) => c.id === 'concentracao_top3'));
+  assert.ok(insights.conclusions.some((c) => c.id === 'maior_crescimento'));
+  assert.ok(insights.conclusions.some((c) => c.id === 'maior_queda'));
+  assert.ok(insights.conclusions.some((c) => c.id === 'variacao_acos'));
+  assert.ok(insights.conclusions.some((c) => c.id === 'desperdicio_sem_retorno'));
+});
+
+import {
+  calculateIdealPriceWithOperationalExpenses,
+  calculateOperationalExpenseAllocation,
+  evaluateRealProfitWithOperationalExpenses,
+} from './ecommerceLogic';
+
+test('calculateOperationalExpenseAllocation rateia gastos mensais proporcionalmente ao faturamento 30d real', () => {
+  // Conta fatura R$ 10.000/30d e tem R$ 500/mês de gastos (5%)
+  // Anúncio faturou R$ 2.000 em 20 unidades -> R$ 100 rateado / 20 = R$ 5,00/un.
+  const alloc = calculateOperationalExpenseAllocation({
+    totalGastosMensais: 500,
+    faturamentoConta30d: 10000,
+    faturamentoItem30d: 2000,
+    unidadesItem30d: 20,
+    precoAtual: 100,
+  });
+  assert.equal(alloc.semFaturamentoBase, false);
+  assert.equal(alloc.percentualSobreFaturamento, 5);
+  assert.equal(alloc.gastoTotalItem30d, 100);
+  assert.equal(alloc.gastoUnitarioRateado, 5);
+
+  // Item sem vendas no período usa proporção sobre preço atual
+  const zeroItemAlloc = calculateOperationalExpenseAllocation({
+    totalGastosMensais: 500,
+    faturamentoConta30d: 10000,
+    faturamentoItem30d: 0,
+    unidadesItem30d: 0,
+    precoAtual: 80,
+  });
+  assert.equal(zeroItemAlloc.gastoUnitarioRateado, 4); // 5% de R$ 80
+  assert.equal(zeroItemAlloc.gastoTotalItem30d, 0);
+
+  // Conta sem faturamento base protege contra divisão por zero
+  const noRev = calculateOperationalExpenseAllocation({
+    totalGastosMensais: 500,
+    faturamentoConta30d: 0,
+    faturamentoItem30d: 0,
+    unidadesItem30d: 0,
+    precoAtual: 100,
+  });
+  assert.equal(noRev.semFaturamentoBase, true);
+  assert.equal(noRev.gastoUnitarioRateado, 0);
+});
+
+test('calculateIdealPriceWithOperationalExpenses calcula Preço Ideal cobrindo custo, tarifa ML, frete, imposto, gasto e Meta de Lucro', () => {
+  // Abaixo de R$ 79 (taxa fixa R$ 6, frete 0): custo 25, comissao 12%, imp 6%, gasto 3, meta 20%
+  // denom = 1 - 0.12 - 0.06 - 0.20 = 0.62 -> (25 + 6 + 3) / 0.62 = 54.84
+  const below79 = calculateIdealPriceWithOperationalExpenses({
+    custoReal: 25,
+    comissaoPct: 12,
+    impostoPct: 6,
+    gastoOperacionalUnitario: 3,
+    profitTarget: { tipo: 'pct', valor: 20 },
+  });
+  assert.equal(below79.taxaFixaAplicada, 6);
+  assert.equal(below79.freteAplicado, 0);
+  assert.ok(below79.precoIdeal !== null && below79.precoIdeal < 79);
+  assert.ok((below79.margemNoPrecoIdealPct ?? 0) >= 20);
+
+  // Acima de R$ 79 (frete R$ 18.50, taxa fixa 0): custo 60, comissao 12%, imp 6%, gasto 5, meta R$ 25/un.
+  // denom = 1 - 0.12 - 0.06 = 0.82 -> (60 + 18.5 + 5 + 25) / 0.82 = 132.32
+  const above79Brl = calculateIdealPriceWithOperationalExpenses({
+    custoReal: 60,
+    comissaoPct: 12,
+    impostoPct: 6,
+    gastoOperacionalUnitario: 5,
+    profitTarget: { tipo: 'brl', valor: 25 },
+  });
+  assert.equal(above79Brl.taxaFixaAplicada, 0);
+  assert.equal(above79Brl.freteAplicado, 18.5);
+  assert.ok((above79Brl.precoIdeal ?? 0) >= 132);
+  assert.ok((above79Brl.lucroNoPrecoIdeal ?? 0) >= 25);
+
+  // Sem custo retorna null
+  const noCost = calculateIdealPriceWithOperationalExpenses({
+    custoReal: 0,
+    comissaoPct: 12,
+    impostoPct: 6,
+    gastoOperacionalUnitario: 4,
+  });
+  assert.equal(noCost.precoIdeal, null);
+});
+
+test('evaluateRealProfitWithOperationalExpenses deduz gastos rateados e marca em_prejuizo quando negativo ou abaixo da Meta', () => {
+  // Preço 100, lucro antes dos gastos = 18 (18%), gasto rateado = 6 -> lucro líquido real = 12 (12%)
+  // Meta é 15%: embora lucro seja positivo (12), está abaixo da meta -> emPrejuizo = true, atingeMeta = false
+  const belowMeta = evaluateRealProfitWithOperationalExpenses({
+    precoVenda: 100,
+    econ: {
+      custo_real: 50,
+      status_custo: 'Com Custo',
+      comissaoPct: 12,
+      impostoPct: 6,
+      taxaFixa: 0,
+      freteEstimado: 14,
+      lucro_liquido: 18,
+      margem_real: 18,
+      acos_ideal: 9,
+      roas_objetivo: 11.11,
+    },
+    gastoOperacionalUnitario: 6,
+    profitTarget: { tipo: 'pct', valor: 15 },
+  });
+  assert.equal(belowMeta.lucroAntesGastos, 18);
+  assert.equal(belowMeta.gastoOperacionalRateado, 6);
+  assert.equal(belowMeta.lucroLiquidoReal, 12);
+  assert.equal(belowMeta.margemRealPct, 12);
+  assert.equal(belowMeta.atingeMeta, false);
+  assert.equal(belowMeta.emPrejuizo, true);
+  assert.ok((belowMeta.precoIdeal ?? 0) > 100);
+
+  // Quando atinge meta de R$ 10/un., emPrejuizo = false
+  const hitsBrlTarget = evaluateRealProfitWithOperationalExpenses({
+    precoVenda: 100,
+    econ: {
+      custo_real: 50,
+      status_custo: 'Com Custo',
+      comissaoPct: 12,
+      impostoPct: 6,
+      taxaFixa: 0,
+      freteEstimado: 14,
+      lucro_liquido: 18,
+      margem_real: 18,
+      acos_ideal: 9,
+      roas_objetivo: 11.11,
+    },
+    gastoOperacionalUnitario: 6,
+    profitTarget: { tipo: 'brl', valor: 10 },
+  });
+  assert.equal(hitsBrlTarget.atingeMeta, true);
+  assert.equal(hitsBrlTarget.emPrejuizo, false);
+});
+
+test('normalizeMlPromotionStatus e extractMlPromotionPriceAndDiscount reconhecem in_progress e offers v2', () => {
+  assert.equal(normalizeMlPromotionStatus('in_progress'), 'started');
+  assert.equal(normalizeMlPromotionStatus('started'), 'started');
+  assert.equal(normalizeMlPromotionStatus('candidate'), 'candidate');
+
+  const extracted = extractMlPromotionPriceAndDiscount({
+    rawPromo: {
+      status: 'in_progress',
+      offers: [
+        {
+          original_price: 120,
+          new_price: 96,
+          discount_percentage: 20,
+        },
+      ],
+    },
+    fallbackPrice: 120,
+  });
+  assert.equal(extracted.originalPrice, 120);
+  assert.equal(extracted.dealPrice, 96);
+  assert.equal(extracted.descontoPct, 20);
+});
+
+
+
+
 

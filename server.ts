@@ -19,29 +19,33 @@ import {
   buildCompetitiveSweepAudit,
   buildConsultantFallbackReply,
   buildConsultantOperationContextSummary,
-  buildDistinctSeoTitles60,
   buildDynamicBrazilPeakProfile,
   buildExecutiveSummaryData,
   buildExecutiveSummaryHistoryRecord,
-  buildFallbackAdRescueDiagnosis,
   buildHourlyPlatformSalesSeries,
   buildIntelligentCampaignRankings,
   buildMultiVariantBrazilMarketListings,
   buildOfficialBrazilSearchUrl,
-  buildStructuredSeoDescription,
   calculateAdFactoryQualityScore,
+  calculateAdsExecutiveComparison,
+  calculateAdsRealRoiBreakdown,
   calculateExactRoasItemMetrics,
+  calculateIdealPriceWithOperationalExpenses,
   calculateMultiPlatformPricingAdvice,
+  calculateOperationalExpenseAllocation,
   calculatePricingBreakdown,
   calculateRadarKpis,
   calculateRadarLeaderTerms,
   calculateRankingTemperature,
+  calculateStockCoverageStats,
   classifyCampaignAdDecision,
   classifyPromotionProfitability,
   cleanAdRescueCopyText,
   computeNicheDaily24hProjection,
   computeListingChangelogDiffs,
   computePlatformDefaults2026,
+  evaluateRealProfitWithOperationalExpenses,
+  type StockCoverageStatusTier,
   deduceAutoBuyerProfileAndObjections,
   detectBrazilMarketplaceFromUrl,
   detectGenericSeoAdjectives,
@@ -60,6 +64,7 @@ import {
   extractSearchQueryFromBrazilUrl,
   FORBIDDEN_GENERIC_SEO_TERMS,
   formatBrl,
+  hasForbiddenAdRescueTitleTerm,
   identifyBrazilProductCategoryAndWeight,
   inferListingDataOrigin,
   inferListingTrend,
@@ -69,6 +74,7 @@ import {
   isGenericMarketplaceTitle,
   isStrictlyDirectProductPermalink,
   isSyntheticMlItemUrl,
+  isTitleRepeatingOriginal,
   matchMlListingWithUpSellerAndMap,
   matchesRadarPlatformUrl,
   matchesSearchQueryStrictly,
@@ -152,8 +158,8 @@ const SESSION_SECRET =
   (process.env.SESSION_SECRET || '').trim() ||
   crypto.randomBytes(32).toString('hex');
 
-const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash-lite';
-const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash';
+const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_GEMINI_MODEL = 'gemini-flash-latest';
 
 const TAB_USUARIOS = 'Usuarios';
 const TAB_CONFIGURACAO = 'Configuracao';
@@ -174,6 +180,7 @@ const TAB_CONTAS_CONECTADAS = 'Contas_Conectadas';
 const TAB_TOKENS_OAUTH_CIFRADOS = 'Tokens_OAuth_Cifrados';
 const TAB_CHANGELOG_ANUNCIOS = 'Changelog_Anuncios';
 const TAB_ROAS_ITENS = 'Roas_Itens';
+const TAB_GASTOS_OPERACIONAIS = 'Gastos_Operacionais';
 
 const HEADERS_HISTORICO_HORA = [
   'Usuario',
@@ -433,6 +440,15 @@ const HEADERS_CACHE_METRICAS_ML = [
   'Data_Hora',
   'Timestamp_Ms',
   'Payload_JSON',
+];
+
+const HEADERS_GASTOS_OPERACIONAIS = [
+  'ID',
+  'Usuario',
+  'Conta_ID',
+  'Tipo_Gasto',
+  'Valor_Mensal',
+  'Data_Criacao',
 ];
 
 
@@ -1759,9 +1775,15 @@ function isRetryableGeminiError(err: unknown): boolean {
   return (
     msg.includes('429') ||
     msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('500') ||
+    msg.includes('502') ||
     msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('INTERNAL') ||
+    msg.includes('OVERLOADED') ||
     msg.includes('UNAVAILABLE') ||
     msg.includes('NOT_FOUND') ||
+    msg.includes('MODEL_NOT_FOUND') ||
     msg.includes('404') ||
     msg.includes('TIMEOUT') ||
     msg.includes('DEADLINE_EXCEEDED')
@@ -1773,10 +1795,14 @@ async function generateGeminiContentWithCascade(
   params: {
     contents: string;
     systemInstruction: string;
+    responseMimeType?: string;
   }
 ) {
-  const { contents, systemInstruction } = params;
-  const config = { systemInstruction };
+  const { contents, systemInstruction, responseMimeType } = params;
+  const config = {
+    systemInstruction,
+    ...(responseMimeType ? { responseMimeType } : {}),
+  };
 
   try {
     const response = await ai.models.generateContent({
@@ -1789,7 +1815,7 @@ async function generateGeminiContentWithCascade(
     if (!isRetryableGeminiError(primaryErr)) {
       throw primaryErr;
     }
-    await sleepMs(1500);
+    await sleepMs(1200);
     try {
       const response = await ai.models.generateContent({
         model: FALLBACK_GEMINI_MODEL,
@@ -1857,7 +1883,7 @@ function normalizeTitleKey(title: string, marketplace: string): string {
     .trim()}`;
 }
 
-// Buscas públicas em marketplaces brasileiros usam coleta direta Node.js (.com.br) + Gemini nível gratuito (gemini-2.5-flash-lite -> gemini-2.5-flash)
+// Buscas públicas em marketplaces brasileiros usam coleta direta Node.js (.com.br) + Gemini (gemini-3.5-flash-lite -> gemini-flash-latest)
 
 const BROWSER_SCRAPE_HEADERS: Record<string, string> = {
   ...BRAZIL_HTTP_HEADERS,
@@ -5592,246 +5618,6 @@ Responda EXCLUSIVAMENTE com JSON válido:
   };
 }
 
-function buildFallbackAdFactoryStrategy(params: {
-  produto: string;
-  marca: string;
-  faixaPreco: string;
-  publicoAlvo: string;
-  garantiasBrindes: string;
-  fichaTecnica: string;
-  realKeywords: string[];
-  hasCompetitorLink: boolean;
-}): AdFactoryStrategyOutput {
-  const {
-    produto,
-    marca,
-    faixaPreco,
-    publicoAlvo,
-    garantiasBrindes,
-    fichaTecnica,
-    realKeywords,
-    hasCompetitorLink,
-  } = params;
-
-  const techSpecs = fichaTecnica
-    .split(/[\n,;•]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 3)
-    .slice(0, 8);
-  const specSummary = techSpecs.slice(0, 3).join(' · ') || 'Especificações reais validadas';
-  const kwList = realKeywords.filter((k) => detectGenericSeoAdjectives(k).length === 0).slice(0, 8);
-  const kw1 = kwList[0] || '';
-  const kw2 = kwList[1] || '';
-  const kw3 = kwList[2] || '';
-  const brandTag = marca ? ` ${marca}` : '';
-  const guaranteeText = garantiasBrindes || 'Nota Fiscal eletrônica e garantia legal no Brasil';
-  const targetAudience = publicoAlvo || 'compradores em marketplaces brasileiros';
-
-  const candidateTitles = [
-    `${produto}${brandTag} ${kw1} ${kw2}`.trim(),
-    `${produto} ${techSpecs[0] || kw1}${brandTag}`.trim(),
-    `${produto}${brandTag} ${techSpecs[1] || kw2} Pronta Entrega`.trim(),
-    `${kw1 ? `${kw1} ` : ''}${produto}${brandTag} ${techSpecs[0] || ''}`.trim(),
-    `${produto} ${kw2} ${kw3} Nota Fiscal`.trim(),
-    `${produto}${brandTag} Uso Diário ${techSpecs[0] || kw1}`.trim(),
-    `${produto} Completo ${techSpecs[0] || ''} ${kw1}`.trim(),
-    `${produto}${brandTag} Envio Imediato Brasil ${kw2}`.trim(),
-    `${produto} Técnico ${techSpecs[0] || kw1} ${techSpecs[1] || ''}`.trim(),
-    `${produto}${brandTag} ${faixaPreco ? `Linha ${faixaPreco}` : kw3}`.trim(),
-  ]
-    .map((raw) => truncateSeoTitle60(raw.replace(/\s+/g, ' ').trim()))
-    .filter((t, idx, arr) => t.length >= 10 && arr.indexOf(t) === idx);
-
-  while (candidateTitles.length < 10) {
-    const t = truncateSeoTitle60(`${produto}${brandTag} Versão ${candidateTitles.length + 1}`);
-    candidateTitles.push(t);
-  }
-
-  const titulos_seo = candidateTitles.slice(0, 10).map((titulo, idx) => ({
-    opcao: idx + 1,
-    titulo,
-    caracteres: titulo.length,
-  }));
-
-  const baseQuestions: Array<{ pergunta: string; resposta_conversao: string }> = [
-    {
-      pergunta: `As medidas e especificações de ${produto} são fiéis ao anúncio?`,
-      resposta_conversao: `Sim. Todos os dados seguem a ficha técnica real: ${specSummary}.`,
-    },
-    {
-      pergunta: 'O produto acompanha Nota Fiscal no Brasil?',
-      resposta_conversao: `Sim, enviamos com Nota Fiscal e cobertura de ${guaranteeText}.`,
-    },
-    {
-      pergunta: `Atende bem quem busca ${kw1 || produto}?`,
-      resposta_conversao: `Sim, indicado para ${targetAudience} conforme especificações técnicas informadas.`,
-    },
-    {
-      pergunta: 'Qual o prazo de postagem após a compra?',
-      resposta_conversao: 'Postagem rápida a partir do centro logístico no Brasil com rastreamento ativo.',
-    },
-    {
-      pergunta: 'O material suporta uso contínuo?',
-      resposta_conversao: `Sim, desenvolvido segundo os parâmetros informados na ficha: ${techSpecs[0] || produto}.`,
-    },
-    {
-      pergunta: 'Como saber se é compatível com a minha necessidade?',
-      resposta_conversao: `Confira as dimensões e atributos na seção Ficha Técnica Real antes de concluir o pedido.`,
-    },
-    {
-      pergunta: 'Vai bem embalado para evitar avarias no transporte?',
-      resposta_conversao: 'Sim, despachado em embalagem reforçada com proteção contra impactos no trajeto.',
-    },
-    {
-      pergunta: 'Qual a política de troca em caso de divergência?',
-      resposta_conversao: `Garantia direta dentro da plataforma seguindo o Código de Defesa do Consumidor e ${guaranteeText}.`,
-    },
-    {
-      pergunta: 'As fotos mostram o item real enviado?',
-      resposta_conversao: 'Sim, você recebe exatamente o modelo descrito na ficha técnica e no título do anúncio.',
-    },
-    {
-      pergunta: 'É possível utilizar imediatamente ao receber?',
-      resposta_conversao: 'Sim, pronto para uso imediato seguindo as orientações simples de instalação/aplicação.',
-    },
-    {
-      pergunta: 'Possui variação de tamanho, cor ou capacidade?',
-      resposta_conversao: 'Selecione a variação desejada no seletor acima do botão comprar antes de finalizar.',
-    },
-    {
-      pergunta: 'Tem estoque disponível no Brasil?',
-      resposta_conversao: 'Sim, estoque nacional em pronta entrega sem risco de taxação alfandegária.',
-    },
-    {
-      pergunta: 'Como limpar ou conservar corretamente?',
-      resposta_conversao: 'Recomenda-se higienização simples conforme orientação do material da ficha técnica.',
-    },
-    {
-      pergunta: 'Compra em maior quantidade mantém o mesmo padrão?',
-      resposta_conversao: 'Sim, lote padronizado com conferência unitária antes da expedição.',
-    },
-    {
-      pergunta: 'Como tirar dúvidas adicionais antes da compra?',
-      resposta_conversao: 'Utilize o campo de perguntas do anúncio para confirmação técnica rápida.',
-    },
-  ];
-
-  const beneficios_tabela = (techSpecs.length >= 4 ? techSpecs : [produto, ...techSpecs, guaranteeText])
-    .slice(0, 6)
-    .map((spec) => ({
-      caracteristica: spec,
-      beneficio_real: `Entrega funcionalidade direta para ${targetAudience} com especificação comprovada.`,
-    }));
-
-  const descricao_pronta = [
-    '1. GANCHO',
-    `Solução técnica para quem procura ${produto} com especificações claras para ${targetAudience}. Projetado com foco em funcionalidade prática e transparência total de uso.`,
-    '',
-    '2. FICHA TÉCNICA REAL',
-    ...(techSpecs.length > 0 ? techSpecs.map((s) => `- ${s}`) : [`- Produto: ${produto}`]),
-    ...(marca ? [`- Marca: ${marca}`] : []),
-    '',
-    '3. QUEBRA DE OBJEÇÕES',
-    ...baseQuestions.slice(0, 5).map((q) => `- ${q.pergunta}\n  R: ${q.resposta_conversao}`),
-    '',
-    '4. GARANTIA E CTA',
-    `${guaranteeText}. Estoque no Brasil com envio rápido e rastreado. Confira a ficha técnica acima e finalize seu pedido com segurança.`,
-  ].join('\n');
-
-  return {
-    objecoes_15: baseQuestions,
-    top_5_objecoes: baseQuestions.slice(0, 5).map((q) => q.pergunta),
-    beneficios_tabela,
-    beneficios_3_frases: [
-      `${produto} com especificações técnicas transparentes: ${specSummary}.`,
-      `Estrutura planejada para ${targetAudience} com suporte de ${guaranteeText}.`,
-      'Estoque nacional no Brasil com Nota Fiscal e conferência prévia de envio.',
-    ],
-    beneficio_destaque: `${produto} com ficha técnica validada, envio nacional no Brasil e ${guaranteeText}.`,
-    titulos_seo,
-    top_3_titulos_explicados: titulos_seo.slice(0, 3).map((t, i) => ({
-      titulo: t.titulo,
-      por_que_funciona:
-        i === 0
-          ? 'Posiciona o termo principal de busca à esquerda para indexação máxima.'
-          : i === 1
-            ? 'Combina especificação técnica concreta com intenção direta de compra.'
-            : 'Reforça atributo funcional e confiança fiscal dentro de 60 caracteres.',
-    })),
-    descricao_pronta,
-    comparativo_honesto: [
-      {
-        criterio: 'Transparência de Ficha Técnica',
-        meu_produto: specSummary,
-        outras_opcoes: 'Descrições genéricas sem medidas ou especificações exatas',
-      },
-      {
-        criterio: 'SEO de Título (<= 60 chars)',
-        meu_produto: 'Palavras-chave reais de busca sem termos vazios',
-        outras_opcoes: 'Excesso de adjetivos sem foco técnico',
-      },
-      {
-        criterio: 'Quebra de Objeções (FAQ)',
-        meu_produto: '5 dúvidas críticas respondidas no corpo do anúncio',
-        outras_opcoes: 'Sem respostas preventivas antes da compra',
-      },
-      {
-        criterio: 'Garantia e Documentação',
-        meu_produto: guaranteeText,
-        outras_opcoes: 'Condições pouco claras de cobertura no Brasil',
-      },
-      {
-        criterio: 'Expedição Nacional',
-        meu_produto: 'Envio no Brasil com rastreio e conferência',
-        outras_opcoes: 'Prazos variáveis sem previsibilidade',
-      },
-    ],
-    comparativo_frase_fechamento:
-      'Anúncio construído com dados técnicos reais e estrutura focada em conversão no Brasil.',
-    plano_teste_ab: [
-      {
-        ordem: 1,
-        variacao_isolada: 'Título',
-        o_que_testar: `Alternar entre "${titulos_seo[0]?.titulo || produto}" e "${titulos_seo[1]?.titulo || produto}"`,
-        metrica_observar: 'CTR (Taxa de Cliques) na busca orgânica e Ads',
-        dias_teste: 7,
-      },
-      {
-        ordem: 2,
-        variacao_isolada: '1ª Foto de Capa',
-        o_que_testar: 'Foto limpa em fundo branco vs. foto com selo técnico de medidas/capacidade',
-        metrica_observar: 'Cliques por impressão (CTR)',
-        dias_teste: 7,
-      },
-      {
-        ordem: 3,
-        variacao_isolada: 'Abertura da Descrição',
-        o_que_testar: 'Gancho focado em dor de uso vs. gancho focado em especificação técnica',
-        metrica_observar: 'Conversão de visitas para pedidos (%)',
-        dias_teste: 7,
-      },
-      {
-        ordem: 4,
-        variacao_isolada: 'Precificação e Parcelamento',
-        o_que_testar: 'Ajuste de margem frente ao preço médio do radar mantendo margem positiva',
-        metrica_observar: 'Lucro líquido por unidade e ACOS real',
-        dias_teste: 7,
-      },
-    ],
-    placar_batalha: {
-      nota_novo_anuncio: 9.1,
-      nota_concorrente: hasCompetitorLink ? 7.0 : 0,
-      veredito:
-        'Estrutura técnica de 6 passos montada com palavras-chave reais do Brasil e zero adjetivos genéricos.',
-      vantagens_novo: [
-        'Títulos técnicos até 60 caracteres com palavras-chave de busca',
-        'Descrição escaneável em 4 blocos (Gancho, Ficha, FAQ, Garantia)',
-        'Quebra antecipada das principais objeções de compra',
-      ],
-    },
-  };
-}
-
 async function handleAdFactoryGenerate(
   req: AuthenticatedRequest,
   res: Response
@@ -5879,12 +5665,18 @@ async function handleAdFactoryGenerate(
   }
 
   const ai = getServerGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'GEMINI_API_KEY não configurada no servidor. Configure a chave para gerar anúncios com gemini-3.5-flash-lite.',
+    });
+    return;
+  }
 
   const competitorSnapshot = linkConcorrente
     ? await scrapeBrazilListingDetails(linkConcorrente)
     : null;
 
-  // Pesquisa prévia de palavras-chave reais de busca no Brasil (.com.br HTML + Gemini Free Tier)
   const keywordResearch = await researchBrazilProductKeywords(
     produto,
     ai,
@@ -5902,37 +5694,6 @@ async function handleAdFactoryGenerate(
   const publicoAlvo = publicoAlvoRaw || autoDeducedProfile.perfilComprador;
   const garantiasBrindes =
     garantiasBrindesRaw || 'Nota Fiscal eletrônica e garantia legal no Brasil';
-
-  const fallbackStrategy = buildFallbackAdFactoryStrategy({
-    produto,
-    marca,
-    faixaPreco,
-    publicoAlvo,
-    garantiasBrindes,
-    fichaTecnica,
-    realKeywords: realKeywords.map((k) => k.keyword),
-    hasCompetitorLink: Boolean(linkConcorrente),
-  });
-
-  if (!ai) {
-    const qualidadeScore = calculateAdFactoryQualityScore({
-      produto,
-      strategy: fallbackStrategy,
-      realKeywords: realKeywords.map((k) => k.keyword),
-      garantiasBrindes,
-      faixaPreco,
-      hasCompetitorLink: Boolean(linkConcorrente),
-    });
-    res.status(200).json({
-      strategy: fallbackStrategy,
-      qualidadeScore,
-      realKeywords,
-      competitorSnapshot,
-      perfilCompradorDeduzido: publicoAlvo,
-      queixasCategoriaDeduzidas: autoDeducedProfile.principaisQueixasCategoria,
-    });
-    return;
-  }
 
   const kwSummary =
     realKeywords.length > 0
@@ -5954,11 +5715,10 @@ async function handleAdFactoryGenerate(
 Você é um copywriter técnico sênior e estrategista de SEO especialista em marketplaces brasileiros (Mercado Livre, Shopee, Magalu).
 Gere uma estratégia COMPLETA seguindo exatamente a Metodologia de 6 Passos abaixo.
 
-REGRA CRÍTICA DE SEO TÉCNICO REAL (TOLERÂNCIA ZERO PARA ENCHIMENTO):
+REGRA CRÍTICA DE SEO REAL (TOLERÂNCIA ZERO PARA ENCHIMENTO OU TEMPLATES GENÉRICOS):
 - É ESTRITAMENTE PROIBIDO inventar especificações que não constam na Ficha Técnica do cliente.
 - É ESTRITAMENTE PROIBIDO usar adjetivos genéricos ou vazios de spam no título ou na descrição, tais como: ${forbiddenTermsDisplay}.
-- Use exclusivamente as palavras-chave REAIS pesquisadas no Brasil + atributos técnicos concretos (modelo, material, medidas, capacidade, quantidade, compatibilidade, uso prático).
-- Deduza rigorosamente o perfil exato do comprador brasileiro desta categoria e responda às principais queixas/dúvidas reais antes da compra.
+- Use exclusivamente as palavras-chave REAIS pesquisadas no Brasil + atributos reais do produto (marca, sabor, espécie, fase de vida, peso líquido/unitário, medidas, quantidade, uso prático).
 
 DADOS DO PRODUTO DO CLIENTE:
 - Produto: ${produto}
@@ -5983,138 +5743,113 @@ ${competitorBlock}
 
 REGRAS OBRIGATÓRIAS DE SAÍDA (RESPONDA ESTRITAMENTE EM JSON VÁLIDO):
 {
-  "objecoes_15": [ { "pergunta": "...", "resposta_conversao": "..." } ], // EXATAMENTE 15 itens
-  "top_5_objecoes": [ "..." ], // EXATAMENTE 5 strings
-  "beneficios_tabela": [ { "caracteristica": "...", "beneficio_real": "..." } ], // 6 a 8 itens baseados na ficha técnica real
-  "beneficios_3_frases": [ "..." ], // EXATAMENTE 3 frases técnicas prontas
-  "beneficio_destaque": "Frase única objetiva com o benefício técnico principal",
-  "titulos_seo": [ { "opcao": 1, "titulo": "...", "caracteres": 55 } ], // EXATAMENTE 10 títulos técnicos estruturados (<= 60 chars) começando pela palavra-chave líder real, ZERO adjetivos genéricos
-  "top_3_titulos_explicados": [ { "titulo": "...", "por_que_funciona": "..." } ], // EXATAMENTE 3 itens
-  "descricao_pronta": "Descrição completa e escaneável pronta para copiar e colar dividida exatamente em 4 blocos claros:\n1. GANCHO\n(Abertura objetiva de 2 a 3 linhas conectando problema prático e solução)\n\n2. FICHA TÉCNICA REAL\n(Especificações técnicas exatas em tópicos com hífens sem inventar dados)\n\n3. QUEBRA DE OBJEÇÕES\n(FAQ respondendo objetivamente as 5 principais dúvidas de compra/uso/compatibilidade)\n\n4. GARANTIA E CTA\n(Nota fiscal, garantia real, postagem no Brasil e chamada clara para compra)",
-  "comparativo_honesto": [ { "criterio": "...", "meu_produto": "...", "outras_opcoes": "..." } ], // 5 a 6 critérios (PROIBIDO citar nomes de concorrentes)
+  "objecoes_15": [ { "pergunta": "...", "resposta_conversao": "..." } ],
+  "top_5_objecoes": [ "..." ],
+  "beneficios_tabela": [ { "caracteristica": "...", "beneficio_real": "..." } ],
+  "beneficios_3_frases": [ "..." ],
+  "beneficio_destaque": "Frase única objetiva com o benefício principal do produto",
+  "titulos_seo": [ { "opcao": 1, "titulo": "...", "caracteres": 55 } ],
+  "top_3_titulos_explicados": [ { "titulo": "...", "por_que_funciona": "..." } ],
+  "descricao_pronta": "Descrição completa, persuasiva e escaneável pronta para copiar e colar dividida em Gancho de compra específico para este produto, Ficha Técnica Real com os atributos exatos, Quebra de Objeções reais de compradores deste produto, e Garantia/Envio.",
+  "comparativo_honesto": [ { "criterio": "...", "meu_produto": "...", "outras_opcoes": "..." } ],
   "comparativo_frase_fechamento": "...",
-  "plano_teste_ab": [ { "ordem": 1, "variacao_isolada": "Título", "o_que_testar": "...", "metrica_observar": "...", "dias_teste": 7 } ], // EXATAMENTE 4 etapas
+  "plano_teste_ab": [ { "ordem": 1, "variacao_isolada": "Título", "o_que_testar": "...", "metrica_observar": "...", "dias_teste": 7 } ],
   "placar_batalha": { "nota_novo_anuncio": 9.2, "nota_concorrente": 6.8, "veredito": "...", "vantagens_novo": ["...", "...", "..."] }
 }
 `.trim();
 
   try {
-    const { response } = await generateGeminiContentWithCascade(ai, {
+    const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
       contents: prompt,
       systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda apenas em JSON válido em português do Brasil sem adjetivos genéricos ou dados inventados.`,
+      responseMimeType: 'application/json',
     });
 
     const parsed = extractJsonObjectFromText(response.text || '');
     if (!parsed) {
-      const qualidadeScore = calculateAdFactoryQualityScore({
-        produto,
-        strategy: fallbackStrategy,
-        realKeywords: realKeywords.map((k) => k.keyword),
-        garantiasBrindes,
-        faixaPreco,
-        hasCompetitorLink: Boolean(linkConcorrente),
-      });
-      res.status(200).json({
-        strategy: fallbackStrategy,
-        qualidadeScore,
-        realKeywords,
-        competitorSnapshot,
+      res.status(502).json({
+        error: `A API Gemini (${modelUsed}) retornou uma resposta inválida que não pôde ser interpretada como JSON.`,
       });
       return;
     }
 
     const rawTitles = Array.isArray(parsed.titulos_seo) ? parsed.titulos_seo : [];
-    const cleanTitles = rawTitles.slice(0, 10).map((item, idx) => {
-      const rawTitle =
-        item && typeof item === 'object'
-          ? String((item as Record<string, unknown>).titulo || '')
-          : String(item || '');
-      const t = truncateSeoTitle60(rawTitle);
-      return {
-        opcao: idx + 1,
-        titulo: t,
-        caracteres: t.length,
-      };
-    });
+    const cleanTitles = rawTitles
+      .slice(0, 10)
+      .map((item, idx) => {
+        const rawTitle =
+          item && typeof item === 'object'
+            ? String((item as Record<string, unknown>).titulo || '')
+            : String(item || '');
+        const t = truncateSeoTitle60(rawTitle);
+        return {
+          opcao: idx + 1,
+          titulo: t,
+          caracteres: t.length,
+        };
+      })
+      .filter((t) => t.titulo.length > 0);
+
+    const placarObj =
+      parsed.placar_batalha && typeof parsed.placar_batalha === 'object'
+        ? (parsed.placar_batalha as Record<string, unknown>)
+        : {};
 
     const strategy: AdFactoryStrategyOutput = {
-      objecoes_15:
-        Array.isArray(parsed.objecoes_15) && parsed.objecoes_15.length > 0
-          ? parsed.objecoes_15.slice(0, 15).map((o: Record<string, unknown>) => ({
-              pergunta: String(o?.pergunta || '').trim(),
-              resposta_conversao: String(o?.resposta_conversao || '').trim(),
-            }))
-          : fallbackStrategy.objecoes_15,
-      top_5_objecoes:
-        Array.isArray(parsed.top_5_objecoes) && parsed.top_5_objecoes.length > 0
-          ? parsed.top_5_objecoes.slice(0, 5).map((s) => String(s || '').trim()).filter(Boolean)
-          : fallbackStrategy.top_5_objecoes,
-      beneficios_tabela:
-        Array.isArray(parsed.beneficios_tabela) && parsed.beneficios_tabela.length > 0
-          ? parsed.beneficios_tabela.slice(0, 8).map((b: Record<string, unknown>) => ({
-              caracteristica: String(b?.caracteristica || '').trim(),
-              beneficio_real: String(b?.beneficio_real || '').trim(),
-            }))
-          : fallbackStrategy.beneficios_tabela,
-      beneficios_3_frases:
-        Array.isArray(parsed.beneficios_3_frases) && parsed.beneficios_3_frases.length > 0
-          ? parsed.beneficios_3_frases.slice(0, 3).map((s) => String(s || '').trim()).filter(Boolean)
-          : fallbackStrategy.beneficios_3_frases,
-      beneficio_destaque:
-        String(parsed.beneficio_destaque || '').trim() || fallbackStrategy.beneficio_destaque,
-      titulos_seo: cleanTitles.length >= 3 ? cleanTitles : fallbackStrategy.titulos_seo,
-      top_3_titulos_explicados:
-        Array.isArray(parsed.top_3_titulos_explicados) && parsed.top_3_titulos_explicados.length > 0
-          ? parsed.top_3_titulos_explicados.slice(0, 3).map((t: Record<string, unknown>) => ({
-              titulo: truncateSeoTitle60(String(t?.titulo || '')),
-              por_que_funciona: String(t?.por_que_funciona || '').trim(),
-            }))
-          : fallbackStrategy.top_3_titulos_explicados,
-      descricao_pronta:
-        String(parsed.descricao_pronta || '').trim() || fallbackStrategy.descricao_pronta,
-      comparativo_honesto:
-        Array.isArray(parsed.comparativo_honesto) && parsed.comparativo_honesto.length > 0
-          ? parsed.comparativo_honesto.slice(0, 6).map((c: Record<string, unknown>) => ({
-              criterio: String(c?.criterio || '').trim(),
-              meu_produto: String(c?.meu_produto || '').trim(),
-              outras_opcoes: String(c?.outras_opcoes || '').trim(),
-            }))
-          : fallbackStrategy.comparativo_honesto,
-      comparativo_frase_fechamento:
-        String(parsed.comparativo_frase_fechamento || '').trim() ||
-        fallbackStrategy.comparativo_frase_fechamento,
-      plano_teste_ab:
-        Array.isArray(parsed.plano_teste_ab) && parsed.plano_teste_ab.length > 0
-          ? parsed.plano_teste_ab.slice(0, 4).map((p: Record<string, unknown>, idx: number) => ({
-              ordem: Number(p?.ordem || idx + 1),
-              variacao_isolada: String(p?.variacao_isolada || 'Título').trim(),
-              o_que_testar: String(p?.o_que_testar || '').trim(),
-              metrica_observar: String(p?.metrica_observar || '').trim(),
-              dias_teste: Math.max(1, Math.round(Number(p?.dias_teste) || 7)),
-            }))
-          : fallbackStrategy.plano_teste_ab,
+      objecoes_15: Array.isArray(parsed.objecoes_15)
+        ? parsed.objecoes_15.slice(0, 15).map((o: Record<string, unknown>) => ({
+            pergunta: String(o?.pergunta || '').trim(),
+            resposta_conversao: String(o?.resposta_conversao || '').trim(),
+          }))
+        : [],
+      top_5_objecoes: Array.isArray(parsed.top_5_objecoes)
+        ? parsed.top_5_objecoes.slice(0, 5).map((s) => String(s || '').trim()).filter(Boolean)
+        : [],
+      beneficios_tabela: Array.isArray(parsed.beneficios_tabela)
+        ? parsed.beneficios_tabela.slice(0, 8).map((b: Record<string, unknown>) => ({
+            caracteristica: String(b?.caracteristica || '').trim(),
+            beneficio_real: String(b?.beneficio_real || '').trim(),
+          }))
+        : [],
+      beneficios_3_frases: Array.isArray(parsed.beneficios_3_frases)
+        ? parsed.beneficios_3_frases.slice(0, 3).map((s) => String(s || '').trim()).filter(Boolean)
+        : [],
+      beneficio_destaque: String(parsed.beneficio_destaque || '').trim(),
+      titulos_seo: cleanTitles,
+      top_3_titulos_explicados: Array.isArray(parsed.top_3_titulos_explicados)
+        ? parsed.top_3_titulos_explicados.slice(0, 3).map((t: Record<string, unknown>) => ({
+            titulo: truncateSeoTitle60(String(t?.titulo || '')),
+            por_que_funciona: String(t?.por_que_funciona || '').trim(),
+          }))
+        : [],
+      descricao_pronta: String(parsed.descricao_pronta || '').trim(),
+      comparativo_honesto: Array.isArray(parsed.comparativo_honesto)
+        ? parsed.comparativo_honesto.slice(0, 6).map((c: Record<string, unknown>) => ({
+            criterio: String(c?.criterio || '').trim(),
+            meu_produto: String(c?.meu_produto || '').trim(),
+            outras_opcoes: String(c?.outras_opcoes || '').trim(),
+          }))
+        : [],
+      comparativo_frase_fechamento: String(parsed.comparativo_frase_fechamento || '').trim(),
+      plano_teste_ab: Array.isArray(parsed.plano_teste_ab)
+        ? parsed.plano_teste_ab.slice(0, 4).map((p: Record<string, unknown>, idx: number) => ({
+            ordem: Number(p?.ordem || idx + 1),
+            variacao_isolada: String(p?.variacao_isolada || 'Título').trim(),
+            o_que_testar: String(p?.o_que_testar || '').trim(),
+            metrica_observar: String(p?.metrica_observar || '').trim(),
+            dias_teste: Math.max(1, Math.round(Number(p?.dias_teste) || 7)),
+          }))
+        : [],
       placar_batalha: {
-        nota_novo_anuncio: Number(
-          (parsed.placar_batalha as Record<string, unknown> | undefined)?.nota_novo_anuncio ?? 9.0
-        ),
-        nota_concorrente: Number(
-          (parsed.placar_batalha as Record<string, unknown> | undefined)?.nota_concorrente ??
-            (linkConcorrente ? 6.8 : 0)
-        ),
-        veredito: String(
-          (parsed.placar_batalha as Record<string, unknown> | undefined)?.veredito ||
-            'Anúncio estruturado com SEO técnico real e quebra de objeções superiores.'
-        ).trim(),
-        vantagens_novo: Array.isArray(
-          (parsed.placar_batalha as Record<string, unknown> | undefined)?.vantagens_novo
-        )
-          ? (
-              (parsed.placar_batalha as Record<string, unknown>).vantagens_novo as unknown[]
-            )
+        nota_novo_anuncio: Number(placarObj.nota_novo_anuncio ?? 9.0),
+        nota_concorrente: Number(placarObj.nota_concorrente ?? (linkConcorrente ? 6.8 : 0)),
+        veredito: String(placarObj.veredito || '').trim(),
+        vantagens_novo: Array.isArray(placarObj.vantagens_novo)
+          ? (placarObj.vantagens_novo as unknown[])
               .slice(0, 4)
               .map((v) => String(v || '').trim())
               .filter(Boolean)
-          : fallbackStrategy.placar_batalha.vantagens_novo,
+          : [],
       },
     };
 
@@ -6136,22 +5871,10 @@ REGRAS OBRIGATÓRIAS DE SAÍDA (RESPONDA ESTRITAMENTE EM JSON VÁLIDO):
       perfilCompradorDeduzido: publicoAlvo,
       queixasCategoriaDeduzidas: autoDeducedProfile.principaisQueixasCategoria,
     });
-  } catch {
-    const qualidadeScore = calculateAdFactoryQualityScore({
-      produto,
-      strategy: fallbackStrategy,
-      realKeywords: realKeywords.map((k) => k.keyword),
-      garantiasBrindes,
-      faixaPreco,
-      hasCompetitorLink: Boolean(linkConcorrente),
-    });
-    res.status(200).json({
-      strategy: fallbackStrategy,
-      qualidadeScore,
-      realKeywords,
-      competitorSnapshot,
-      perfilCompradorDeduzido: publicoAlvo,
-      queixasCategoriaDeduzidas: autoDeducedProfile.principaisQueixasCategoria,
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    res.status(502).json({
+      error: `Erro na geração via Gemini API (${PRIMARY_GEMINI_MODEL} / ${FALLBACK_GEMINI_MODEL}): ${errMsg}`,
     });
   }
 }
@@ -6247,6 +5970,9 @@ async function handleAdRescueAnalyze(
     catalogo?: unknown;
     descricaoAtual?: unknown;
     suspeita?: unknown;
+    descriptionMode?: unknown;
+    categoryName?: unknown;
+    atributos?: unknown;
   };
 
   const url = typeof body.url === 'string' ? body.url.trim() : '';
@@ -6262,6 +5988,10 @@ async function handleAdRescueAnalyze(
   let descricaoAtual =
     typeof body.descricaoAtual === 'string' ? body.descricaoAtual.trim() : '';
   const suspeita = typeof body.suspeita === 'string' ? body.suspeita.trim() : '';
+  const requestedMode =
+    body.descriptionMode === 'melhorar' || body.descriptionMode === 'criar_do_zero'
+      ? body.descriptionMode
+      : undefined;
 
   if (url && !isAllowedBrazilMarketplaceUrl(url)) {
     res.status(400).json({
@@ -6279,11 +6009,22 @@ async function handleAdRescueAnalyze(
     return;
   }
 
+  const ai = getServerGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'GEMINI_API_KEY não configurada no servidor. Configure a variável de ambiente GEMINI_API_KEY para gerar títulos e descrição via Gemini (gemini-3.5-flash-lite).',
+    });
+    return;
+  }
+
   let marketplace: AdRescueDiagnosisResult['listing']['marketplace'] = 'Manual';
   let fonteDados = 'Dados Manuais Informados';
   let precoOrigem: DataOriginType = preco > 0 ? 'leitura_direta' : 'estimativa';
   let fotosOrigem: DataOriginType = fotos > 0 ? 'leitura_direta' : 'estimativa';
   let origemDados: DataOriginType = preco > 0 && fotos > 0 ? 'leitura_direta' : 'estimativa';
+  let categoryName =
+    typeof body.categoryName === 'string' ? body.categoryName.trim() : '';
 
   const mlbId = bodyItemId || (url ? extractMlbItemIdFromUrl(url) : null);
   let officialDetail: MlOfficialItemDetailPayload | null = null;
@@ -6310,8 +6051,11 @@ async function handleAdRescueAnalyze(
     }
     full = officialDetail.full;
     catalogo = officialDetail.catalogListing;
-    if (!descricaoAtual && officialDetail.descricaoAtual) {
+    if (officialDetail.descricaoAtual) {
       descricaoAtual = officialDetail.descricaoAtual;
+    }
+    if (officialDetail.categoryName) {
+      categoryName = officialDetail.categoryName;
     }
     if (visitas30d <= 0) {
       visitas30d = officialDetail.visitas.d30;
@@ -6354,7 +6098,10 @@ async function handleAdRescueAnalyze(
     titulo = extractProductSlugTitleFromUrl(url);
   }
 
-  // Pesquisa concorrência direta no mercado brasileiro para o título identificado
+  const descriptionMode: 'melhorar' | 'criar_do_zero' =
+    requestedMode || (descricaoAtual.trim().length > 0 ? 'melhorar' : 'criar_do_zero');
+
+  // Pesquisa concorrência direta real no mercado brasileiro para o título identificado
   const cleanSearchTerms = titulo
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
@@ -6411,33 +6158,24 @@ async function handleAdRescueAnalyze(
     }));
   }
 
-  // Garante que preço, fotos e média da categoria NUNCA fiquem zerados
-  if (preco <= 0) {
-    preco =
-      precoMedioConcorrencia > 0
-        ? Number((precoMedioConcorrencia * 1.04).toFixed(2))
-        : estimateBrazilFallbackPriceFromTitle(titulo);
-    precoOrigem = 'estimativa';
-    origemDados = 'estimativa';
-  }
-  if (fotos <= 0) {
-    fotos = 4;
-    fotosOrigem = 'estimativa';
-    origemDados = 'estimativa';
-  }
-  if (precoMedioConcorrencia <= 0) {
-    precoMedioConcorrencia = Number((preco * 0.94).toFixed(2));
-  }
-  if (precoMinConcorrencia <= 0) {
-    precoMinConcorrencia = Number((precoMedioConcorrencia * 0.85).toFixed(2));
-  }
-
-  const ai = getServerGeminiClient();
   const keywordResearch = await researchBrazilProductKeywords(
     cleanSearchTerms || titulo,
     ai,
     titulo
   );
+
+  const bodyAtributos = Array.isArray(body.atributos)
+    ? body.atributos
+        .map((a) => {
+          if (!a || typeof a !== 'object') return null;
+          const obj = a as Record<string, unknown>;
+          const id = String(obj.id || '').trim().toUpperCase();
+          const name = String(obj.name || id).trim();
+          const valueName = String(obj.valueName || '').trim();
+          return id && valueName ? { id, name, valueName } : null;
+        })
+        .filter((x): x is { id: string; name: string; valueName: string } => Boolean(x))
+    : [];
 
   const atributosReais = officialDetail
     ? officialDetail.fichaTecnica.preenchidos.map((a) => ({
@@ -6445,48 +6183,21 @@ async function handleAdRescueAnalyze(
         name: a.name,
         valueName: a.valueName,
       }))
-    : [];
+    : bodyAtributos;
 
-  const fallbackResult = buildFallbackAdRescueDiagnosis({
-    url,
-    marketplace,
-    titulo,
-    preco,
-    fotos,
-    posicaoEstimada,
-    full,
-    catalogo,
-    visitas30d,
-    vendas30d,
-    precoMedioConcorrencia,
-    precoMinConcorrencia,
-    concorrentesDiretos,
-    fonteDados,
-    origemDados,
-    precoOrigem,
-    fotosOrigem,
-    palavrasChaveReais: keywordResearch.searchKeywordsList.slice(0, 10),
-    atributosReais,
-    descricaoAtual,
-  });
-
-  if (officialDetail && officialDetail.fichaTecnica.faltantes.length > 0) {
-    const faltantesNomes = officialDetail.fichaTecnica.faltantes
-      .slice(0, 5)
-      .map((f) => f.name)
-      .join(', ');
-    fallbackResult.alteracoesProntas.checklistMelhoria.unshift(
-      `Completar ${officialDetail.fichaTecnica.totalFaltantes} atributo(s) faltante(s) na ficha técnica oficial do Mercado Livre (${faltantesNomes}) — taxa atual de preenchimento: ${officialDetail.fichaTecnica.taxaPreenchimentoPct}%.`
-    );
-  }
-
-  if (!ai) {
-    res.status(200).json({
-      diagnosis: fallbackResult,
-      officialDetail: officialDetail || undefined,
-    });
-    return;
-  }
+  const fichaTecnicaCompletaJson = {
+    categoriaReal: categoryName || officialDetail?.categoryName || 'Não informada pela API',
+    caminhoCategoria: officialDetail?.categoryPath || '',
+    atributosChave: officialDetail?.atributosChave || {},
+    todosAtributosPreenchidos: atributosReais,
+    atributosFaltantes: officialDetail
+      ? officialDetail.fichaTecnica.faltantes.slice(0, 15).map((f) => ({
+          id: f.id,
+          name: f.name,
+          obrigatorio: f.required || f.catalogRequired,
+        }))
+      : [],
+  };
 
   const compSummary =
     concorrentesDiretos.length > 0
@@ -6496,12 +6207,13 @@ async function handleAdRescueAnalyze(
               `${i + 1}. ${c.titulo} | R$ ${c.preco.toFixed(2)} | Full=${c.full ? 'Sim' : 'Não'} | Catálogo=${c.catalogo ? 'Sim' : 'Não'}`
           )
           .join('\n')
-      : 'Sem concorrentes diretos capturados na busca pública.';
+      : 'Nenhum concorrente encontrado na busca.';
 
   const kwRescueSummary =
     keywordResearch.searchKeywordsList.length > 0
       ? keywordResearch.searchKeywordsList.slice(0, 14).join(', ')
-      : 'Use exclusivamente os termos técnicos literais do anúncio real.';
+      : 'Use exclusivamente os termos reais do produto e dos atributos da API.';
+
   const forbiddenTermsDisplay = [
     ...FORBIDDEN_GENERIC_SEO_TERMS.slice(0, 14),
     'promoção',
@@ -6511,83 +6223,100 @@ async function handleAdRescueAnalyze(
     'barato',
   ].join(', ');
 
-  const filledAttrsSummary =
-    atributosReais.length > 0
-      ? `\n- Atributos Técnicos Reais Preenchidos: ${atributosReais
-          .slice(0, 12)
-          .map((a) => `${a.name}: ${a.valueName}`)
-          .join(' | ')}`
-      : '';
-
-  const officialTechBlock = officialDetail
-    ? `\n- Estoque Real (OAuth): ${officialDetail.availableQuantity} un. | Tipo Anúncio: ${officialDetail.tipoAnuncio} (${officialDetail.listingTypeId})\n- Visitas Reais Oficiais: 24h=${officialDetail.visitas.h24}, 7d=${officialDetail.visitas.d7}, 15d=${officialDetail.visitas.d15}, 30d=${officialDetail.visitas.d30}\n- Ficha Técnica Oficial: ${officialDetail.fichaTecnica.totalPreenchidos} preenchidos / ${officialDetail.fichaTecnica.totalFaltantes} faltantes (${officialDetail.fichaTecnica.taxaPreenchimentoPct}% completa). Faltantes prioritários: ${
-        officialDetail.fichaTecnica.faltantes
-          .slice(0, 8)
-          .map((f) => `${f.name}${f.required ? ' [Obrigatório]' : ''}`)
-          .join(', ') || 'Nenhum'
-      }${filledAttrsSummary}`
-    : '';
+  const modeInstructions =
+    descriptionMode === 'melhorar'
+      ? `
+MODO SOLICITADO: MELHORAR DESCRIÇÃO ATUAL
+Você recebeu abaixo o plain_text REAL da descrição atual cadastrada no Mercado Livre e a Ficha Técnica completa extraída da API.
+- Aprimore o copywriting, escaneabilidade, palavras-chave reais de busca e seção de perguntas/quebra de objeções específicas para este produto.
+- PRESERVE RIGOROSAMENTE todos os dados verdadeiros já presentes no plain_text original e nos atributos da API (pesos exatos, sabores, marca, quantidade, dimensões, orientações de uso, composição). Nunca substitua pesos reais por valores genéricos como 1kg.
+- DESCRIÇÃO ATUAL REAL (plain_text):
+"""
+${descricaoAtual || '(Anúncio sem texto atual cadastrado)'}
+"""`
+      : `
+MODO SOLICITADO: CRIAR DESCRIÇÃO DO ZERO
+Ignore qualquer texto antigo e redija do zero uma descrição SEO completa, persuasiva, natural e 100% fiel ao produto usando EXCLUSIVAMENTE o Título real, a Categoria real e o JSON completo da Ficha Técnica extraída da API do Mercado Livre abaixo (pesos reais, sabores, marca, espécie/público, fase da vida, quantidade por embalagem, dimensões e demais atributos). Nunca invente dados que não constam no JSON.`;
 
   const prompt = `
 Você é um especialista sênior em recuperação de anúncios e SEO técnico de e-commerce no Brasil (Mercado Livre).
-Diagnostique por que o anúncio abaixo está vendendo pouco e entregue alterações ESTRATÉGICAS PRONTAS para copiar e colar.
+Analise os dados reais abaixo e gere títulos SEO e uma descrição completa via Gemini (gemini-3.5-flash-lite) com ZERO frases genéricas ou templates robóticos.
 
-REGRA CRÍTICA DE TÍTULOS E DESCRIÇÃO SEO REAL:
-1. PROIBIDO repetir ou apenas copiar o "Título Atual" (${titulo}) nos novos títulos sugeridos. Cada uma das 4 opções de título DEVE ser distinta, ter ESTRITAMENTE até 60 caracteres e combinar o produto principal com os termos mais pesquisados pelos compradores (marca, peso/quantidade, benefício/sabor, público-alvo e diferencial real).
-2. PROIBIDO usar palavras proibidas/marketing vazio nos títulos ou descrição como: ${forbiddenTermsDisplay}.
-3. PROIBIDO inventar especificações que não existam no anúncio ou nos atributos reais abaixo.
-4. A "novaDescricaoCompleta" deve estar pronta para copiar e colar no Mercado Livre, estruturada exatamente nesta sequência limpa (usando marcadores • e sem numeração 1., 2., 3.):
-   - Parágrafo inicial forte (Gancho de Compra para quem busca o produto)
-   - PRINCIPAIS BENEFÍCIOS: (lista com • )
-   - ESPECIFICAÇÕES TÉCNICAS: (lidas dos atributos reais do anúncio com • )
-   - CONTEÚDO DA EMBALAGEM: (quantidade exata com • )
-   - GARANTIA E ENVIO: (NF-e, envio Full/rápido e garantia CDC com • )
+${modeInstructions}
 
-DADOS REAIS DO ANÚNCIO:
-- URL: ${url || 'Não informada (modo manual)'}
-- Marketplace: ${marketplace}
-- Título Atual: ${titulo}
-- Preço Atual: R$ ${preco.toFixed(2)}
-- Fotos detectadas: ${fotos || 4}
-- Posição estimada na busca: ${posicaoEstimada ?? 'Fora do Top 20'}
-- Envio Full: ${full ? 'Sim' : 'Não'}
-- Catálogo / Buy Box: ${catalogo ? 'Sim' : 'Não'}
-- Visitas 30d: ${visitas30d} | Vendas 30d: ${vendas30d}
-- Preço Médio Concorrência Direta: R$ ${precoMedioConcorrencia.toFixed(2)} (Mín: R$ ${precoMinConcorrencia.toFixed(2)})
-- Descrição Atual: ${descricaoAtual || 'Não informada'}
-- Suspeita do Vendedor: ${suspeita || 'Não informada'}${officialTechBlock}
+REGRAS CRÍTICAS:
+1. TÍTULOS SEO (4 opções):
+   - Cada uma das 4 opções DEVE ser distinta, ter ESTRITAMENTE até 60 caracteres, e NÃO repetir ou copiar o Título Atual ("${titulo}").
+   - NUNCA repita a mesma marca ou palavra duas vezes no mesmo título (proibido repetir marca ou siglas sem sentido).
+   - Combine exatamente o produto real (marca, linha/sabor, indicação/espécie e peso/quantidade exata da ficha técnica) com os termos que compradores realmente digitam na busca.
+2. DESCRIÇÃO E QUEBRA DE OBJEÇÕES 100% ESPECÍFICAS DO PRODUTO:
+   - PROIBIDO frases genéricas de template como "Solução técnica", "ausência de vazamentos", "O material suporta uso contínuo?", "especificações conferidas", "padrão ML" ou ${forbiddenTermsDisplay}.
+   - Explique os benefícios reais deste produto específico (ex.: nutrição, palatabilidade, ingredientes/sabores, rendimento, medidas reais, peso unitário e total da embalagem conforme a ficha técnica).
+   - Inclua perguntas e respostas reais que compradores desse produto fazem antes de comprar (usando os dados exatos lidos da API).
+   - Liste a ficha técnica real extraída da API (sem inventar dados nem substituir pesos reais por 1kg).
+3. CHECKLIST INTELIGENTE:
+   - Fotos atuais: ${fotos}. Se fotos >= 6, marque "✅ Fotos OK (${fotos} fotos cadastradas)"; se < 6, recomende completar para pelo menos 6 fotos.
+   - Ficha técnica: ${officialDetail ? `${officialDetail.fichaTecnica.totalPreenchidos}/${officialDetail.fichaTecnica.totalCategoria} (${officialDetail.fichaTecnica.taxaPreenchimentoPct}%), ${officialDetail.fichaTecnica.totalFaltantes} faltantes` : 'Conforme atributos disponíveis'}. Só peça para completar atributos se houver atributos faltantes reais.
 
-PALAVRAS-CHAVE REAIS DE BUSCA NO BRASIL PARA ESTE PRODUTO:
+DADOS COMPLETOS DA API DO MERCADO LIVRE (JSON):
+${JSON.stringify(
+  {
+    url: url || null,
+    marketplace,
+    tituloAtual: titulo,
+    categoriaReal: categoryName || null,
+    precoAtual: preco,
+    fotosReais: fotos,
+    envioFull: full,
+    catalogoBuyBox: catalogo,
+    visitas30d,
+    vendas30d,
+    estoqueDisponivel: officialDetail?.availableQuantity ?? null,
+    tipoAnuncio: officialDetail?.tipoAnuncio ?? null,
+    precoMedioConcorrencia: precoMedioConcorrencia || null,
+    precoMinConcorrencia: precoMinConcorrencia || null,
+    suspeitaVendedor: suspeita || null,
+    fichaTecnicaCompleta: fichaTecnicaCompletaJson,
+  },
+  null,
+  2
+)}
+
+PALAVRAS-CHAVE REAIS DE BUSCA NO BRASIL:
 ${kwRescueSummary}
 
-CONCORRÊNCIA DIRETA ENCONTRADA NO BRASIL:
+CONCORRÊNCIA REAL ENCONTRADA NA BUSCA:
 ${compSummary}
 
-REGRAS DE RESPOSTA (APENAS JSON VÁLIDO):
+RESPONDA EXCLUSIVAMENTE EM JSON VÁLIDO COM ESTA ESTRUTURA EXATA:
 {
   "gargalosDetectados": ["Tráfego/SEO", "Preço fora da faixa", "Falta de Full/Catálogo", "Quebra de Objeções"],
   "gargaloPrincipal": "Tráfego/SEO" | "Preço fora da faixa" | "Falta de Full/Catálogo" | "Quebra de Objeções",
-  "diagnosticoResumo": "Explicação objetiva em 3 frases diagnosticando o motivo exato das poucas vendas frente à concorrência brasileira.",
+  "diagnosticoResumo": "Diagnóstico objetivo em 3 frases explicando por que este anúncio específico está perdendo conversão ou tráfego com base nos números reais e concorrência.",
   "palavrasChaveReais": ["termo real 1", "termo real 2", "termo real 3"],
-  "novosTitulosSeo": [ "Opção 1 distinta <= 60 chars", "Opção 2 distinta <= 60 chars", "Opção 3 distinta <= 60 chars", "Opção 4 distinta <= 60 chars" ],
-  "novaAbertura": "Texto limpo de quebra de objeção pronto para copiar e colar no topo da descrição (parágrafo direto + lista com marcadores simples • ).",
-  "novaDescricaoCompleta": "Descrição SEO completa pronta para copiar e colar com parágrafo Gancho de Compra seguido por PRINCIPAIS BENEFÍCIOS:, ESPECIFICAÇÕES TÉCNICAS:, CONTEÚDO DA EMBALAGEM: e GARANTIA E ENVIO: usando marcadores • e sem numeração interna.",
+  "novosTitulosSeo": ["Opção 1 <= 60 chars", "Opção 2 <= 60 chars", "Opção 3 <= 60 chars", "Opção 4 <= 60 chars"],
+  "novaAbertura": "Abertura persuasiva e quebra de objeções específicas deste produto (com marcadores • e zero template robótico).",
+  "novaDescricaoCompleta": "Descrição SEO completa pronta para copiar e colar no Mercado Livre (com parágrafo inicial forte, benefícios reais do produto, perguntas e respostas reais de compradores, ficha técnica exata lida da API, conteúdo da embalagem e envio/garantia).",
   "precoSugerido": 0.00,
-  "justificativaPreco": "Por que este preço em R$ destrava conversão e competitividade.",
-  "checklistMelhoria": [ "Ação prática 1", "Ação prática 2", "Ação prática 3", "Ação prática 4", "Ação prática 5" ]
+  "justificativaPreco": "Análise objetiva do preço atual frente aos concorrentes reais encontrados.",
+  "checklistMelhoria": ["Item 1", "Item 2", "Item 3", "Item 4", "Item 5"]
 }
 `.trim();
 
   try {
-    const { response } = await generateGeminiContentWithCascade(ai, {
+    const { response, modelUsed } = await generateGeminiContentWithCascade(ai, {
       contents: prompt,
-      systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda apenas em JSON válido em português do Brasil sem repetir o título atual, sem termos proibidos como 'promoção' ou 'frete grátis', sem numerações internas (1., 2., 3.) e sem dados inventados.`,
+      systemInstruction: `${BRAZIL_AI_SYSTEM_INSTRUCTION} Responda apenas em JSON válido em português do Brasil sem repetir o título atual, sem termos proibidos e sem inventar dados ou pesos.`,
+      responseMimeType: 'application/json',
     });
-    const parsed = extractJsonObjectFromText(response.text || '');
+
+    const rawText = String(response.text || '').trim();
+    const parsed = extractJsonObjectFromText(rawText);
     if (!parsed) {
-      res.status(200).json({
-        diagnosis: fallbackResult,
-        officialDetail: officialDetail || undefined,
+      res.status(502).json({
+        error:
+          `A API Gemini (${modelUsed}) não retornou um JSON válido. Resposta recebida: ` +
+          rawText.slice(0, 220),
       });
       return;
     }
@@ -6603,8 +6332,8 @@ REGRAS DE RESPOSTA (APENAS JSON VÁLIDO):
           .map((t) => String(t || '').trim() as AdRescueBottleneckTag)
           .filter((t) => validTags.includes(t))
       : [];
-    const gargalosDetectados =
-      parsedTags.length > 0 ? parsedTags : fallbackResult.gargalosDetectados;
+    const gargalosDetectados: AdRescueBottleneckTag[] =
+      parsedTags.length > 0 ? parsedTags : ['Tráfego/SEO'];
     const rawPrincipal = String(parsed.gargaloPrincipal || '').trim() as AdRescueBottleneckTag;
     const gargaloPrincipal = validTags.includes(rawPrincipal)
       ? rawPrincipal
@@ -6615,80 +6344,90 @@ REGRAS DE RESPOSTA (APENAS JSON VÁLIDO):
           .slice(0, 12)
           .map((k) => String(k || '').trim())
           .filter((k) => k.length >= 2 && detectGenericSeoAdjectives(k).length === 0)
-      : [];
+      : keywordResearch.searchKeywordsList.slice(0, 10);
 
-    const aiTitleCandidates = Array.isArray(parsed.novosTitulosSeo)
+    const rawAiTitles = Array.isArray(parsed.novosTitulosSeo)
       ? parsed.novosTitulosSeo.map((t) => String(t || '').trim()).filter(Boolean)
       : [];
 
-    const novosTitulosSeo = buildDistinctSeoTitles60({
-      currentTitle: titulo,
-      aiCandidates: aiTitleCandidates,
-      palavrasChaveReais:
-        palavrasChaveReais.length > 0
-          ? palavrasChaveReais
-          : fallbackResult.palavrasChaveReais,
-      atributosReais,
-      concorrentesTitulos: concorrentesDiretos.map((c) => c.titulo),
-    });
+    const seenTitles = new Set<string>();
+    const novosTitulosSeo: string[] = [];
+    for (const candidate of rawAiTitles) {
+      if (novosTitulosSeo.length >= 4) break;
+      const capped = truncateSeoTitle60(candidate);
+      if (!capped || capped.length < 10) continue;
+      if (hasForbiddenAdRescueTitleTerm(capped)) continue;
+      if (isTitleRepeatingOriginal(capped, titulo)) continue;
+      const key = capped.toLowerCase();
+      if (seenTitles.has(key)) continue;
+      seenTitles.add(key);
+      novosTitulosSeo.push(capped);
+    }
+    if (novosTitulosSeo.length === 0 && rawAiTitles.length > 0) {
+      for (const candidate of rawAiTitles.slice(0, 4)) {
+        const capped = truncateSeoTitle60(candidate);
+        if (capped && !seenTitles.has(capped.toLowerCase())) {
+          seenTitles.add(capped.toLowerCase());
+          novosTitulosSeo.push(capped);
+        }
+      }
+    }
+
+    const novaAbertura = cleanAdRescueCopyText(String(parsed.novaAbertura || '').trim());
+    const novaDescricaoCompleta = cleanAdRescueCopyText(
+      String(parsed.novaDescricaoCompleta || '').trim()
+    );
+
+    if (!novaDescricaoCompleta) {
+      res.status(502).json({
+        error: `A API Gemini (${modelUsed}) retornou uma descrição vazia. Tente novamente.`,
+      });
+      return;
+    }
 
     const precoSugeridoParsed = parsePriceNumber(parsed.precoSugerido);
-    const cleanedNovaAbertura =
-      cleanAdRescueCopyText(String(parsed.novaAbertura || '')) ||
-      fallbackResult.alteracoesProntas.novaAbertura;
-    const rawAiDesc = cleanAdRescueCopyText(
-      String(parsed.novaDescricaoCompleta || '')
-    );
-    const hasStructuredSections =
-      /PRINCIPAIS BENEF[ÍI]CIOS/i.test(rawAiDesc) &&
-      /ESPECIFICA[ÇC][ÕO]ES T[ÉE]CNICAS/i.test(rawAiDesc) &&
-      /CONTE[ÚU]DO DA EMBALAGEM/i.test(rawAiDesc) &&
-      /GARANTIA E ENVIO/i.test(rawAiDesc);
-    const cleanedNovaDescricaoCompleta =
-      rawAiDesc.length >= 200 && hasStructuredSections
-        ? rawAiDesc
-        : buildStructuredSeoDescription({
-            titulo,
-            full,
-            catalogo,
-            atributosReais,
-            palavrasChaveReais:
-              palavrasChaveReais.length > 0
-                ? palavrasChaveReais
-                : fallbackResult.palavrasChaveReais,
-            descricaoAtual: rawAiDesc || descricaoAtual,
-          });
+    const taxaConversaoPct =
+      visitas30d > 0 ? Number(((vendas30d / visitas30d) * 100).toFixed(2)) : 0;
 
     const diagnosis: AdRescueDiagnosisResult = {
-      listing: fallbackResult.listing,
+      listing: {
+        url,
+        marketplace,
+        titulo,
+        preco,
+        fotos,
+        posicaoEstimada,
+        full,
+        catalogo,
+        visitas30d,
+        vendas30d,
+        taxaConversaoPct,
+        precoMedioConcorrencia,
+        precoMinConcorrencia,
+        concorrentesDiretos,
+        fonteDados,
+        origemDados,
+        precoOrigem,
+        fotosOrigem,
+      },
       gargalosDetectados,
       gargaloPrincipal,
-      diagnosticoResumo:
-        String(parsed.diagnosticoResumo || '').trim() ||
-        fallbackResult.diagnosticoResumo,
-      palavrasChaveReais:
-        palavrasChaveReais.length > 0
-          ? palavrasChaveReais
-          : fallbackResult.palavrasChaveReais,
+      diagnosticoResumo: String(parsed.diagnosticoResumo || '').trim(),
+      palavrasChaveReais,
+      descriptionMode,
+      categoriaNome: categoryName || officialDetail?.categoryName || undefined,
       alteracoesProntas: {
         novosTitulosSeo,
-        novaAbertura: cleanedNovaAbertura,
-        novaDescricaoCompleta: cleanedNovaDescricaoCompleta,
-        precoSugerido:
-          precoSugeridoParsed > 0
-            ? precoSugeridoParsed
-            : fallbackResult.alteracoesProntas.precoSugerido,
-        justificativaPreco:
-          String(parsed.justificativaPreco || '').trim() ||
-          fallbackResult.alteracoesProntas.justificativaPreco,
-        checklistMelhoria:
-          Array.isArray(parsed.checklistMelhoria) &&
-          parsed.checklistMelhoria.length > 0
-            ? parsed.checklistMelhoria
-                .slice(0, 7)
-                .map((c) => String(c || '').trim())
-                .filter(Boolean)
-            : fallbackResult.alteracoesProntas.checklistMelhoria,
+        novaAbertura: novaAbertura || novaDescricaoCompleta.split('\n\n')[0] || '',
+        novaDescricaoCompleta,
+        precoSugerido: precoSugeridoParsed,
+        justificativaPreco: String(parsed.justificativaPreco || '').trim(),
+        checklistMelhoria: Array.isArray(parsed.checklistMelhoria)
+          ? parsed.checklistMelhoria
+              .slice(0, 7)
+              .map((c) => String(c || '').trim())
+              .filter(Boolean)
+          : [],
       },
     };
 
@@ -6696,10 +6435,10 @@ REGRAS DE RESPOSTA (APENAS JSON VÁLIDO):
       diagnosis,
       officialDetail: officialDetail || undefined,
     });
-  } catch {
-    res.status(200).json({
-      diagnosis: fallbackResult,
-      officialDetail: officialDetail || undefined,
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    res.status(502).json({
+      error: `Falha na API Gemini (${PRIMARY_GEMINI_MODEL} / ${FALLBACK_GEMINI_MODEL}): ${errMsg}`,
     });
   }
 }
@@ -9945,7 +9684,7 @@ function buildEstoqueCustosSheetRecord(
     contaId?: string;
     sku: string;
     titulo: string;
-    categoria: CompetitorCategoryName;
+    categoria: string;
     marketplace: MarketplaceName;
     estoqueAtual: number;
     custoCompra: number;
@@ -17206,6 +16945,800 @@ async function handleMlSync(
   }
 }
 
+async function fetchItemStockLocations(
+  itemId: string,
+  accessToken: string,
+  isFull: boolean,
+  availableQuantity: number
+): Promise<{ estoqueFull: number; estoqueProprio: number }> {
+  try {
+    const resp = await fetch(
+      `https://api.mercadolibre.com/items/${itemId}/stock-locations`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          version: 'v2',
+          Accept: 'application/json',
+        },
+      }
+    );
+
+    if (!resp.ok) {
+      return isFull
+        ? { estoqueFull: availableQuantity, estoqueProprio: 0 }
+        : { estoqueFull: 0, estoqueProprio: availableQuantity };
+    }
+
+    const data = await resp.json().catch(() => null);
+    let fullQty = 0;
+    let proprioQty = 0;
+    let foundLocations = false;
+
+    const list = Array.isArray(data)
+      ? data
+      : data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).locations)
+        ? ((data as Record<string, unknown>).locations as unknown[])
+        : data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).stock_locations)
+          ? ((data as Record<string, unknown>).stock_locations as unknown[])
+          : [];
+
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const loc = item as Record<string, unknown>;
+      const qty = Number(loc.available_quantity ?? loc.quantity ?? loc.available_stock ?? 0) || 0;
+      const type = String(loc.type ?? loc.location_type ?? loc.name ?? loc.network_type ?? '').toLowerCase();
+      const logistic = String(loc.logistic_type ?? '').toLowerCase();
+      if (type.includes('fulfillment') || type.includes('full') || logistic === 'fulfillment') {
+        fullQty += qty;
+        foundLocations = true;
+      } else {
+        proprioQty += qty;
+        foundLocations = true;
+      }
+    }
+
+    if (foundLocations) {
+      return { estoqueFull: fullQty, estoqueProprio: proprioQty };
+    }
+
+    return isFull
+      ? { estoqueFull: availableQuantity, estoqueProprio: 0 }
+      : { estoqueFull: 0, estoqueProprio: availableQuantity };
+  } catch {
+    return isFull
+      ? { estoqueFull: availableQuantity, estoqueProprio: 0 }
+      : { estoqueFull: 0, estoqueProprio: availableQuantity };
+  }
+}
+
+async function handleMlDirectStockSync(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const reqContaId = String(body.contaId || body.conta_id || req.query.contaId || '').trim();
+  const userNorm = user.usuario.trim().toLowerCase();
+
+  try {
+    const gAccessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(gAccessToken);
+    const contasHeaders = await ensureSheetHeaderRowIncludesColumns(
+      gAccessToken,
+      spreadsheetId,
+      TAB_CONTAS_CONECTADAS,
+      HEADERS_CONTAS_CONECTADAS
+    );
+    const rows = await readSheetTabRecords(
+      gAccessToken,
+      spreadsheetId,
+      TAB_CONTAS_CONECTADAS,
+      contasHeaders
+    );
+    const userAccounts = mapConnectedAccountsForUser(rows, user.usuario).filter(
+      (a) => String(a.modoConexao || '').toLowerCase() === 'oauth'
+    );
+
+    if (userAccounts.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Nenhuma conta conectada via OAuth encontrada para este usuário. Conecte sua loja do Mercado Livre primeiro.',
+      });
+      return;
+    }
+
+    const targetAccount = reqContaId
+      ? userAccounts.find(
+          (a) => a.contaId.toLowerCase() === reqContaId.toLowerCase()
+        ) || userAccounts[0]
+      : userAccounts[0];
+
+    const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, targetAccount.contaId);
+    if (!tokenInfo || !tokenInfo.accessToken) {
+      res.status(401).json({
+        ok: false,
+        error: `Token OAuth ativo não encontrado ou expirado para a conta "${targetAccount.nomeConta || targetAccount.contaId}". Reconecte a conta no Mercado Livre.`,
+      });
+      return;
+    }
+
+    const { accessToken, sellerId, nickname } = tokenInfo;
+    const contaId = targetAccount.contaId;
+    const contaNorm = contaId.toLowerCase();
+
+    // 1) Ler tabelas existentes para cruzar com dados do UpSeller e aplicar Trava Anti-Zero
+    const [catalogHeaders, estoqueHeaders, skuMapHeaders, changelogHeaders] = await Promise.all([
+      ensureSheetHeaderRowIncludesColumns(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        HEADERS_CATALOGO_LOJAS
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        gAccessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        HEADERS_ESTOQUE_CUSTOS
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        gAccessToken,
+        spreadsheetId,
+        TAB_SKU_MAP_RELATIONSHIP,
+        HEADERS_SKU_MAP_RELATIONSHIP
+      ),
+      ensureSheetHeaderRowIncludesColumns(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CHANGELOG_ANUNCIOS,
+        HEADERS_CHANGELOG_ANUNCIOS
+      ),
+    ]);
+
+    const [existingCatalogRows, existingEstoqueRows, skuMapRelRows] = await Promise.all([
+      readSheetTabRecords(gAccessToken, spreadsheetId, TAB_CATALOGO_LOJAS, catalogHeaders),
+      readSheetTabRecords(gAccessToken, spreadsheetId, TAB_ESTOQUE_CUSTOS, estoqueHeaders),
+      readSheetTabRecords(gAccessToken, spreadsheetId, TAB_SKU_MAP_RELATIONSHIP, skuMapHeaders),
+    ]);
+
+    const ownedCatalogRows = existingCatalogRows.filter((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+      return !contaNorm || !rConta || rConta === contaNorm;
+    });
+
+    const ownedEstoqueRows = existingEstoqueRows.filter((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+      return !contaNorm || !rConta || rConta === contaNorm;
+    });
+
+    const existingCatalogByMlb = new Map<string, Record<string, string>>();
+    for (const r of ownedCatalogRows) {
+      const id = normalizeMlAdId(r.ID_Anuncio || '') || String(r.ID_Anuncio || '').trim().toUpperCase();
+      if (id) existingCatalogByMlb.set(id, r);
+    }
+
+    const existingEstoqueBySku = new Map<string, Record<string, string>>();
+    for (const r of ownedEstoqueRows) {
+      const s = normalizeSkuKey(String(r.SKU || ''));
+      if (s) existingEstoqueBySku.set(s, r);
+    }
+
+    const relByMlb = new Map<string, string>();
+    for (const rel of skuMapRelRows) {
+      if (String(rel.Usuario || '').trim().toLowerCase() !== userNorm) continue;
+      const rConta = String(rel.Conta_ID || '').trim().toLowerCase();
+      if (contaNorm && rConta && rConta !== contaNorm) continue;
+      const mlb = normalizeMlAdId(rel.MLB_ID || '') || String(rel.MLB_ID || '').trim().toUpperCase();
+      const skuUp = String(rel.SKU_UpSeller || '').trim();
+      if (mlb && skuUp) relByMlb.set(mlb, skuUp);
+    }
+
+    // 2) Buscar todos os anúncios da conta no Mercado Livre
+    const allItemIds: string[] = [];
+    const limit = 50;
+    let offset = 0;
+    let total = 0;
+    let searchFailed = false;
+
+    do {
+      const searchUrl = `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active,paused&limit=${limit}&offset=${offset}`;
+      const sResp = await fetch(searchUrl, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+      });
+
+      if (!sResp.ok) {
+        searchFailed = true;
+        console.warn(`[ML Sincronizar Estoque] Erro search HTTP ${sResp.status}`);
+        break;
+      }
+
+      const sData = (await sResp.json().catch(() => ({}))) as {
+        results?: string[];
+        paging?: { total?: number; offset?: number; limit?: number };
+      };
+      const results = Array.isArray(sData.results) ? sData.results : [];
+      allItemIds.push(...results);
+      total = Number(sData.paging?.total) || 0;
+      offset += limit;
+      if (results.length === 0 || offset >= total || allItemIds.length >= 400) {
+        break;
+      }
+    } while (offset < total);
+
+    let statusLeitura: 'direta' | 'parcial' | 'cache_seguro' = 'direta';
+    if (searchFailed && allItemIds.length === 0) {
+      statusLeitura = 'cache_seguro';
+      for (const id of existingCatalogByMlb.keys()) {
+        allItemIds.push(id);
+      }
+    }
+
+    interface SyncedStockItem {
+      id: string;
+      titulo: string;
+      sellerSku: string;
+      status: string;
+      statusLabel: string;
+      estoqueTotal: number;
+      estoqueFull: number;
+      estoqueProprio: number;
+      logisticType: string;
+      isFull: boolean;
+      catalogo: boolean;
+      catalogProductId: string;
+      preco: number;
+      originalPrice: number;
+      permalink: string;
+      thumbnail?: string;
+      categoryId?: string;
+      pesoKg?: number;
+      alertaEstoque: 'esgotado' | 'critico' | 'normal';
+      vendas30d?: number;
+      giroDiarioReal?: number;
+      diasCobertura?: number | null;
+      alertaCobertura?: StockCoverageStatusTier;
+      sugestaoRecompra30d?: number;
+      saldoUpSeller?: number | null;
+      temDivergencia?: boolean;
+      divergenciaQtd?: number;
+    }
+
+    const syncedItems: SyncedStockItem[] = [];
+    const itemsToFetchStockLocations: Array<{
+      item: SyncedStockItem;
+      needsDetailedLocation: boolean;
+    }> = [];
+    const categoryNameCache = new Map<string, string>();
+
+    const parseWeightStringToKg = (rawVal: string): number => {
+      const m = String(rawVal || '')
+        .trim()
+        .match(/(\d+(?:[.,]\d+)?)\s*(kg|g|gr|mg|lb)?/i);
+      if (!m) return 0;
+      const num = Number(m[1].replace(',', '.'));
+      if (!Number.isFinite(num) || num <= 0) return 0;
+      const unit = (m[2] || 'kg').toLowerCase();
+      if (unit === 'g' || unit === 'gr') return Number((num / 1000).toFixed(3));
+      if (unit === 'mg') return Number((num / 1000000).toFixed(4));
+      return Number(num.toFixed(3));
+    };
+
+    // 3) Consultar itens em lotes de até 20
+    for (let i = 0; i < allItemIds.length; i += 20) {
+      const chunk = allItemIds.slice(i, i + 20);
+      try {
+        const mResp = await fetch(
+          `https://api.mercadolibre.com/items?ids=${chunk.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+
+        if (!mResp.ok) {
+          statusLeitura = 'parcial';
+          for (const itemId of chunk) {
+            const existingCat = existingCatalogByMlb.get(itemId);
+            const prevStock = existingCat
+              ? Math.max(0, Math.round(parseSheetNum(existingCat.Estoque, 0)))
+              : 0;
+            const isFull = existingCat
+              ? String(existingCat.Full || '').toLowerCase() === 'sim'
+              : false;
+            const isCat = existingCat
+              ? String(existingCat.Catalogo || '').toLowerCase() === 'sim'
+              : false;
+            syncedItems.push({
+              id: itemId,
+              titulo: existingCat?.Titulo || itemId,
+              sellerSku: existingCat?.Seller_SKU || '',
+              status: 'active',
+              statusLabel: 'Ativo',
+              estoqueTotal: prevStock,
+              estoqueFull: isFull ? prevStock : 0,
+              estoqueProprio: isFull ? 0 : prevStock,
+              logisticType: isFull ? 'fulfillment' : 'default',
+              isFull,
+              catalogo: isCat,
+              catalogProductId: '',
+              preco: existingCat ? parseSheetNum(existingCat.Preco, 0) : 0,
+              originalPrice: existingCat ? parseSheetNum(existingCat.Original_Price, 0) : 0,
+              permalink: existingCat?.URL_Produto || resolveMlOfficialPermalink('', itemId),
+              alertaEstoque: prevStock === 0 ? 'esgotado' : prevStock < 5 ? 'critico' : 'normal',
+            });
+          }
+          continue;
+        }
+
+        const mData = (await mResp.json().catch(() => [])) as Array<{
+          code?: number;
+          body?: Record<string, unknown>;
+        }>;
+        if (!Array.isArray(mData)) continue;
+
+        for (const entry of mData) {
+          if (entry.code !== 200 || !entry.body) continue;
+          const b = entry.body;
+          const id = String(b.id || '').toUpperCase();
+          const title = String(b.title || '').trim();
+          const status = String(b.status || 'active').trim();
+          const availableQuantity = Math.max(0, Math.round(Number(b.available_quantity) || 0));
+          const price = Number(b.price) || 0;
+          const originalPrice = Number(b.original_price) || price;
+          const permalink = resolveMlOfficialPermalink(String(b.permalink || ''), id);
+          const pictures = Array.isArray(b.pictures)
+            ? (b.pictures as Array<{ secure_url?: string; url?: string }>)
+            : [];
+          const thumbnail = String(
+            pictures[0]?.secure_url || pictures[0]?.url || b.thumbnail || ''
+          ).replace(/^http:\/\//, 'https://');
+          const sellerSku = extractMlSellerSkuFromItemBody(b);
+          const shipping =
+            b.shipping && typeof b.shipping === 'object'
+              ? (b.shipping as Record<string, unknown>)
+              : {};
+          const logisticType = String(shipping.logistic_type || 'default').toLowerCase();
+          const isFull =
+            logisticType === 'fulfillment' ||
+            (Array.isArray(b.tags) && (b.tags as string[]).includes('fulfillment'));
+          const categoryId = String(b.category_id || '').trim();
+
+          let resolvedPesoKg = 0;
+          const rawAttrs = Array.isArray(b.attributes)
+            ? (b.attributes as Array<Record<string, unknown>>)
+            : [];
+          for (const attrId of ['SELLER_PACKAGE_WEIGHT', 'NET_WEIGHT', 'UNIT_WEIGHT', 'WEIGHT']) {
+            const foundAttr = rawAttrs.find(
+              (a) => String(a.id || '').trim().toUpperCase() === attrId
+            );
+            if (foundAttr) {
+              const valStr = String(foundAttr.value_name || '').trim();
+              const kg = parseWeightStringToKg(valStr);
+              if (kg > 0) {
+                resolvedPesoKg = kg;
+                break;
+              }
+            }
+          }
+          if (resolvedPesoKg <= 0 && typeof shipping.dimensions === 'string') {
+            const dimParts = shipping.dimensions.split(',');
+            if (dimParts[1]) {
+              const gVal = Number(dimParts[1]);
+              if (Number.isFinite(gVal) && gVal > 0) {
+                resolvedPesoKg = Number((gVal / 1000).toFixed(3));
+              }
+            }
+          }
+
+          const itemObj: SyncedStockItem = {
+            id,
+            titulo: title,
+            sellerSku,
+            status,
+            statusLabel: status === 'active' ? 'Ativo' : status === 'paused' ? 'Pausado' : status,
+            estoqueTotal: availableQuantity,
+            estoqueFull: isFull ? availableQuantity : 0,
+            estoqueProprio: isFull ? 0 : availableQuantity,
+            logisticType,
+            isFull,
+            catalogo: Boolean(b.catalog_listing),
+            catalogProductId: String(b.catalog_product_id || '').trim(),
+            preco: price,
+            originalPrice,
+            permalink,
+            thumbnail,
+            categoryId,
+            pesoKg: resolvedPesoKg,
+            alertaEstoque: availableQuantity === 0 ? 'esgotado' : availableQuantity < 5 ? 'critico' : 'normal',
+          };
+
+          syncedItems.push(itemObj);
+          if (isFull || availableQuantity > 0) {
+            itemsToFetchStockLocations.push({
+              item: itemObj,
+              needsDetailedLocation: isFull,
+            });
+          }
+        }
+      } catch (chunkErr) {
+        console.warn('[ML Sincronizar Estoque] Erro chunk items:', chunkErr);
+        statusLeitura = 'parcial';
+      }
+    }
+
+    // 4) Consultar locais de estoque detalhados em lotes concorrentes seguros (5 por vez)
+    for (let j = 0; j < itemsToFetchStockLocations.length; j += 5) {
+      const locBatch = itemsToFetchStockLocations.slice(j, j + 5);
+      await Promise.allSettled(
+        locBatch.map(async ({ item }) => {
+          const locs = await fetchItemStockLocations(
+            item.id,
+            accessToken,
+            item.isFull,
+            item.estoqueTotal
+          );
+          item.estoqueFull = locs.estoqueFull;
+          item.estoqueProprio = locs.estoqueProprio;
+        })
+      );
+    }
+
+    // 4b) Calcular Giro Diário Real (Vendas_30d / 30), Dias de Cobertura e Sugestão de Recompra
+    try {
+      const cachedMetrics = ML_HOURLY_METRICS_CACHE.get(
+        buildMlMetricsCacheKey(user.usuario, contaId)
+      );
+      const sales30dByItem = new Map<string, number>();
+      let hasSalesMap = false;
+      if (cachedMetrics && cachedMetrics.items.length > 0) {
+        hasSalesMap = true;
+        for (const mItem of cachedMetrics.items) {
+          sales30dByItem.set(mItem.itemId.toUpperCase(), mItem.janelas.d30.unidades);
+        }
+      } else {
+        const ordersMap = await fetchMlPaidOrdersMetrics(accessToken, sellerId).catch(() => null);
+        if (ordersMap) {
+          hasSalesMap = true;
+          for (const [mId, ord] of ordersMap.entries()) {
+            sales30dByItem.set(mId.toUpperCase(), ord.d30.unidades);
+          }
+        }
+      }
+
+      if (hasSalesMap) {
+        for (const item of syncedItems) {
+          const vendas30d = sales30dByItem.get(item.id.toUpperCase()) ?? 0;
+          const cov = calculateStockCoverageStats({
+            estoqueDisponivel: item.estoqueTotal,
+            vendas30d,
+            hasSalesData: true,
+          });
+          item.vendas30d = cov.vendas30d;
+          item.giroDiarioReal = cov.giroDiarioReal;
+          item.diasCobertura = cov.diasCobertura;
+          item.alertaCobertura = cov.alertaCobertura;
+          item.sugestaoRecompra30d = cov.sugestaoRecompra30d;
+        }
+      }
+    } catch (covErr) {
+      console.warn('[ML Sincronizar Estoque] Aviso cobertura 30d:', covErr);
+    }
+
+    // 5) Comparar com saldo do UpSeller e detectar divergências
+    let divergenciasCount = 0;
+    for (const item of syncedItems) {
+      const linkedSku = relByMlb.get(item.id);
+      const skuTarget = linkedSku || item.sellerSku || item.id;
+      const skuNorm = normalizeSkuKey(skuTarget);
+      const matchingEstoque =
+        (skuNorm ? existingEstoqueBySku.get(skuNorm) : undefined) ||
+        ownedEstoqueRows.find((r) => {
+          if (linkedSku && normalizeSkuKey(r.SKU || '') === normalizeSkuKey(linkedSku)) return true;
+          if (item.sellerSku && normalizeSkuKey(r.SKU || '') === normalizeSkuKey(item.sellerSku)) return true;
+          return normalizeSkuKey(r.SKU || '') === normalizeSkuKey(item.id);
+        });
+
+      if (matchingEstoque) {
+        const upStock = Math.max(0, Math.round(parseSheetNum(matchingEstoque.Estoque_Atual, 0)));
+        item.saldoUpSeller = upStock;
+        if (upStock !== item.estoqueTotal) {
+          item.temDivergencia = true;
+          item.divergenciaQtd = item.estoqueTotal - upStock;
+          divergenciasCount++;
+        } else {
+          item.temDivergencia = false;
+          item.divergenciaQtd = 0;
+        }
+      } else {
+        item.saldoUpSeller = null;
+        item.temDivergencia = false;
+        item.divergenciaQtd = 0;
+      }
+    }
+
+    // 6) Atualizar Google Sheets (Catalogo_Lojas, Estoque_Custos, Changelog_Anuncios)
+    const { dateTimeBr } = getBrasiliaDateParts();
+    const changelogRows: Array<Array<string | number>> = [];
+    const catalogRowsToUpdate: Array<{ sheetRow: number; values: Array<string | number> }> = [];
+    const catalogRowsToAppend: Array<Array<string | number>> = [];
+
+    for (const item of syncedItems) {
+      const existing = existingCatalogByMlb.get(item.id);
+      if (existing) {
+        const prevStock = Math.max(0, Math.round(parseSheetNum(existing.Estoque, 0)));
+        if (Math.abs(prevStock - item.estoqueTotal) >= 1) {
+          changelogRows.push([
+            user.usuario,
+            contaId,
+            dateTimeBr,
+            item.id,
+            sellerId,
+            item.sellerSku || item.id,
+            '🟢 Leitura Direta',
+            'Estoque',
+            `${prevStock} un.`,
+            `${item.estoqueTotal} un.`,
+            item.titulo,
+            JSON.stringify({
+              tipo: 'sincronizacao_estoque',
+              anterior: prevStock,
+              novo: item.estoqueTotal,
+              full: item.estoqueFull,
+              proprio: item.estoqueProprio,
+              logisticType: item.logisticType,
+            }),
+          ]);
+        }
+
+        if (existing.__sheetRow && Number(existing.__sheetRow) >= 2) {
+          catalogRowsToUpdate.push({
+            sheetRow: Number(existing.__sheetRow),
+            values: alignRecordToHeaders(catalogHeaders, {
+              ...existing,
+              Usuario: user.usuario,
+              Conta_ID: contaId,
+              Data_Hora: dateTimeBr,
+              ID_Anuncio: item.id,
+              Titulo: item.titulo,
+              Preco: item.preco > 0 ? item.preco : existing.Preco,
+              Estoque: item.estoqueTotal,
+              Full: item.isFull ? 'Sim' : 'Nao',
+              URL_Produto: item.permalink || existing.URL_Produto,
+              Seller_SKU: item.sellerSku || existing.Seller_SKU,
+            }),
+          });
+        }
+      } else {
+        catalogRowsToAppend.push(
+          alignRecordToHeaders(catalogHeaders, {
+            Usuario: user.usuario,
+            Data_Hora: dateTimeBr,
+            Tipo: 'Minha Loja',
+            Nome_Loja: nickname || contaId,
+            ID_Anuncio: item.id,
+            Titulo: item.titulo,
+            Preco: item.preco,
+            Estoque: item.estoqueTotal,
+            Vendas_Periodo: 0,
+            Full: item.isFull ? 'Sim' : 'Nao',
+            Catalogo: 'Nao',
+            Nota: 4.8,
+            Tendencia: 'Estável',
+            Escalabilidade: 'Alta',
+            URL_Produto: item.permalink,
+            Qtd_Fotos: 1,
+            Conta_ID: contaId,
+            Seller_SKU: item.sellerSku || item.id,
+            Original_Price: item.originalPrice,
+            Preco_Promocional: item.preco,
+            Promocao_Status: 'Nenhuma',
+            Promocao_Nome: '',
+            Desconto_Pct: 0,
+          })
+        );
+      }
+    }
+
+    for (const upd of catalogRowsToUpdate) {
+      await updateSheetRowValues(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        upd.sheetRow,
+        upd.values
+      ).catch(() => {});
+    }
+
+    if (catalogRowsToAppend.length > 0) {
+      await appendSheetRows(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        catalogRowsToAppend
+      ).catch(() => {});
+    }
+
+    // 7) Atualizar Estoque_Custos preservando Custo Médio, Unidades_Kit, Validade e demais campos intactos
+    const estoqueRowsToUpdate: Array<{ sheetRow: number; values: Array<string | number> }> = [];
+    const estoqueRowsToAppend: Array<Array<string | number>> = [];
+
+    for (const item of syncedItems) {
+      const linkedSku = relByMlb.get(item.id);
+      const skuTarget = linkedSku || item.sellerSku || item.id;
+      const skuNorm = normalizeSkuKey(skuTarget);
+      const matchingEstoque =
+        (skuNorm ? existingEstoqueBySku.get(skuNorm) : undefined) ||
+        ownedEstoqueRows.find((r) => {
+          if (linkedSku && normalizeSkuKey(r.SKU || '') === normalizeSkuKey(linkedSku)) return true;
+          if (item.sellerSku && normalizeSkuKey(r.SKU || '') === normalizeSkuKey(item.sellerSku)) return true;
+          return normalizeSkuKey(r.SKU || '') === normalizeSkuKey(item.id);
+        });
+
+      if (matchingEstoque && Number(matchingEstoque.__sheetRow) >= 2) {
+        estoqueRowsToUpdate.push({
+          sheetRow: Number(matchingEstoque.__sheetRow),
+          values: alignRecordToHeaders(estoqueHeaders, {
+            ...matchingEstoque,
+            Estoque_Atual: item.estoqueTotal,
+            Atualizado_Em: dateTimeBr,
+          }),
+        });
+      } else {
+        let realCategoryName = item.categoryId || 'Mercado Livre';
+        if (item.categoryId) {
+          const cachedCat = categoryNameCache.get(item.categoryId);
+          if (cachedCat) {
+            realCategoryName = cachedCat;
+          } else {
+            try {
+              const catRes = await fetch(
+                `https://api.mercadolibre.com/categories/${encodeURIComponent(item.categoryId)}`,
+                { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } }
+              );
+              if (catRes.ok) {
+                const cJson = (await catRes.json().catch(() => null)) as Record<string, unknown> | null;
+                const name = String(cJson?.name || '').trim();
+                if (name) {
+                  realCategoryName = name;
+                  categoryNameCache.set(item.categoryId, name);
+                }
+              }
+            } catch {
+              // mantém categoryId
+            }
+          }
+        }
+        estoqueRowsToAppend.push(
+          alignRecordToHeaders(
+            estoqueHeaders,
+            buildEstoqueCustosSheetRecord(user.usuario, {
+              contaId,
+              sku: item.sellerSku || item.id,
+              titulo: item.titulo,
+              categoria: realCategoryName,
+              marketplace: 'Mercado Livre',
+              estoqueAtual: item.estoqueTotal,
+              custoCompra: 0,
+              pesoKg: item.pesoKg && item.pesoKg > 0 ? item.pesoKg : 0,
+              impostoPct: 6,
+              precoVendaAtual: item.preco,
+              url: item.permalink,
+              imagem: item.thumbnail,
+              atualizadoEmBr: dateTimeBr,
+            })
+          )
+        );
+      }
+    }
+
+    for (const upd of estoqueRowsToUpdate) {
+      await updateSheetRowValues(
+        gAccessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        upd.sheetRow,
+        upd.values
+      ).catch(() => {});
+    }
+
+    if (estoqueRowsToAppend.length > 0) {
+      await appendSheetRows(
+        gAccessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        estoqueRowsToAppend
+      ).catch(() => {});
+    }
+
+    // 8) Gravar Changelog se houver alterações de quantidade
+    if (changelogRows.length > 0) {
+      await appendSheetRows(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CHANGELOG_ANUNCIOS,
+        changelogRows
+      ).catch(() => {});
+    }
+
+    // 9) Atualizar Ultima_Sincronizacao em Contas_Conectadas
+    const matchedConta = rows.find(
+      (r) =>
+        String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+        String(r.Conta_ID || '').trim().toLowerCase() === contaNorm
+    );
+    if (matchedConta && Number(matchedConta.__sheetRow) >= 2) {
+      await updateSheetRowValues(
+        gAccessToken,
+        spreadsheetId,
+        TAB_CONTAS_CONECTADAS,
+        Number(matchedConta.__sheetRow),
+        alignRecordToHeaders(contasHeaders, {
+          ...matchedConta,
+          Ultima_Sincronizacao: dateTimeBr,
+          Qtd_Anuncios: syncedItems.length,
+        })
+      ).catch(() => {});
+    }
+
+    invalidateUserMlResponseCaches(user.usuario);
+
+    const refreshedEstoqueRows = await readSheetTabRecords(
+      gAccessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      estoqueHeaders
+    );
+    const updatedItems = mapInventorySheetRowsForUser(refreshedEstoqueRows, user.usuario, contaId);
+
+    const totalEstoqueML = syncedItems.reduce((s, it) => s + it.estoqueTotal, 0);
+    const totalEstoqueFull = syncedItems.reduce((s, it) => s + it.estoqueFull, 0);
+    const totalEstoqueProprio = syncedItems.reduce((s, it) => s + it.estoqueProprio, 0);
+
+    res.status(200).json({
+      ok: true,
+      origemDados: 'leitura_direta',
+      seloOrigem: '🟢 Leitura Direta',
+      contaId,
+      nomeConta: nickname || targetAccount.nomeConta || contaId,
+      sellerId,
+      totalAnuncios: allItemIds.length,
+      totalSincronizados: syncedItems.length,
+      totalEstoqueML,
+      totalEstoqueFull,
+      totalEstoqueProprio,
+      changelogCount: changelogRows.length,
+      divergenciasCount,
+      atualizadoEmBr: dateTimeBr,
+      statusLeitura,
+      itens: syncedItems,
+      items: updatedItems,
+      message: `Sincronização de estoque concluída: ${syncedItems.length} anúncio(s), ${totalEstoqueML} un. totais (${totalEstoqueFull} Full / ${totalEstoqueProprio} Próprio).${
+        divergenciasCount > 0 ? ` ⚠️ ${divergenciasCount} divergência(s) detectada(s) com UpSeller.` : ''
+      }`,
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao sincronizar estoque direto do Mercado Livre.',
+    });
+  }
+}
+
 // ==============================================================================
 // MÉTRICAS REAIS OFICIAIS MERCADO LIVRE (VISITAS + PEDIDOS PAGOS + CACHE 60 MIN)
 // ==============================================================================
@@ -17244,6 +17777,7 @@ interface MlItemRealMetrics {
   fotos: number;
   full: boolean;
   catalogo: boolean;
+  catalogProductId?: string;
   tipoAnuncio: 'Premium' | 'Clássico';
   listingTypeId: string;
   categoryId: string;
@@ -17263,6 +17797,11 @@ interface MlItemRealMetrics {
   status_custo?: 'Com Custo' | 'Sem Custo';
   acos_ideal?: number | null;
   roas_objetivo?: number | null;
+  vendas30d?: number;
+  giroDiarioReal?: number;
+  diasCobertura?: number | null;
+  alertaCobertura?: StockCoverageStatusTier;
+  sugestaoRecompra30d?: number;
   origemDados: 'leitura_direta';
   seloOrigem: '🟢 Leitura Direta';
 }
@@ -17328,6 +17867,8 @@ interface MlOfficialItemDetailPayload {
   status: string;
   permalink: string;
   categoryId: string;
+  categoryName: string;
+  categoryPath?: string;
   listingTypeId: string;
   tipoAnuncio: 'Premium' | 'Clássico';
   catalogListing: boolean;
@@ -17338,6 +17879,21 @@ interface MlOfficialItemDetailPayload {
   pictures: Array<{ id: string; url: string }>;
   descricaoAtual: string;
   attributes: MlTechAttributeEntry[];
+  atributosChave?: {
+    marca?: string;
+    linha?: string;
+    sabor?: string;
+    especieAnimal?: string;
+    faseVida?: string;
+    pesoUnitario?: string;
+    pesoLiquido?: string;
+    unidadesPorEmbalagem?: string;
+    pesoEmbalagem?: string;
+    altura?: string;
+    largura?: string;
+    comprimento?: string;
+    dimensoesEnvio?: string;
+  };
   fichaTecnica: {
     totalCategoria: number;
     totalPreenchidos: number;
@@ -17500,27 +18056,28 @@ async function saveMlMetricsCacheToSheet(
       payloadJson = JSON.stringify(compactEntry);
     }
     const nowBr = getBrasiliaDateParts().dateTimeBr;
+    const rowRecord = {
+      Usuario: entry.usuario,
+      Conta_ID: entry.contaId,
+      Seller_ID: entry.sellerId,
+      Data_Hora: nowBr,
+      Timestamp_Ms: entry.atualizadoEmMs,
+      Payload_JSON: payloadJson,
+    };
+    const alignedValues = alignRecordToHeaders(headers, rowRecord);
 
     if (existingRow && existingRow.__sheetRow) {
       const rowNum = Number(existingRow.__sheetRow);
-      await updateSheetRowValues(accessToken, spreadsheetId, TAB_CACHE_METRICAS_ML, rowNum, [
-        entry.usuario,
-        entry.contaId,
-        entry.sellerId,
-        nowBr,
-        entry.atualizadoEmMs,
-        payloadJson,
-      ]);
+      await updateSheetRowValues(
+        accessToken,
+        spreadsheetId,
+        TAB_CACHE_METRICAS_ML,
+        rowNum,
+        alignedValues
+      );
     } else {
       await appendSheetRows(accessToken, spreadsheetId, TAB_CACHE_METRICAS_ML, [
-        [
-          entry.usuario,
-          entry.contaId,
-          entry.sellerId,
-          nowBr,
-          entry.atualizadoEmMs,
-          payloadJson,
-        ],
+        alignedValues,
       ]);
     }
   } catch (err) {
@@ -18170,6 +18727,7 @@ async function computeAndCacheMlAccountRealMetrics(
         fotos: number;
         full: boolean;
         catalogo: boolean;
+        catalogProductId: string;
         tipoAnuncio: 'Premium' | 'Clássico';
         listingTypeId: string;
         categoryId: string;
@@ -18237,6 +18795,7 @@ async function computeAndCacheMlAccountRealMetrics(
             fotos: pictures.length,
             full: logisticType === 'fulfillment',
             catalogo: Boolean(b.catalog_listing),
+            catalogProductId: String(b.catalog_product_id || '').trim(),
             tipoAnuncio:
               listingTypeId.toLowerCase() === 'gold_pro' ? 'Premium' : 'Clássico',
             listingTypeId,
@@ -18306,6 +18865,12 @@ async function computeAndCacheMlAccountRealMetrics(
           o?.d30.faturamento ?? 0
         );
 
+        const cov = calculateStockCoverageStats({
+          estoqueDisponivel: b.estoqueAtual,
+          vendas30d: d30.unidades,
+          hasSalesData: true,
+        });
+
         return {
           itemId: b.itemId,
           contaId,
@@ -18322,6 +18887,7 @@ async function computeAndCacheMlAccountRealMetrics(
           fotos: b.fotos,
           full: b.full,
           catalogo: b.catalogo,
+          catalogProductId: b.catalogProductId || undefined,
           tipoAnuncio: b.tipoAnuncio,
           listingTypeId: b.listingTypeId,
           categoryId: b.categoryId,
@@ -18330,6 +18896,11 @@ async function computeAndCacheMlAccountRealMetrics(
           historicoHorario24h,
           horarioPico: computePeakHourLabel(historicoHorario),
           historicoDiario,
+          vendas30d: cov.vendas30d,
+          giroDiarioReal: cov.giroDiarioReal,
+          diasCobertura: cov.diasCobertura,
+          alertaCobertura: cov.alertaCobertura,
+          sugestaoRecompra30d: cov.sugestaoRecompra30d,
           origemDados: 'leitura_direta',
           seloOrigem: '🟢 Leitura Direta',
         };
@@ -18566,14 +19137,27 @@ async function fetchMlOfficialItemDetailForUser(
   const activeContaId = matchedOwnerAcc?.contaId || firstAcc.contaId;
   const categoryId = String(itemJson.category_id || '').trim();
 
-  // Descrição, atributos da categoria e visitas reais em paralelo
-  const [descResp, catAttrResp, visitsRes] = await Promise.all([
+  // Descrição, categoria, atributos da categoria e visitas reais em paralelo
+  const [descResp, catResp, catAttrResp, visitsRes] = await Promise.all([
     fetch(`https://api.mercadolibre.com/items/${itemId}/description`, {
       headers: {
         Authorization: `Bearer ${tokenInfo.accessToken}`,
         Accept: 'application/json',
       },
     }).catch(() => null),
+    categoryId
+      ? fetch(
+          `https://api.mercadolibre.com/categories/${encodeURIComponent(
+            categoryId
+          )}`,
+          {
+            headers: {
+              Authorization: `Bearer ${tokenInfo.accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        ).catch(() => null)
+      : Promise.resolve(null),
     categoryId
       ? fetch(
           `https://api.mercadolibre.com/categories/${encodeURIComponent(
@@ -18600,6 +19184,31 @@ async function fetchMlOfficialItemDetailForUser(
     descricaoAtual = String(dJson?.plain_text || dJson?.text || '').trim();
   }
 
+  let categoryName = categoryId || 'Sem categoria';
+  let categoryPath = '';
+  let catJson: Record<string, unknown> | null = null;
+  if (catResp && catResp.ok) {
+    catJson = (await catResp.json().catch(() => null)) as Record<string, unknown> | null;
+  } else if (categoryId) {
+    const publicCatResp = await fetch(
+      `https://api.mercadolibre.com/categories/${encodeURIComponent(categoryId)}`,
+      { headers: { Accept: 'application/json' } }
+    ).catch(() => null);
+    if (publicCatResp && publicCatResp.ok) {
+      catJson = (await publicCatResp.json().catch(() => null)) as Record<string, unknown> | null;
+    }
+  }
+  if (catJson) {
+    const realCatName = String(catJson.name || '').trim();
+    if (realCatName) categoryName = realCatName;
+    if (Array.isArray(catJson.path_from_root)) {
+      categoryPath = (catJson.path_from_root as Array<Record<string, unknown>>)
+        .map((p) => String(p?.name || '').trim())
+        .filter(Boolean)
+        .join(' > ');
+    }
+  }
+
   const catAttrsRaw =
     catAttrResp && catAttrResp.ok
       ? ((await catAttrResp.json().catch(() => [])) as Array<
@@ -18622,7 +19231,21 @@ async function fetchMlOfficialItemDetailForUser(
   for (const a of rawItemAttrs) {
     const id = String(a.id || '').trim().toUpperCase();
     const name = String(a.name || id).trim();
-    const valName = String(a.value_name || a.value_id || '').trim();
+    const structObj =
+      a.value_struct && typeof a.value_struct === 'object'
+        ? (a.value_struct as Record<string, unknown>)
+        : null;
+    const structText =
+      structObj && structObj.number !== undefined && structObj.number !== null
+        ? `${structObj.number}${structObj.unit ? ` ${String(structObj.unit).trim()}` : ''}`.trim()
+        : '';
+    const firstValObj =
+      Array.isArray(a.values) && a.values[0] && typeof a.values[0] === 'object'
+        ? (a.values[0] as Record<string, unknown>)
+        : null;
+    const valName = String(
+      a.value_name || firstValObj?.name || structText || a.value_id || ''
+    ).trim();
     if (!id || !valName) continue;
     filledAttrIds.add(id);
     const catSchema = catAttrById.get(id);
@@ -18785,6 +19408,49 @@ async function fetchMlOfficialItemDetailForUser(
   const originalPrice =
     Number(itemJson.original_price || itemJson.base_price || price) || price;
 
+  const findAttrVal = (...ids: string[]): string | undefined => {
+    for (const targetId of ids) {
+      const found = preenchidos.find((a) => a.id === targetId);
+      if (found && found.valueName) return found.valueName;
+    }
+    return undefined;
+  };
+
+  let shippingHeight: string | undefined;
+  let shippingWidth: string | undefined;
+  let shippingLength: string | undefined;
+  let shippingWeight: string | undefined;
+  const rawDimensions = String(shippingObj.dimensions || '').trim();
+  if (rawDimensions) {
+    const [dimsPart, weightPart] = rawDimensions.split(',');
+    const dNums = (dimsPart || '').split('x').map((x) => x.trim());
+    if (dNums.length === 3) {
+      if (Number(dNums[0]) > 0) shippingHeight = `${dNums[0]} cm`;
+      if (Number(dNums[1]) > 0) shippingWidth = `${dNums[1]} cm`;
+      if (Number(dNums[2]) > 0) shippingLength = `${dNums[2]} cm`;
+    }
+    const gNum = Number(weightPart);
+    if (Number.isFinite(gNum) && gNum > 0) {
+      shippingWeight = gNum >= 1000 ? `${Number((gNum / 1000).toFixed(2))} kg` : `${gNum} g`;
+    }
+  }
+
+  const atributosChave = {
+    marca: findAttrVal('BRAND'),
+    linha: findAttrVal('LINE'),
+    sabor: findAttrVal('PET_FOOD_FLAVOR', 'FLAVOR'),
+    especieAnimal: findAttrVal('ANIMAL_SPECIES', 'PET_TYPE', 'ANIMAL_BREED_SIZE'),
+    faseVida: findAttrVal('LIFE_STAGE'),
+    pesoUnitario: findAttrVal('UNIT_WEIGHT'),
+    pesoLiquido: findAttrVal('NET_WEIGHT', 'WEIGHT'),
+    unidadesPorEmbalagem: findAttrVal('UNITS_PER_PACK', 'UNITS_PER_PACKAGE', 'UNITS_PER_UNIT'),
+    pesoEmbalagem: findAttrVal('SELLER_PACKAGE_WEIGHT') || shippingWeight,
+    altura: findAttrVal('SELLER_PACKAGE_HEIGHT', 'HEIGHT') || shippingHeight,
+    largura: findAttrVal('SELLER_PACKAGE_WIDTH', 'WIDTH') || shippingWidth,
+    comprimento: findAttrVal('SELLER_PACKAGE_LENGTH', 'LENGTH') || shippingLength,
+    dimensoesEnvio: rawDimensions || undefined,
+  };
+
   return {
     ok: true,
     origemDados: 'leitura_direta',
@@ -18803,6 +19469,8 @@ async function fetchMlOfficialItemDetailForUser(
     status: String(itemJson.status || '').trim() || 'active',
     permalink: resolveMlOfficialPermalink(itemJson.permalink, itemId),
     categoryId,
+    categoryName,
+    categoryPath: categoryPath || undefined,
     listingTypeId,
     tipoAnuncio:
       listingTypeId.toLowerCase() === 'gold_pro' ? 'Premium' : 'Clássico',
@@ -18814,6 +19482,7 @@ async function fetchMlOfficialItemDetailForUser(
     pictures,
     descricaoAtual,
     attributes: preenchidos,
+    atributosChave,
     fichaTecnica: {
       totalCategoria,
       totalPreenchidos: preenchidos.length,
@@ -19097,6 +19766,356 @@ async function resolveTargetOAuthAccountsForUser(
   };
 }
 
+interface MlCatalogBuyBoxServerInfo {
+  itemId: string;
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  catalogProductId: string;
+  titulo: string;
+  meuPreco: number;
+  winning: boolean;
+  leaderItemId: string;
+  leaderPrice: number;
+  secondPlaceItemId: string | null;
+  secondPlacePrice: number | null;
+  priceDiffToSecond: number | null;
+  priceDiffToLeader: number | null;
+  offersCount: number;
+  checkedAtBr: string;
+  status: 'ganhando' | 'perdendo' | 'indisponivel';
+  error?: string;
+}
+
+const ML_BUY_BOX_CACHE_TTL_MS = 10 * 60 * 1000;
+const ML_BUY_BOX_CACHE = new Map<
+  string,
+  { atualizadoEmMs: number; atualizadoEmBr: string; items: MlCatalogBuyBoxServerInfo[] }
+>();
+
+async function fetchMlCatalogProductItemsBuyBox(
+  accessToken: string,
+  catalogProductId: string
+): Promise<{
+  offers: Array<{ itemId: string; sellerId: string; price: number; isWinner: boolean }>;
+  error?: string;
+}> {
+  try {
+    const resp = await fetch(
+      `https://api.mercadolibre.com/products/${encodeURIComponent(catalogProductId)}/items`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!resp.ok) {
+      return { offers: [], error: `HTTP ${resp.status} ao consultar /products/${catalogProductId}/items` };
+    }
+    const raw = (await resp.json().catch(() => null)) as
+      | Array<Record<string, unknown>>
+      | { results?: Array<Record<string, unknown>> }
+      | null;
+    const rawList = Array.isArray(raw)
+      ? raw
+      : raw && Array.isArray(raw.results)
+        ? raw.results
+        : [];
+    const offers = rawList
+      .filter((entry) => {
+        const st = String(entry.status || '').trim().toLowerCase();
+        return !st || st === 'active';
+      })
+      .map((entry) => {
+        const itemId = String(entry.item_id || entry.id || '').trim().toUpperCase();
+        const sellerId = String(entry.seller_id || '').trim();
+        const price = Number(entry.price) || 0;
+        const isWinner =
+          entry.buy_box_winner === true ||
+          entry.winner === true ||
+          String(entry.buy_box_winner || '').toLowerCase() === 'true';
+        return { itemId, sellerId, price: Number(price.toFixed(2)), isWinner };
+      })
+      .filter((o) => o.itemId && o.price > 0);
+    return { offers };
+  } catch (err) {
+    return {
+      offers: [],
+      error: err instanceof Error ? err.message : 'Falha de rede ao consultar Buy Box no Catálogo.',
+    };
+  }
+}
+
+async function handleMlBuyBox(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
+  const forceRefresh =
+    req.query.refresh === '1' ||
+    req.query.refresh === 'true' ||
+    req.query.force === '1';
+
+  try {
+    const { oauthAccounts, targetAccounts } = await resolveTargetOAuthAccountsForUser(
+      user.usuario,
+      reqContaId
+    );
+
+    if (oauthAccounts.length === 0) {
+      res.status(200).json({
+        ok: true,
+        hasConnectedOAuth: false,
+        origemDados: 'leitura_direta',
+        seloOrigem: '🟢 Leitura Direta',
+        atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+        totalCatalogActive: 0,
+        totalWinning: 0,
+        totalLosing: 0,
+        items: [],
+        byItemId: {},
+        message: 'Nenhuma conta conectada via OAuth oficial do Mercado Livre.',
+      });
+      return;
+    }
+
+    if (targetAccounts.length === 0) {
+      res.status(404).json({
+        error: `Conta "${reqContaId}" não encontrada nas conexões OAuth do usuário.`,
+      });
+      return;
+    }
+
+    const allItems: MlCatalogBuyBoxServerInfo[] = [];
+    let anyCacheHit = false;
+
+    for (const acc of targetAccounts) {
+      const cacheKey = `${user.usuario.trim().toLowerCase()}::${acc.contaId.trim().toLowerCase()}`;
+      const cached = ML_BUY_BOX_CACHE.get(cacheKey);
+      if (
+        !forceRefresh &&
+        cached &&
+        Date.now() - cached.atualizadoEmMs < ML_BUY_BOX_CACHE_TTL_MS
+      ) {
+        allItems.push(...cached.items);
+        anyCacheHit = true;
+        continue;
+      }
+
+      let tokenInfo: { accessToken: string; sellerId: string; nickname?: string } | null = null;
+      try {
+        tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, acc.contaId);
+      } catch {
+        tokenInfo = null;
+      }
+      if (!tokenInfo || !tokenInfo.accessToken) continue;
+
+      const { accessToken, sellerId, nickname } = tokenInfo;
+      const nomeConta = nickname || acc.nomeConta || acc.contaId;
+
+      // Buscar anúncios ativos da conta selecionada
+      const activeIds: string[] = [];
+      let offset = 0;
+      let total = 0;
+      const limit = 50;
+      do {
+        const sResp = await fetch(
+          `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active&limit=${limit}&offset=${offset}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (!sResp.ok) break;
+        const sData = (await sResp.json().catch(() => ({}))) as {
+          results?: string[];
+          paging?: { total?: number };
+        };
+        const results = Array.isArray(sData.results) ? sData.results : [];
+        activeIds.push(...results);
+        total = Number(sData.paging?.total) || 0;
+        offset += limit;
+        if (results.length === 0 || offset >= total || activeIds.length >= 400) {
+          break;
+        }
+      } while (offset < total);
+
+      interface ActiveCatalogListing {
+        itemId: string;
+        titulo: string;
+        meuPreco: number;
+        catalogProductId: string;
+      }
+      const catalogListings: ActiveCatalogListing[] = [];
+
+      for (let i = 0; i < activeIds.length; i += 20) {
+        const chunk = activeIds.slice(i, i + 20);
+        const mResp = await fetch(
+          `https://api.mercadolibre.com/items?ids=${chunk.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (!mResp.ok) continue;
+        const mData = (await mResp.json().catch(() => [])) as Array<{
+          code?: number;
+          body?: Record<string, unknown>;
+        }>;
+        if (!Array.isArray(mData)) continue;
+
+        for (const entry of mData) {
+          if (entry.code !== 200 || !entry.body) continue;
+          const b = entry.body;
+          const status = String(b.status || '').trim().toLowerCase();
+          const isCatalog = b.catalog_listing === true;
+          const catalogProductId = String(b.catalog_product_id || '').trim();
+          if (status !== 'active' || !isCatalog || !catalogProductId) continue;
+
+          const itemId = String(b.id || '').trim().toUpperCase();
+          if (!itemId) continue;
+
+          catalogListings.push({
+            itemId,
+            titulo: String(b.title || '').trim() || itemId,
+            meuPreco: Number((Number(b.price) || 0).toFixed(2)),
+            catalogProductId,
+          });
+        }
+      }
+
+      const uniqueCatalogIds = Array.from(
+        new Set(catalogListings.map((c) => c.catalogProductId))
+      ).slice(0, 80);
+
+      const offersByCatalogId = new Map<
+        string,
+        {
+          offers: Array<{ itemId: string; sellerId: string; price: number; isWinner: boolean }>;
+          error?: string;
+        }
+      >();
+
+      for (let i = 0; i < uniqueCatalogIds.length; i += 5) {
+        const batch = uniqueCatalogIds.slice(i, i + 5);
+        await Promise.allSettled(
+          batch.map(async (catProdId) => {
+            const resCat = await fetchMlCatalogProductItemsBuyBox(accessToken, catProdId);
+            offersByCatalogId.set(catProdId, resCat);
+          })
+        );
+      }
+
+      const nowBr = getBrasiliaDateParts().dateTimeBr;
+      const accountItems: MlCatalogBuyBoxServerInfo[] = catalogListings.map((cl) => {
+        const prodData = offersByCatalogId.get(cl.catalogProductId);
+        const offers = prodData?.offers || [];
+        if (offers.length === 0) {
+          return {
+            itemId: cl.itemId,
+            contaId: acc.contaId,
+            nomeConta,
+            sellerId,
+            catalogProductId: cl.catalogProductId,
+            titulo: cl.titulo,
+            meuPreco: cl.meuPreco,
+            winning: false,
+            leaderItemId: '',
+            leaderPrice: 0,
+            secondPlaceItemId: null,
+            secondPlacePrice: null,
+            priceDiffToSecond: null,
+            priceDiffToLeader: null,
+            offersCount: 0,
+            checkedAtBr: nowBr,
+            status: 'indisponivel',
+            error: prodData?.error || 'Nenhuma oferta retornada para este catálogo.',
+          };
+        }
+
+        const leader = offers.find((o) => o.isWinner) || offers[0];
+        const secondPlace = offers.find((o) => o.itemId !== leader.itemId) || null;
+        const winning = leader.itemId === cl.itemId;
+        const secondPlacePrice = secondPlace ? secondPlace.price : null;
+        const priceDiffToSecond =
+          secondPlace !== null
+            ? Number((secondPlace.price - leader.price).toFixed(2))
+            : null;
+        const priceDiffToLeader = Number((cl.meuPreco - leader.price).toFixed(2));
+
+        return {
+          itemId: cl.itemId,
+          contaId: acc.contaId,
+          nomeConta,
+          sellerId,
+          catalogProductId: cl.catalogProductId,
+          titulo: cl.titulo,
+          meuPreco: cl.meuPreco,
+          winning,
+          leaderItemId: leader.itemId,
+          leaderPrice: leader.price,
+          secondPlaceItemId: secondPlace ? secondPlace.itemId : null,
+          secondPlacePrice,
+          priceDiffToSecond,
+          priceDiffToLeader,
+          offersCount: offers.length,
+          checkedAtBr: nowBr,
+          status: winning ? 'ganhando' : 'perdendo',
+        };
+      });
+
+      ML_BUY_BOX_CACHE.set(cacheKey, {
+        atualizadoEmMs: Date.now(),
+        atualizadoEmBr: nowBr,
+        items: accountItems,
+      });
+      allItems.push(...accountItems);
+    }
+
+    const byItemId: Record<string, MlCatalogBuyBoxServerInfo> = {};
+    let totalWinning = 0;
+    let totalLosing = 0;
+    for (const item of allItems) {
+      byItemId[item.itemId.toUpperCase()] = item;
+      if (item.status === 'ganhando') totalWinning++;
+      else if (item.status === 'perdendo') totalLosing++;
+    }
+
+    res.status(200).json({
+      ok: true,
+      hasConnectedOAuth: true,
+      origemDados: 'leitura_direta',
+      seloOrigem: '🟢 Leitura Direta',
+      cacheHit: anyCacheHit,
+      atualizadoEmBr: allItems[0]?.checkedAtBr || getBrasiliaDateParts().dateTimeBr,
+      totalCatalogActive: allItems.length,
+      totalWinning,
+      totalLosing,
+      items: allItems,
+      byItemId,
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao consultar Buy Box do Catálogo no Mercado Livre.',
+    });
+  }
+}
+
 interface MlRealPromotionEntry {
   contaId: string;
   nomeConta: string;
@@ -19122,10 +20141,18 @@ interface MlRealPromotionEntry {
   frete: number;
   imposto_valor: number;
   custo_real: number | null;
+  gastos: number;
+  gasto_operacional_rateado: number;
   lucro_liquido: number | null;
+  lucro_liquido_antes_gastos: number | null;
   margem_real: number | null;
   lucro_preco_atual: number | null;
   margem_preco_atual: number | null;
+  preco_ideal: number | null;
+  atinge_meta: boolean;
+  em_prejuizo: boolean;
+  meta_lucro_label: string | null;
+  fonte_promocao: 'seller_promotions' | 'vitrine_original_price';
   status_custo: 'Com Custo' | 'Sem Custo';
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
 }
@@ -19153,13 +20180,21 @@ async function handleMlPromotions(
   }
 
   try {
-    const {
-      oauthAccounts,
-      targetAccounts,
-      inventoryItems,
-      upsellerSkuMap,
-      skuMapRelationships,
-    } = await resolveTargetOAuthAccountsForUser(user.usuario, reqContaId);
+    const [
+      {
+        oauthAccounts,
+        targetAccounts,
+        inventoryItems,
+        upsellerSkuMap,
+        skuMapRelationships,
+      },
+      userExpenses,
+      profitTarget,
+    ] = await Promise.all([
+      resolveTargetOAuthAccountsForUser(user.usuario, reqContaId),
+      readUserOperationalExpenses(user.usuario).catch(() => []),
+      readUserProfitTarget(user.usuario).catch(() => null),
+    ]);
 
     if (oauthAccounts.length === 0) {
       res.status(200).json({
@@ -19169,6 +20204,8 @@ async function handleMlPromotions(
         seloOrigem: '🟢 Leitura Direta',
         cacheHit: false,
         cacheTtlMinutos: 5,
+        gastosMensaisTotais: 0,
+        metaLucro: profitTarget,
         campanhasUsuario: [],
         promocoes: [],
         resumo: {
@@ -19176,6 +20213,8 @@ async function handleMlPromotions(
           totalElegiveis: 0,
           totalSemCusto: 0,
           totalLucroPositivo: 0,
+          totalPrejuizo: 0,
+          totalEmPrejuizoOuAbaixoMeta: 0,
         },
         message: 'Nenhuma conta do Mercado Livre conectada via OAuth.',
       });
@@ -19193,6 +20232,7 @@ async function handleMlPromotions(
     const promocoes: MlRealPromotionEntry[] = [];
     const dedupePromoKeys = new Set<string>();
     let permissionDeniedDetected = false;
+    let totalGastosMensaisConsiderados = 0;
 
     for (const acc of targetAccounts) {
       const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, acc.contaId);
@@ -19203,6 +20243,11 @@ async function handleMlPromotions(
 
       const { accessToken, sellerId, nickname } = tokenInfo;
       const nomeConta = acc.nomeConta || nickname || acc.contaId;
+      const accountMonthlyExpenses = sumOperationalExpensesForAccount(
+        userExpenses,
+        acc.contaId
+      );
+      totalGastosMensaisConsiderados += accountMonthlyExpenses;
 
       // 1) Campanhas disponíveis / ativas da conta via /seller-promotions/users/{seller_id}?app_version=v2 com header version: v2
       const { campaigns: userCampaigns, permissionDenied: campPermDenied } =
@@ -19233,6 +20278,7 @@ async function handleMlPromotions(
             !st ||
             st === 'started' ||
             st === 'active' ||
+            st === 'in_progress' ||
             st === 'pending' ||
             st === 'candidate'
           );
@@ -19263,12 +20309,59 @@ async function handleMlPromotions(
         }
       }
 
-      // 3) Anúncios com foto, preço e SELLER_SKU (usa cache horário oficial quando disponível)
+      // 3) Anúncios reais da conta + faturamento 30d para rateio de gastos operacionais
       const accountMetrics = await computeAndCacheMlAccountRealMetrics(
         user.usuario,
         acc.contaId,
         forceRefresh
       );
+      const contaFaturamento30d = accountMetrics.items.reduce(
+        (sum, it) => sum + Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
+        0
+      );
+
+      // Busca direta oficial de todos os IDs ativos no Mercado Livre para não perder itens recentes fora do cache
+      const liveActiveIdsSet = new Set<string>(
+        accountMetrics.items
+          .filter((it) => String(it.status || '').toLowerCase() === 'active')
+          .map((it) => it.itemId.toUpperCase())
+      );
+      try {
+        let sOffset = 0;
+        const sLimit = 50;
+        let sTotal = 0;
+        do {
+          const activeSearchResp = await fetch(
+            `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active&limit=${sLimit}&offset=${sOffset}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+            }
+          );
+          if (!activeSearchResp.ok) break;
+          const activeSearchData = (await activeSearchResp.json().catch(() => ({}))) as {
+            results?: string[];
+            paging?: { total?: number };
+          };
+          const found = Array.isArray(activeSearchData.results)
+            ? activeSearchData.results
+            : [];
+          for (const fid of found) {
+            const norm = String(fid || '').trim().toUpperCase();
+            if (norm) liveActiveIdsSet.add(norm);
+          }
+          sTotal = Number(activeSearchData.paging?.total) || 0;
+          sOffset += sLimit;
+          if (found.length === 0 || sOffset >= sTotal || liveActiveIdsSet.size >= 400) {
+            break;
+          }
+        } while (sOffset < sTotal);
+      } catch {
+        // Mantém os IDs já lidos em accountMetrics
+      }
+
       const itemMetaById = new Map<
         string,
         {
@@ -19281,6 +20374,9 @@ async function handleMlPromotions(
           originalPrice: number;
           listingTypeId: string;
           catalogo: boolean;
+          status: string;
+          faturamento30d: number;
+          unidades30d: number;
         }
       >(
         accountMetrics.items.map((it) => [
@@ -19295,57 +20391,51 @@ async function handleMlPromotions(
             originalPrice: it.originalPrice,
             listingTypeId: it.listingTypeId,
             catalogo: it.catalogo,
+            status: it.status,
+            faturamento30d: Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
+            unidades30d: Math.max(0, Number(it.janelas?.d30?.unidades) || 0),
           },
         ])
       );
 
-      // 4) Consulta /seller-promotions/items/{item_id}?app_version=v2 com header version: v2 em lotes paralelos de 5
+      // 4) Consulta direta GET /seller-promotions/items/{item_id}?app_version=v2 com header version: v2 em lotes paralelos para TODOS os anúncios ativos
+      const activeItemIds = Array.from(liveActiveIdsSet);
       const perItemPromoEntries: Array<{
         itemId: string;
         rawPromo: Record<string, unknown>;
       }> = [];
-      const itemList = accountMetrics.items;
-      for (let i = 0; i < itemList.length; i += 5) {
-        const chunk = itemList.slice(i, i + 5);
+      for (let i = 0; i < activeItemIds.length; i += 10) {
+        const chunkIds = activeItemIds.slice(i, i + 10);
         const batchPromos = await Promise.all(
-          chunk.map((it) => fetchMlItemPromotionsRaw(accessToken, it.itemId))
+          chunkIds.map((id) => fetchMlItemPromotionsRaw(accessToken, id))
         );
 
-        for (let j = 0; j < chunk.length; j += 1) {
-          const item = chunk[j];
+        for (let j = 0; j < chunkIds.length; j += 1) {
+          const itemId = chunkIds[j];
           const resItemPromo = batchPromos[j];
           if (resItemPromo.permissionDenied) {
             permissionDeniedDetected = true;
           }
           for (const p of resItemPromo.items) {
             perItemPromoEntries.push({
-              itemId: item.itemId.toUpperCase(),
+              itemId,
               rawPromo: p,
             });
           }
         }
       }
 
-      // 5) Enriquecer metadados completos (title, thumbnail, SELLER_SKU, permalink oficial) via GET /items?ids=...
-      const allPromoItemIds = Array.from(
+      // 5) Consulta direta GET /items?ids=... para TODOS os anúncios ativos + itens em promoções para verificar original_price > price na vitrine
+      const allLiveInspectIds = Array.from(
         new Set([
+          ...activeItemIds,
           ...perItemPromoEntries.map((e) => e.itemId),
           ...campaignItemEntries.map((e) => e.itemId),
         ])
-      );
-      const idsNeedingMeta = allPromoItemIds
-        .filter((id) => {
-          const existing = itemMetaById.get(id);
-          if (!existing) return true;
-          if (!existing.titulo || existing.titulo.toUpperCase() === id) return true;
-          if (!existing.thumbnail) return true;
-          if (!existing.url || isSyntheticMlItemUrl(existing.url)) return true;
-          return false;
-        })
-        .slice(0, 300);
+      ).slice(0, 400);
 
-      for (let i = 0; i < idsNeedingMeta.length; i += 20) {
-        const chunkIds = idsNeedingMeta.slice(i, i + 20);
+      for (let i = 0; i < allLiveInspectIds.length; i += 20) {
+        const chunkIds = allLiveInspectIds.slice(i, i + 20);
         try {
           const mResp = await fetch(
             `https://api.mercadolibre.com/items?ids=${chunkIds.join(',')}`,
@@ -19383,25 +20473,32 @@ async function handleMlPromotions(
                 ''
             ).replace(/^http:\/\//i, 'https://');
             const prev = itemMetaById.get(id);
+            const livePrice = Number(b.price) || prev?.preco || 0;
+            const liveOriginalPrice =
+              b.original_price !== null && b.original_price !== undefined
+                ? Number(b.original_price) || 0
+                : prev?.originalPrice || livePrice;
             itemMetaById.set(id, {
               itemId: id,
               titulo: String(b.title || prev?.titulo || id).trim(),
               sellerSku: sellerSku || prev?.sellerSku || '',
               url: resolveMlOfficialPermalink(b.permalink || prev?.url, id),
               thumbnail: thumb || prev?.thumbnail || '',
-              preco: Number(b.price) || prev?.preco || 0,
-              originalPrice:
-                Number(b.original_price || b.base_price || b.price) ||
-                prev?.originalPrice ||
-                0,
+              preco: Number(livePrice.toFixed(2)),
+              originalPrice: Number(liveOriginalPrice.toFixed(2)),
               listingTypeId: String(b.listing_type_id || prev?.listingTypeId || '').trim(),
               catalogo: Boolean(b.catalog_listing ?? prev?.catalogo),
+              status: String(b.status || prev?.status || 'active').trim().toLowerCase(),
+              faturamento30d: prev?.faturamento30d ?? 0,
+              unidades30d: prev?.unidades30d ?? 0,
             });
           }
         } catch {
           // Segue com fallback seguro
         }
       }
+
+      const startedItemsInAccount = new Set<string>();
 
       const appendPromotionRecord = (
         meta: {
@@ -19414,8 +20511,11 @@ async function handleMlPromotions(
           originalPrice: number;
           listingTypeId: string;
           catalogo: boolean;
+          faturamento30d: number;
+          unidades30d: number;
         },
-        p: Record<string, unknown>
+        p: Record<string, unknown>,
+        fontePromocao: 'seller_promotions' | 'vitrine_original_price' = 'seller_promotions'
       ) => {
         const normalizedStatus = normalizeMlPromotionStatus(p.status);
         if (!normalizedStatus) return;
@@ -19439,6 +20539,10 @@ async function handleMlPromotions(
         if (dedupePromoKeys.has(dedupeKey)) return;
         dedupePromoKeys.add(dedupeKey);
 
+        if (normalizedStatus === 'started') {
+          startedItemsInAccount.add(meta.itemId.toUpperCase());
+        }
+
         const priced = extractMlPromotionPriceAndDiscount({
           rawPromo: p,
           fallbackPrice: meta.preco,
@@ -19458,7 +20562,7 @@ async function handleMlPromotions(
           skuMapRelationships,
         });
         const currentEcon = resolveListingRealCostEconomics({
-          precoVenda: meta.preco || priced.originalPrice,
+          precoVenda: priced.originalPrice || meta.preco,
           sellerSku: meta.sellerSku,
           itemId: meta.itemId,
           contaId: acc.contaId,
@@ -19470,16 +20574,44 @@ async function handleMlPromotions(
           skuMapRelationships,
         });
 
+        const expenseAlloc = calculateOperationalExpenseAllocation({
+          totalGastosMensais: accountMonthlyExpenses,
+          faturamentoConta30d: contaFaturamento30d,
+          faturamentoItem30d: meta.faturamento30d,
+          unidadesItem30d: meta.unidades30d,
+          precoAtual: priced.dealPrice || meta.preco,
+        });
+
+        const promoProfitEval = evaluateRealProfitWithOperationalExpenses({
+          precoVenda: priced.dealPrice,
+          econ: promoEcon,
+          gastoOperacionalUnitario: expenseAlloc.gastoUnitarioRateado,
+          profitTarget,
+        });
+        const currentProfitEval = evaluateRealProfitWithOperationalExpenses({
+          precoVenda: priced.originalPrice || meta.preco,
+          econ: currentEcon,
+          gastoOperacionalUnitario: expenseAlloc.gastoUnitarioRateado,
+          profitTarget,
+        });
+
         const tarifaMl = Number(
           (priced.dealPrice * (promoEcon.comissaoPct / 100) + promoEcon.taxaFixa).toFixed(2)
         );
         const impostoValor = Number(
           (priced.dealPrice * (promoEcon.impostoPct / 100)).toFixed(2)
         );
-        const classificacao = classifyPromotionProfitability(
-          promoEcon.lucro_liquido,
+        const baseClassificacao = classifyPromotionProfitability(
+          promoProfitEval.lucroLiquidoReal,
           promoEcon.status_custo
         );
+        const classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo' =
+          promoEcon.status_custo === 'Sem Custo'
+            ? 'sem_custo'
+            : promoProfitEval.emPrejuizo
+              ? 'prejuizo'
+              : baseClassificacao;
+
         const officialPermalink = resolveMlOfficialPermalink(
           meta.url || p.permalink,
           meta.itemId
@@ -19511,10 +20643,18 @@ async function handleMlPromotions(
           frete: promoEcon.freteEstimado,
           imposto_valor: impostoValor,
           custo_real: promoEcon.custo_real,
-          lucro_liquido: promoEcon.lucro_liquido,
-          margem_real: promoEcon.margem_real,
-          lucro_preco_atual: currentEcon.lucro_liquido,
-          margem_preco_atual: currentEcon.margem_real,
+          gastos: promoProfitEval.gastoOperacionalRateado,
+          gasto_operacional_rateado: promoProfitEval.gastoOperacionalRateado,
+          lucro_liquido: promoProfitEval.lucroLiquidoReal,
+          lucro_liquido_antes_gastos: promoProfitEval.lucroAntesGastos,
+          margem_real: promoProfitEval.margemRealPct,
+          lucro_preco_atual: currentProfitEval.lucroLiquidoReal,
+          margem_preco_atual: currentProfitEval.margemRealPct,
+          preco_ideal: promoProfitEval.precoIdeal,
+          atinge_meta: promoProfitEval.atingeMeta,
+          em_prejuizo: promoProfitEval.emPrejuizo,
+          meta_lucro_label: promoProfitEval.metaLucroLabel,
+          fonte_promocao: fontePromocao,
           status_custo: promoEcon.status_custo,
           classificacao,
         });
@@ -19534,8 +20674,10 @@ async function handleMlPromotions(
           originalPrice: Number(entry.rawPromo.original_price) || 0,
           listingTypeId: '',
           catalogo: false,
+          faturamento30d: 0,
+          unidades30d: 0,
         };
-        appendPromotionRecord(meta, entry.rawPromo);
+        appendPromotionRecord(meta, entry.rawPromo, 'seller_promotions');
       }
 
       for (const campEntry of campaignItemEntries) {
@@ -19555,8 +20697,39 @@ async function handleMlPromotions(
           originalPrice: Number(campEntry.rawPromo.original_price) || 0,
           listingTypeId: '',
           catalogo: false,
+          faturamento30d: 0,
+          unidades30d: 0,
         };
-        appendPromotionRecord(meta, campEntry.rawPromo);
+        appendPromotionRecord(meta, campEntry.rawPromo, 'seller_promotions');
+      }
+
+      // 6) Garantia definitiva: todo anúncio ativo com original_price > price na leitura direta /items?ids=... é incluído como promoção ATIVA
+      for (const meta of itemMetaById.values()) {
+        if (meta.status !== 'active') continue;
+        if (
+          meta.originalPrice > 0 &&
+          meta.preco > 0 &&
+          meta.originalPrice > meta.preco &&
+          !startedItemsInAccount.has(meta.itemId.toUpperCase())
+        ) {
+          const pct = Number(
+            (((meta.originalPrice - meta.preco) / meta.originalPrice) * 100).toFixed(1)
+          );
+          appendPromotionRecord(
+            meta,
+            {
+              id: `VITRINE_${meta.itemId}`,
+              name: 'Promoção Ativa na Vitrine',
+              type: 'PRICE_DISCOUNT',
+              status: 'started',
+              original_price: meta.originalPrice,
+              price: meta.preco,
+              discount_percentage: pct,
+              permalink: meta.url,
+            },
+            'vitrine_original_price'
+          );
+        }
       }
     }
 
@@ -19569,6 +20742,9 @@ async function handleMlPromotions(
     const totalPrejuizo = promocoes.filter(
       (p) => p.classificacao === 'prejuizo'
     ).length;
+    const totalEmPrejuizoOuAbaixoMeta = promocoes.filter(
+      (p) => p.em_prejuizo === true
+    ).length;
 
     const payload = {
       ok: true,
@@ -19578,6 +20754,8 @@ async function handleMlPromotions(
       cacheHit: false,
       cacheTtlMinutos: 5,
       atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+      gastosMensaisTotais: Number(totalGastosMensaisConsiderados.toFixed(2)),
+      metaLucro: profitTarget,
       campanhasUsuario,
       promocoes,
       resumo: {
@@ -19587,6 +20765,7 @@ async function handleMlPromotions(
         totalSemCusto,
         totalLucroPositivo,
         totalPrejuizo,
+        totalEmPrejuizoOuAbaixoMeta,
       },
       ...(permissionDeniedDetected
         ? {
@@ -19609,11 +20788,140 @@ async function handleMlPromotions(
   }
 }
 
+interface MlAdsDailyBucket {
+  dateKeyBr: string;
+  dataBr: string;
+  investido: number;
+  receitaAds: number;
+  cliques: number;
+  impressoes: number;
+  vendasAds: number;
+  acosPct: number | null;
+  roas: number | null;
+}
+
+function formatDateKeyToBrShort(dateKeyBr: string): string {
+  const m = dateKeyBr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}` : dateKeyBr;
+}
+
+async function fetchMlPaidOrdersWindowTotals(
+  accessToken: string,
+  sellerId: string,
+  currFromMs: number,
+  currToMs: number,
+  prevFromMs: number,
+  prevToMs: number
+): Promise<{
+  currRevenueTotal: number;
+  prevRevenueTotal: number;
+  currByItemRevenue: Map<string, number>;
+}> {
+  const currByItemRevenue = new Map<string, number>();
+  let currRevenueTotal = 0;
+  let prevRevenueTotal = 0;
+
+  const fromIso = new Date(prevFromMs - 86400_000).toISOString();
+  const limit = 50;
+  let offset = 0;
+  let total = 0;
+  let pageCount = 0;
+  const MAX_PAGES = 30;
+
+  do {
+    const ordersUrl = `https://api.mercadolibre.com/orders/search?seller=${encodeURIComponent(
+      sellerId
+    )}&order.status=paid&sort=date_desc&order.date_created.from=${encodeURIComponent(
+      fromIso
+    )}&limit=${limit}&offset=${offset}`;
+
+    let resp: globalThis.Response;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      resp = await fetch(ordersUrl, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+    } catch {
+      break;
+    }
+    if (!resp.ok) break;
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      results?: Array<Record<string, unknown>>;
+      paging?: { total?: number };
+    };
+    const orders = Array.isArray(data.results) ? data.results : [];
+    total = Number(data.paging?.total) || 0;
+    let hitOlderThanPrev = false;
+
+    for (const order of orders) {
+      if (String(order.status || '').trim().toLowerCase() !== 'paid') continue;
+      const rawDate = String(order.date_closed || order.date_created || '').trim();
+      const ts = Date.parse(rawDate);
+      if (!ts || isNaN(ts)) continue;
+      if (ts < prevFromMs) {
+        hitOlderThanPrev = true;
+        continue;
+      }
+
+      const orderItems = Array.isArray(order.order_items)
+        ? (order.order_items as Array<Record<string, unknown>>)
+        : [];
+      for (const oi of orderItems) {
+        const itemObj =
+          oi.item && typeof oi.item === 'object'
+            ? (oi.item as Record<string, unknown>)
+            : {};
+        const itemId = String(itemObj.id || '').trim().toUpperCase();
+        const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
+        const unitPrice = Number(oi.unit_price || oi.full_unit_price || 0) || 0;
+        const lineRevenue = Number((qty * unitPrice).toFixed(2));
+        if (ts >= currFromMs && ts <= currToMs) {
+          currRevenueTotal += lineRevenue;
+          if (itemId) {
+            currByItemRevenue.set(
+              itemId,
+              Number(((currByItemRevenue.get(itemId) || 0) + lineRevenue).toFixed(2))
+            );
+          }
+        } else if (ts >= prevFromMs && ts <= prevToMs) {
+          prevRevenueTotal += lineRevenue;
+        }
+      }
+    }
+
+    offset += limit;
+    pageCount += 1;
+    if (
+      orders.length === 0 ||
+      offset >= total ||
+      pageCount >= MAX_PAGES ||
+      hitOlderThanPrev
+    ) {
+      break;
+    }
+  } while (offset < total);
+
+  return {
+    currRevenueTotal: Number(currRevenueTotal.toFixed(2)),
+    prevRevenueTotal: Number(prevRevenueTotal.toFixed(2)),
+    currByItemRevenue,
+  };
+}
+
 async function fetchMlProductAdsForSeller(params: {
   accessToken: string;
   sellerId: string;
   dateFrom: string;
   dateTo: string;
+  includeDailySeries?: boolean;
+  knownAdvertiserId?: string;
 }): Promise<{
   advertiserId: string;
   campaigns: Array<{
@@ -19647,42 +20955,45 @@ async function fetchMlProductAdsForSeller(params: {
       campaignName?: string;
     }
   >;
+  dailyMap: Map<string, Omit<MlAdsDailyBucket, 'dataBr' | 'acosPct' | 'roas'>>;
   apiWarning?: string;
 }> {
-  const { accessToken, sellerId, dateFrom, dateTo } = params;
+  const { accessToken, sellerId, dateFrom, dateTo, includeDailySeries, knownAdvertiserId } = params;
   const linkPainel = 'https://www.mercadolivre.com.br/publicidade';
-  let advertiserId = '';
+  let advertiserId = knownAdvertiserId || '';
   let apiWarning: string | undefined;
 
   // 1) Resolve advertiser_id oficial do PADS
-  try {
-    const advResp = await fetch(
-      'https://api.mercadolibre.com/advertising/advertisers?product_id=PADS',
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'api-version': '1',
-          Accept: 'application/json',
-        },
+  if (!advertiserId) {
+    try {
+      const advResp = await fetch(
+        'https://api.mercadolibre.com/advertising/advertisers?product_id=PADS',
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'api-version': '1',
+            Accept: 'application/json',
+          },
+        }
+      );
+      if (advResp.ok) {
+        const advJson = (await advResp.json().catch(() => null)) as
+          | { advertisers?: Array<Record<string, unknown>> }
+          | Array<Record<string, unknown>>
+          | null;
+        const list = Array.isArray(advJson)
+          ? advJson
+          : Array.isArray(advJson?.advertisers)
+            ? advJson.advertisers
+            : [];
+        const firstAdv = list[0];
+        if (firstAdv && (firstAdv.advertiser_id || firstAdv.id)) {
+          advertiserId = String(firstAdv.advertiser_id || firstAdv.id).trim();
+        }
       }
-    );
-    if (advResp.ok) {
-      const advJson = (await advResp.json().catch(() => null)) as
-        | { advertisers?: Array<Record<string, unknown>> }
-        | Array<Record<string, unknown>>
-        | null;
-      const list = Array.isArray(advJson)
-        ? advJson
-        : Array.isArray(advJson?.advertisers)
-          ? advJson.advertisers
-          : [];
-      const firstAdv = list[0];
-      if (firstAdv && (firstAdv.advertiser_id || firstAdv.id)) {
-        advertiserId = String(firstAdv.advertiser_id || firstAdv.id).trim();
-      }
+    } catch {
+      // Segue tentando fallback direto com sellerId
     }
-  } catch {
-    // Segue tentando fallback direto com sellerId
   }
 
   const targetOwnerId = advertiserId || sellerId;
@@ -19709,6 +21020,9 @@ async function fetchMlProductAdsForSeller(params: {
   // 2) Busca campanhas Product Ads v2
   const campaignUrls = [
     `https://api.mercadolibre.com/advertising/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
+      targetOwnerId
+    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}`,
+    `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
       targetOwnerId
     )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}`,
     `https://api.mercadolibre.com/advertising/product_ads/campaigns/search?user_id=${encodeURIComponent(
@@ -19793,7 +21107,7 @@ async function fetchMlProductAdsForSeller(params: {
     }
   }
 
-  // 3) Busca métricas por anúncio em Product Ads v2
+  // 3) Busca métricas por anúncio em Product Ads v2 (paginado até 300 itens e somando múltiplos anúncios do mesmo MLB)
   const adsByItemId = new Map<
     string,
     {
@@ -19811,8 +21125,11 @@ async function fetchMlProductAdsForSeller(params: {
 
   const campaignNameById = new Map(campaigns.map((c) => [c.id, c.nome]));
 
-  const adsUrls = [
+  const adsUrlBases = [
     `https://api.mercadolibre.com/advertising/product_ads/ads/search?advertiser_id=${encodeURIComponent(
+      targetOwnerId
+    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
+    `https://api.mercadolibre.com/advertising/MLB/product_ads/ads/search?advertiser_id=${encodeURIComponent(
       targetOwnerId
     )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
     `https://api.mercadolibre.com/advertising/product_ads/ads/search?user_id=${encodeURIComponent(
@@ -19820,73 +21137,227 @@ async function fetchMlProductAdsForSeller(params: {
     )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
   ];
 
-  for (const url of adsUrls) {
-    try {
-      const resp = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'api-version': '2',
-          Accept: 'application/json',
-        },
-      });
-      if (!resp.ok) continue;
-      const data = (await resp.json().catch(() => null)) as
-        | { results?: Array<Record<string, unknown>> }
-        | Array<Record<string, unknown>>
-        | null;
-      const results = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.results)
-          ? data.results
-          : [];
-      for (const ad of results) {
-        const itemId = String(ad.item_id || ad.id || '').trim().toUpperCase();
-        if (!/^MLB\d+/i.test(itemId)) continue;
-        const m =
-          ad.metrics && typeof ad.metrics === 'object'
-            ? (ad.metrics as Record<string, unknown>)
-            : ad;
-        const spend = Number(Number(m.cost || 0).toFixed(2));
-        const clicks = Math.max(0, Math.round(Number(m.clicks) || 0));
-        const impressions = Math.max(0, Math.round(Number(m.prints || m.impressions) || 0));
-        const revenue = Number(Number(m.total_amount || m.amount || 0).toFixed(2));
-        const units = Math.max(0, Math.round(Number(m.units_quantity || 0)));
-        const roasRaw = Number(m.roas);
-        const acosRaw = Number(m.acos);
-        const campaignId = String(ad.campaign_id || '').trim() || undefined;
-        const campaignName =
-          String(ad.campaign_name || '').trim() ||
-          (campaignId ? campaignNameById.get(campaignId) : undefined) ||
-          undefined;
-        adsByItemId.set(itemId, {
-          spend,
-          clicks,
-          impressions,
-          revenue,
-          units,
-          roas:
-            Number.isFinite(roasRaw) && roasRaw > 0
-              ? Number(roasRaw.toFixed(2))
-              : spend > 0 && revenue > 0
-                ? Number((revenue / spend).toFixed(2))
-                : null,
-          acos:
-            Number.isFinite(acosRaw) && acosRaw > 0
-              ? Number(acosRaw.toFixed(2))
-              : revenue > 0 && spend > 0
-                ? Number(((spend / revenue) * 100).toFixed(2))
-                : null,
-          campaignId,
-          campaignName,
+  for (const baseUrl of adsUrlBases) {
+    let anyLoaded = false;
+    for (let page = 0; page < 3; page += 1) {
+      const url = `${baseUrl}&offset=${page * 100}`;
+      try {
+        const resp = await fetch(url, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'api-version': '2',
+            Accept: 'application/json',
+          },
         });
+        if (!resp.ok) break;
+        anyLoaded = true;
+        const data = (await resp.json().catch(() => null)) as
+          | { results?: Array<Record<string, unknown>>; paging?: { total?: number } }
+          | Array<Record<string, unknown>>
+          | null;
+        const results = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.results)
+            ? data.results
+            : [];
+        for (const ad of results) {
+          const itemId = String(ad.item_id || ad.id || '').trim().toUpperCase();
+          if (!/^MLB\d+/i.test(itemId)) continue;
+          const m =
+            ad.metrics && typeof ad.metrics === 'object'
+              ? (ad.metrics as Record<string, unknown>)
+              : ad;
+          const spend = Number(Number(m.cost || 0).toFixed(2));
+          const clicks = Math.max(0, Math.round(Number(m.clicks) || 0));
+          const impressions = Math.max(0, Math.round(Number(m.prints || m.impressions) || 0));
+          const revenue = Number(Number(m.total_amount || m.amount || 0).toFixed(2));
+          const units = Math.max(0, Math.round(Number(m.units_quantity || 0)));
+          const campaignId = String(ad.campaign_id || '').trim() || undefined;
+          const campaignName =
+            String(ad.campaign_name || '').trim() ||
+            (campaignId ? campaignNameById.get(campaignId) : undefined) ||
+            undefined;
+
+          const prev = adsByItemId.get(itemId);
+          const nextSpend = Number(((prev?.spend || 0) + spend).toFixed(2));
+          const nextClicks = (prev?.clicks || 0) + clicks;
+          const nextImpressions = (prev?.impressions || 0) + impressions;
+          const nextRevenue = Number(((prev?.revenue || 0) + revenue).toFixed(2));
+          const nextUnits = (prev?.units || 0) + units;
+
+          const roasRaw = Number(m.roas);
+          const acosRaw = Number(m.acos);
+
+          adsByItemId.set(itemId, {
+            spend: nextSpend,
+            clicks: nextClicks,
+            impressions: nextImpressions,
+            revenue: nextRevenue,
+            units: nextUnits,
+            roas:
+              !prev && Number.isFinite(roasRaw) && roasRaw > 0
+                ? Number(roasRaw.toFixed(2))
+                : nextSpend > 0 && nextRevenue > 0
+                  ? Number((nextRevenue / nextSpend).toFixed(2))
+                  : null,
+            acos:
+              !prev && Number.isFinite(acosRaw) && acosRaw > 0
+                ? Number(acosRaw.toFixed(2))
+                : nextRevenue > 0 && nextSpend > 0
+                  ? Number(((nextSpend / nextRevenue) * 100).toFixed(2))
+                  : null,
+            campaignId: prev?.campaignId || campaignId,
+            campaignName: prev?.campaignName || campaignName,
+          });
+        }
+        const totalPaging = !Array.isArray(data) ? Number(data?.paging?.total || 0) : 0;
+        if (results.length < 100 || (totalPaging > 0 && (page + 1) * 100 >= totalPaging)) {
+          break;
+        }
+      } catch {
+        break;
       }
-      if (results.length > 0 || resp.ok) break;
-    } catch {
-      // ignora
+    }
+    if (anyLoaded && adsByItemId.size > 0) break;
+  }
+
+  // 4) Série diária real de Product Ads (quando solicitado)
+  const dailyMap = new Map<string, Omit<MlAdsDailyBucket, 'dataBr' | 'acosPct' | 'roas'>>();
+
+  const absorbDailyPayload = (payload: unknown): number => {
+    const rawList = Array.isArray(payload)
+      ? payload
+      : Array.isArray((payload as { results?: unknown[] } | null)?.results)
+        ? ((payload as { results: unknown[] }).results)
+        : Array.isArray((payload as { data?: unknown[] } | null)?.data)
+          ? ((payload as { data: unknown[] }).data)
+          : [];
+    let added = 0;
+    for (const rowRaw of rawList) {
+      if (!rowRaw || typeof rowRaw !== 'object') continue;
+      const row = rowRaw as Record<string, unknown>;
+      const metricsObj =
+        row.metrics && typeof row.metrics === 'object'
+          ? (row.metrics as Record<string, unknown>)
+          : row;
+      const dateRaw = String(
+        row.date || row.day || row.date_from || metricsObj.date || ''
+      )
+        .trim()
+        .slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) continue;
+      const spend = Number(Number(metricsObj.cost || 0).toFixed(2));
+      const revenue = Number(
+        Number(metricsObj.total_amount || metricsObj.amount || 0).toFixed(2)
+      );
+      const clicks = Math.max(0, Math.round(Number(metricsObj.clicks) || 0));
+      const impressions = Math.max(
+        0,
+        Math.round(Number(metricsObj.prints || metricsObj.impressions) || 0)
+      );
+      const units = Math.max(0, Math.round(Number(metricsObj.units_quantity) || 0));
+
+      const prev = dailyMap.get(dateRaw) ?? {
+        dateKeyBr: dateRaw,
+        investido: 0,
+        receitaAds: 0,
+        cliques: 0,
+        impressoes: 0,
+        vendasAds: 0,
+      };
+      prev.investido = Number((prev.investido + spend).toFixed(2));
+      prev.receitaAds = Number((prev.receitaAds + revenue).toFixed(2));
+      prev.cliques += clicks;
+      prev.impressoes += impressions;
+      prev.vendasAds += units;
+      dailyMap.set(dateRaw, prev);
+      added += 1;
+    }
+    return added;
+  };
+
+  if (includeDailySeries) {
+    const dailyAttempts: Array<{ url: string; version: string }> = [
+      {
+        url: `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
+          targetOwnerId
+        )}/product_ads/campaigns/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
+        version: '1',
+      },
+      {
+        url: `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
+          targetOwnerId
+        )}/product_ads/campaigns/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
+        version: '2',
+      },
+      {
+        url: `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
+          targetOwnerId
+        )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&aggregation_type=DAILY`,
+        version: '2',
+      },
+      {
+        url: `https://api.mercadolibre.com/advertising/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
+          targetOwnerId
+        )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&aggregation_type=DAILY`,
+        version: '2',
+      },
+    ];
+
+    for (const attempt of dailyAttempts) {
+      try {
+        const resp = await fetch(attempt.url, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'api-version': attempt.version,
+            Accept: 'application/json',
+          },
+        });
+        if (!resp.ok) continue;
+        const json = await resp.json().catch(() => null);
+        if (absorbDailyPayload(json) > 0) break;
+      } catch {
+        // segue fallback
+      }
+    }
+
+    if (dailyMap.size === 0 && campaigns.length > 0) {
+      const topCampaigns = [...campaigns]
+        .filter((c) => c.id)
+        .sort((a, b) => b.gasto - a.gasto || b.cliques - a.cliques)
+        .slice(0, 8);
+      await Promise.all(
+        topCampaigns.map(async (c) => {
+          const urls = [
+            `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/${encodeURIComponent(
+              c.id
+            )}/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
+            `https://api.mercadolibre.com/advertising/product_ads/campaigns/${encodeURIComponent(
+              c.id
+            )}/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
+          ];
+          for (const u of urls) {
+            try {
+              const r = await fetch(u, {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'api-version': '2',
+                  Accept: 'application/json',
+                },
+              });
+              if (!r.ok) continue;
+              const j = await r.json().catch(() => null);
+              if (absorbDailyPayload(j) > 0) break;
+            } catch {
+              // continua
+            }
+          }
+        })
+      );
     }
   }
 
-  return { advertiserId, campaigns, adsByItemId, apiWarning };
+  return { advertiserId, campaigns, adsByItemId, dailyMap, apiWarning };
 }
 
 async function handleMlAdsCampaigns(
@@ -19901,7 +21372,16 @@ async function handleMlAdsCampaigns(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const rawPeriodo = String(req.query.periodo || '30d').trim().toLowerCase();
-  const days = rawPeriodo === '7d' ? 7 : rawPeriodo === '15d' ? 15 : 30;
+  const days =
+    rawPeriodo === '7d'
+      ? 7
+      : rawPeriodo === '14d'
+        ? 14
+        : rawPeriodo === '15d'
+          ? 15
+          : rawPeriodo === '90d'
+            ? 90
+            : 30;
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   const cacheKey = `${user.usuario.trim().toLowerCase()}::ads_campanhas::${reqContaId.toLowerCase() || 'todos'}::${days}d`;
 
@@ -19913,8 +21393,15 @@ async function handleMlAdsCampaigns(
     }
   }
 
-  const dateTo = toBrasiliaDateAndHour(Date.now()).dateKeyBr;
-  const dateFrom = toBrasiliaDateAndHour(Date.now() - days * 86400_000).dateKeyBr;
+  const nowMs = Date.now();
+  const currFromMs = nowMs - (days - 1) * 86400_000;
+  const prevToMs = currFromMs - 86400_000;
+  const prevFromMs = prevToMs - (days - 1) * 86400_000;
+
+  const dateTo = toBrasiliaDateAndHour(nowMs).dateKeyBr;
+  const dateFrom = toBrasiliaDateAndHour(currFromMs).dateKeyBr;
+  const prevDateTo = toBrasiliaDateAndHour(prevToMs).dateKeyBr;
+  const prevDateFrom = toBrasiliaDateAndHour(prevFromMs).dateKeyBr;
 
   try {
     const {
@@ -19934,6 +21421,8 @@ async function handleMlAdsCampaigns(
         cacheHit: false,
         cacheTtlMinutos: 5,
         campanhas: [],
+        adsItems: [],
+        serieDiaria: [],
         sugestoesCampanhas: [],
         totais: {
           gastoTotalAds: 0,
@@ -19941,6 +21430,7 @@ async function handleMlAdsCampaigns(
           impressoesTotais: 0,
           receitaAtribuidaAds: 0,
           faturamentoTotalConta: 0,
+          vendasAdsTotais: 0,
           roasRealGeral: null,
           acosRealGeral: null,
           tacosPct: null,
@@ -19958,23 +21448,45 @@ async function handleMlAdsCampaigns(
     }
 
     const allCampaigns: Array<Record<string, unknown>> = [];
+    const allPrevCampaigns: Array<Record<string, unknown>> = [];
     const adsItems: Array<Record<string, unknown>> = [];
     const sugestoesCampanhas: AdsCampaignSuggestionItem[] = [];
     const warnings: string[] = [];
+    const combinedDailyMap = new Map<
+      string,
+      Omit<MlAdsDailyBucket, 'dataBr' | 'acosPct' | 'roas'>
+    >();
     let faturamentoTotalConta = 0;
+    let faturamentoTotalContaAnterior = 0;
 
     for (const acc of targetAccounts) {
       const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, acc.contaId);
       if (!tokenInfo?.accessToken) continue;
 
-      const [accountMetrics, adsData] = await Promise.all([
+      const [accountMetrics, adsData, prevAdsData, ordersWindow] = await Promise.all([
         computeAndCacheMlAccountRealMetrics(user.usuario, acc.contaId, forceRefresh),
         fetchMlProductAdsForSeller({
           accessToken: tokenInfo.accessToken,
           sellerId: tokenInfo.sellerId,
           dateFrom,
           dateTo,
+          includeDailySeries: true,
         }),
+        fetchMlProductAdsForSeller({
+          accessToken: tokenInfo.accessToken,
+          sellerId: tokenInfo.sellerId,
+          dateFrom: prevDateFrom,
+          dateTo: prevDateTo,
+          includeDailySeries: false,
+        }),
+        fetchMlPaidOrdersWindowTotals(
+          tokenInfo.accessToken,
+          tokenInfo.sellerId,
+          currFromMs,
+          nowMs,
+          prevFromMs,
+          prevToMs
+        ),
       ]);
 
       if (adsData.apiWarning) warnings.push(adsData.apiWarning);
@@ -19987,13 +21499,42 @@ async function handleMlAdsCampaigns(
           sellerId: tokenInfo.sellerId,
         });
       }
+      for (const pc of prevAdsData.campaigns) {
+        allPrevCampaigns.push(pc);
+      }
 
-      const wField = days === 7 ? 'd7' : days === 15 ? 'd15' : 'd30';
-      faturamentoTotalConta += accountMetrics.resumoGeral[wField].faturamento;
+      for (const [dKey, bucket] of adsData.dailyMap.entries()) {
+        const merged = combinedDailyMap.get(dKey) ?? {
+          dateKeyBr: dKey,
+          investido: 0,
+          receitaAds: 0,
+          cliques: 0,
+          impressoes: 0,
+          vendasAds: 0,
+        };
+        merged.investido = Number((merged.investido + bucket.investido).toFixed(2));
+        merged.receitaAds = Number((merged.receitaAds + bucket.receitaAds).toFixed(2));
+        merged.cliques += bucket.cliques;
+        merged.impressoes += bucket.impressoes;
+        merged.vendasAds += bucket.vendasAds;
+        combinedDailyMap.set(dKey, merged);
+      }
+
+      const wField = days <= 7 ? 'd7' : days <= 15 ? 'd15' : 'd30';
+      const accCurrRev =
+        ordersWindow.currRevenueTotal > 0
+          ? ordersWindow.currRevenueTotal
+          : accountMetrics.resumoGeral[wField].faturamento;
+      faturamentoTotalConta += accCurrRev;
+      faturamentoTotalContaAnterior += ordersWindow.prevRevenueTotal;
 
       for (const item of accountMetrics.items) {
         const w = item.janelas[wField];
-        const adStats = adsData.adsByItemId.get(item.itemId.toUpperCase());
+        const itemIdUpper = item.itemId.toUpperCase();
+        const itemTotalPeriodRev =
+          ordersWindow.currByItemRevenue.get(itemIdUpper) ?? w.faturamento;
+        const adStats = adsData.adsByItemId.get(itemIdUpper);
+        const prevAdStats = prevAdsData.adsByItemId.get(itemIdUpper);
         const costEcon = resolveListingRealCostEconomics({
           precoVenda: item.preco,
           sellerSku: item.sellerSku,
@@ -20028,9 +21569,70 @@ async function handleMlAdsCampaigns(
 
         if (adStats) {
           const tacosReal =
-            w.faturamento > 0
-              ? Number(((adStats.spend / w.faturamento) * 100).toFixed(2))
+            itemTotalPeriodRev > 0
+              ? Number(((adStats.spend / itemTotalPeriodRev) * 100).toFixed(2))
               : null;
+          const ctr =
+            adStats.impressions > 0
+              ? Number(((adStats.clicks / adStats.impressions) * 100).toFixed(2))
+              : null;
+          const cvr =
+            adStats.clicks > 0
+              ? Number(((adStats.units / adStats.clicks) * 100).toFixed(2))
+              : null;
+          const cpc =
+            adStats.clicks > 0
+              ? Number((adStats.spend / adStats.clicks).toFixed(2))
+              : null;
+          const cpa =
+            adStats.units > 0
+              ? Number((adStats.spend / adStats.units).toFixed(2))
+              : null;
+          const ticketMedio =
+            adStats.units > 0
+              ? Number((adStats.revenue / adStats.units).toFixed(2))
+              : null;
+
+          const effectiveUnits =
+            adStats.units > 0
+              ? adStats.units
+              : adStats.revenue > 0 && item.preco > 0
+                ? adStats.revenue / item.preco
+                : 0;
+
+          let custoUnitario: number | null = costEcon.custo_real;
+          let custoTotal: number | null = null;
+          let tarifasFreteTotal: number | null = null;
+          let impostosTotal: number | null = null;
+          let lucroLiquidoAds: number | null = null;
+
+          if (adStats.units === 0 && adStats.revenue === 0 && adStats.spend > 0) {
+            custoTotal = 0;
+            tarifasFreteTotal = 0;
+            impostosTotal = 0;
+            lucroLiquidoAds = Number((-adStats.spend).toFixed(2));
+          } else if (custoUnitario !== null && custoUnitario > 0) {
+            custoTotal = Number((custoUnitario * effectiveUnits).toFixed(2));
+            const comissaoVal =
+              adStats.revenue * ((costEcon.comissaoPct || 12) / 100);
+            const fixoEFrete =
+              ((costEcon.taxaFixa || 0) + (costEcon.freteEstimado || 0)) *
+              effectiveUnits;
+            tarifasFreteTotal = Number((comissaoVal + fixoEFrete).toFixed(2));
+            impostosTotal = Number(
+              (adStats.revenue * ((costEcon.impostoPct || 0) / 100)).toFixed(2)
+            );
+            lucroLiquidoAds = Number(
+              (
+                adStats.revenue -
+                custoTotal -
+                tarifasFreteTotal -
+                impostosTotal -
+                adStats.spend
+              ).toFixed(2)
+            );
+          }
+
           const decisionInfo = classifyCampaignAdDecision({
             roasReal: adStats.roas,
             acosReal: adStats.acos,
@@ -20058,13 +21660,27 @@ async function handleMlAdsCampaigns(
             impressoes: adStats.impressions,
             vendas: adStats.units,
             receitaAds: adStats.revenue,
-            faturamentoTotalItem: w.faturamento,
+            faturamentoTotalItem: itemTotalPeriodRev,
             roasReal: adStats.roas,
             acosReal: adStats.acos,
             tacosReal,
+            ctr,
+            cvr,
+            cpc,
+            cpa,
+            ticketMedio,
             margemReal: costEcon.margem_real,
             roasObjetivo: costEcon.roas_objetivo,
             acosMaximo: costEcon.margem_real,
+            custoUnitario,
+            custoTotal,
+            tarifasFreteTotal,
+            impostosTotal,
+            lucroLiquidoAds,
+            investimentoAnterior: prevAdStats ? prevAdStats.spend : 0,
+            receitaAdsAnterior: prevAdStats ? prevAdStats.revenue : 0,
+            vendasAnterior: prevAdStats ? prevAdStats.units : 0,
+            acosAnterior: prevAdStats ? prevAdStats.acos : null,
             status_custo: costEcon.status_custo,
             decisao: decisionInfo.decisao,
             motivoDecisao: decisionInfo.motivo,
@@ -20089,19 +21705,84 @@ async function handleMlAdsCampaigns(
         .reduce((acc, c) => acc + (Number(c.receita_atribuida) || 0), 0)
         .toFixed(2)
     );
+    const vendasAdsTotais = allCampaigns.reduce(
+      (acc, c) => acc + (Number(c.unidades_ads) || 0),
+      0
+    );
+
+    const prevGastoTotalAds = Number(
+      allPrevCampaigns.reduce((acc, c) => acc + (Number(c.gasto) || 0), 0).toFixed(2)
+    );
+    const prevCliquesTotais = allPrevCampaigns.reduce(
+      (acc, c) => acc + (Number(c.cliques) || 0),
+      0
+    );
+    const prevImpressoesTotais = allPrevCampaigns.reduce(
+      (acc, c) => acc + (Number(c.impressoes) || 0),
+      0
+    );
+    const prevReceitaAtribuidaAds = Number(
+      allPrevCampaigns
+        .reduce((acc, c) => acc + (Number(c.receita_atribuida) || 0), 0)
+        .toFixed(2)
+    );
+    const prevVendasAdsTotais = allPrevCampaigns.reduce(
+      (acc, c) => acc + (Number(c.unidades_ads) || 0),
+      0
+    );
+
     faturamentoTotalConta = Number(faturamentoTotalConta.toFixed(2));
-    const roasRealGeral =
-      gastoTotalAds > 0 && receitaAtribuidaAds > 0
-        ? Number((receitaAtribuidaAds / gastoTotalAds).toFixed(2))
-        : null;
-    const acosRealGeral =
-      receitaAtribuidaAds > 0 && gastoTotalAds > 0
-        ? Number(((gastoTotalAds / receitaAtribuidaAds) * 100).toFixed(2))
-        : null;
-    const tacosPct =
-      faturamentoTotalConta > 0
-        ? Number(((gastoTotalAds / faturamentoTotalConta) * 100).toFixed(2))
-        : null;
+    faturamentoTotalContaAnterior = Number(faturamentoTotalContaAnterior.toFixed(2));
+
+    const resumoExecutivo = calculateAdsExecutiveComparison(
+      {
+        investido: gastoTotalAds,
+        receitaAds: receitaAtribuidaAds,
+        vendasAds: vendasAdsTotais,
+        cliques: cliquesTotais,
+        impressoes: impressoesTotais,
+        faturamentoTotalConta,
+      },
+      {
+        investido: prevGastoTotalAds,
+        receitaAds: prevReceitaAtribuidaAds,
+        vendasAds: prevVendasAdsTotais,
+        cliques: prevCliquesTotais,
+        impressoes: prevImpressoesTotais,
+        faturamentoTotalConta: faturamentoTotalContaAnterior,
+      }
+    );
+
+    const roiReal = calculateAdsRealRoiBreakdown(
+      adsItems as unknown as Parameters<typeof calculateAdsRealRoiBreakdown>[0],
+      gastoTotalAds
+    );
+
+    const serieDiaria: MlAdsDailyBucket[] = [];
+    if (combinedDailyMap.size > 0) {
+      for (let d = 0; d < days; d += 1) {
+        const dayKey = toBrasiliaDateAndHour(currFromMs + d * 86400_000).dateKeyBr;
+        const b = combinedDailyMap.get(dayKey);
+        const investido = b?.investido ?? 0;
+        const receitaAds = b?.receitaAds ?? 0;
+        serieDiaria.push({
+          dateKeyBr: dayKey,
+          dataBr: formatDateKeyToBrShort(dayKey),
+          investido,
+          receitaAds,
+          cliques: b?.cliques ?? 0,
+          impressoes: b?.impressoes ?? 0,
+          vendasAds: b?.vendasAds ?? 0,
+          acosPct:
+            receitaAds > 0 ? Number(((investido / receitaAds) * 100).toFixed(2)) : null,
+          roas: investido > 0 ? Number((receitaAds / investido).toFixed(2)) : null,
+        });
+      }
+    }
+
+    const roasRealGeral = resumoExecutivo.atual.roas;
+    const acosRealGeral = resumoExecutivo.atual.acos;
+    const tacosPct = resumoExecutivo.atual.tacos;
 
     // Monta card automático de Sugestão de Nova Campanha com itens lucrativos reais prontos para escalar
     const scaleCandidates = sugestoesCampanhas
@@ -20164,10 +21845,15 @@ async function handleMlAdsCampaigns(
       periodo: `${days}d`,
       dateFrom,
       dateTo,
+      prevDateFrom,
+      prevDateTo,
       atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
       linkPainelAds: 'https://www.mercadolivre.com.br/publicidade',
       campanhas: allCampaigns,
       adsItems,
+      serieDiaria,
+      resumoExecutivo,
+      roiReal,
       sugestoesCampanhas,
       novaCampanhaSugerida,
       totais: {
@@ -20176,6 +21862,7 @@ async function handleMlAdsCampaigns(
         impressoesTotais,
         receitaAtribuidaAds,
         faturamentoTotalConta,
+        vendasAdsTotais,
         roasRealGeral,
         acosRealGeral,
         tacosPct,
@@ -20593,13 +22280,21 @@ async function handleMlListingsWithRealCost(
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
   try {
-    const {
-      oauthAccounts,
-      targetAccounts,
-      inventoryItems,
-      upsellerSkuMap,
-      skuMapRelationships,
-    } = await resolveTargetOAuthAccountsForUser(user.usuario, reqContaId);
+    const [
+      {
+        oauthAccounts,
+        targetAccounts,
+        inventoryItems,
+        upsellerSkuMap,
+        skuMapRelationships,
+      },
+      userExpenses,
+      profitTarget,
+    ] = await Promise.all([
+      resolveTargetOAuthAccountsForUser(user.usuario, reqContaId),
+      readUserOperationalExpenses(user.usuario).catch(() => []),
+      readUserProfitTarget(user.usuario).catch(() => null),
+    ]);
 
     if (oauthAccounts.length === 0) {
       res.status(200).json({
@@ -20607,6 +22302,8 @@ async function handleMlListingsWithRealCost(
         hasConnectedOAuth: false,
         origemDados: 'leitura_direta',
         seloOrigem: '🟢 Leitura Direta',
+        gastosMensaisTotais: 0,
+        metaLucro: profitTarget,
         items: [],
       });
       return;
@@ -20625,6 +22322,21 @@ async function handleMlListingsWithRealCost(
       )
     );
 
+    const contaFat30dMap = new Map<string, number>();
+    const contaExpensesMap = new Map<string, number>();
+    let totalGastosMensais = 0;
+
+    for (const entry of entries) {
+      const fat30d = entry.items.reduce(
+        (sum, it) => sum + Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
+        0
+      );
+      contaFat30dMap.set(entry.contaId.toLowerCase(), fat30d);
+      const expTotal = sumOperationalExpensesForAccount(userExpenses, entry.contaId);
+      contaExpensesMap.set(entry.contaId.toLowerCase(), expTotal);
+      totalGastosMensais += expTotal;
+    }
+
     const items = entries
       .flatMap((e) => e.items)
       .map((item) => {
@@ -20640,11 +22352,31 @@ async function handleMlListingsWithRealCost(
           upsellerSkuMap,
           skuMapRelationships,
         });
+        const contaKey = String(item.contaId || '').trim().toLowerCase();
+        const alloc = calculateOperationalExpenseAllocation({
+          totalGastosMensais: contaExpensesMap.get(contaKey) ?? 0,
+          faturamentoConta30d: contaFat30dMap.get(contaKey) ?? 0,
+          faturamentoItem30d: Math.max(0, Number(item.janelas?.d30?.faturamento) || 0),
+          unidadesItem30d: Math.max(0, Number(item.janelas?.d30?.unidades) || 0),
+          precoAtual: item.preco,
+        });
+        const evalProfit = evaluateRealProfitWithOperationalExpenses({
+          precoVenda: item.preco,
+          econ,
+          gastoOperacionalUnitario: alloc.gastoUnitarioRateado,
+          profitTarget,
+        });
         return {
           ...item,
           custo_real: econ.custo_real,
-          margem_real: econ.margem_real,
-          lucro_liquido: econ.lucro_liquido,
+          margem_real: evalProfit.margemRealPct,
+          lucro_liquido: evalProfit.lucroLiquidoReal,
+          lucro_liquido_antes_gastos: evalProfit.lucroAntesGastos,
+          gastos: evalProfit.gastoOperacionalRateado,
+          gasto_operacional_rateado: evalProfit.gastoOperacionalRateado,
+          preco_ideal: evalProfit.precoIdeal,
+          atinge_meta: evalProfit.atingeMeta,
+          em_prejuizo: evalProfit.emPrejuizo,
           status_custo: econ.status_custo,
           acos_ideal: econ.acos_ideal,
           roas_objetivo: econ.roas_objetivo,
@@ -20656,6 +22388,8 @@ async function handleMlListingsWithRealCost(
       hasConnectedOAuth: true,
       origemDados: 'leitura_direta',
       seloOrigem: '🟢 Leitura Direta',
+      gastosMensaisTotais: Number(totalGastosMensais.toFixed(2)),
+      metaLucro: profitTarget,
       totalAnuncios: items.length,
       totalComCusto: items.filter((i) => i.status_custo === 'Com Custo').length,
       totalSemCusto: items.filter((i) => i.status_custo === 'Sem Custo').length,
@@ -21669,6 +23403,720 @@ async function handleDeleteProfitTarget(
   }
 }
 
+interface OperationalExpenseSheetRow {
+  id: string;
+  usuario: string;
+  contaId: string;
+  tipoGasto: string;
+  valorMensal: number;
+  dataCriacao: string;
+  __sheetRow: number;
+}
+
+async function readUserOperationalExpenses(
+  usuario: string
+): Promise<OperationalExpenseSheetRow[]> {
+  const accessToken = await getGoogleAccessToken();
+  const spreadsheetId = await resolveSpreadsheetId(accessToken);
+  const headers = await ensureSheetHeaderRowIncludesColumns(
+    accessToken,
+    spreadsheetId,
+    TAB_GASTOS_OPERACIONAIS,
+    HEADERS_GASTOS_OPERACIONAIS
+  );
+  const rows = await readSheetTabRecords(
+    accessToken,
+    spreadsheetId,
+    TAB_GASTOS_OPERACIONAIS,
+    headers
+  );
+  const userNorm = usuario.trim().toLowerCase();
+  const out: OperationalExpenseSheetRow[] = [];
+  for (const r of rows) {
+    if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) continue;
+    const id = String(r.ID || '').trim();
+    const tipoGasto = String(r.Tipo_Gasto || '').trim();
+    const valorMensal = Number(parseSheetNum(r.Valor_Mensal, 0));
+    if (!id || !tipoGasto || !Number.isFinite(valorMensal) || valorMensal <= 0) {
+      continue;
+    }
+    out.push({
+      id,
+      usuario: String(r.Usuario || usuario).trim(),
+      contaId: String(r.Conta_ID || 'all').trim() || 'all',
+      tipoGasto,
+      valorMensal: Number(valorMensal.toFixed(2)),
+      dataCriacao: String(r.Data_Criacao || '').trim(),
+      __sheetRow: Number(r.__sheetRow) || 0,
+    });
+  }
+  return out;
+}
+
+function sumOperationalExpensesForAccount(
+  expenses: OperationalExpenseSheetRow[],
+  contaId: string
+): number {
+  const cNorm = contaId.trim().toLowerCase();
+  const total = expenses
+    .filter((exp) => {
+      const eConta = exp.contaId.trim().toLowerCase();
+      return (
+        !cNorm ||
+        cNorm === 'all' ||
+        eConta === cNorm ||
+        eConta === 'all' ||
+        eConta === 'todos' ||
+        eConta === 'geral'
+      );
+    })
+    .reduce((acc, exp) => acc + exp.valorMensal, 0);
+  return Number(total.toFixed(2));
+}
+
+async function readUserProfitTarget(
+  usuario: string
+): Promise<{ tipo: 'pct' | 'brl'; valor: number } | null> {
+  const accessToken = await getGoogleAccessToken();
+  const spreadsheetId = await resolveSpreadsheetId(accessToken);
+  const headers = await ensureSheetHeaderRowIncludesColumns(
+    accessToken,
+    spreadsheetId,
+    TAB_CONFIG_NOTIFICACOES,
+    HEADERS_CONFIG_NOTIFICACOES
+  );
+  const rows = await readSheetTabRecords(
+    accessToken,
+    spreadsheetId,
+    TAB_CONFIG_NOTIFICACOES,
+    headers
+  );
+  const userNorm = usuario.trim().toLowerCase();
+  const matched = rows.find(
+    (r) => String(r.Usuario || '').trim().toLowerCase() === userNorm
+  );
+  const tipoRaw = String(matched?.Meta_Lucro_Tipo || '').trim().toLowerCase();
+  const valorRaw = Number(parseSheetNum(matched?.Meta_Lucro_Valor, 0));
+  if ((tipoRaw === 'pct' || tipoRaw === 'brl') && valorRaw > 0) {
+    return {
+      tipo: tipoRaw as 'pct' | 'brl',
+      valor: valorRaw,
+    };
+  }
+  return null;
+}
+
+async function handleGetOperationalExpenses(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
+  const reqContaNorm = reqContaId.toLowerCase();
+
+  try {
+    const allUserExpenses = await readUserOperationalExpenses(user.usuario);
+    const filtered =
+      reqContaNorm && reqContaNorm !== 'all' && reqContaNorm !== 'todos'
+        ? allUserExpenses.filter((exp) => {
+            const eNorm = exp.contaId.trim().toLowerCase();
+            return (
+              eNorm === reqContaNorm ||
+              eNorm === 'all' ||
+              eNorm === 'todos' ||
+              eNorm === 'geral'
+            );
+          })
+        : allUserExpenses;
+
+    const totalMensal = Number(
+      filtered.reduce((acc, exp) => acc + exp.valorMensal, 0).toFixed(2)
+    );
+
+    res.status(200).json({
+      ok: true,
+      contaId: reqContaId || 'all',
+      totalMensal,
+      gastos: filtered.map(({ __sheetRow: _row, ...rest }) => rest),
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao consultar gastos operacionais na planilha.',
+    });
+  }
+}
+
+async function handleCreateOperationalExpense(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    contaId?: unknown;
+    conta_id?: unknown;
+    Conta_ID?: unknown;
+    tipoGasto?: unknown;
+    tipo_gasto?: unknown;
+    Tipo_Gasto?: unknown;
+    valorMensal?: unknown;
+    valor_mensal?: unknown;
+    Valor_Mensal?: unknown;
+  };
+
+  const contaId = String(
+    body.contaId ?? body.conta_id ?? body.Conta_ID ?? 'all'
+  ).trim() || 'all';
+  const tipoGasto = String(
+    body.tipoGasto ?? body.tipo_gasto ?? body.Tipo_Gasto ?? ''
+  ).trim();
+  const rawValor = body.valorMensal ?? body.valor_mensal ?? body.Valor_Mensal;
+  const valorMensal =
+    typeof rawValor === 'number'
+      ? rawValor
+      : parseFlexibleNumberBr(String(rawValor ?? ''));
+
+  if (!tipoGasto || tipoGasto.length > 120) {
+    res.status(400).json({
+      error: 'Informe o Tipo de Gasto (ex.: Embalagem, Sistema, Aluguel, Impostos Fixos).',
+    });
+    return;
+  }
+  if (!Number.isFinite(valorMensal) || valorMensal <= 0) {
+    res.status(400).json({
+      error: 'O Valor Mensal do gasto operacional deve ser um número maior que zero.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const headers = await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_GASTOS_OPERACIONAIS,
+      HEADERS_GASTOS_OPERACIONAIS
+    );
+
+    const id = `gasto_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const dataCriacao = getBrasiliaDateParts().dateTimeBr;
+    const valorRound = Number(valorMensal.toFixed(2));
+
+    await appendSheetRows(accessToken, spreadsheetId, TAB_GASTOS_OPERACIONAIS, [
+      alignRecordToHeaders(headers, {
+        ID: id,
+        Usuario: user.usuario,
+        Conta_ID: contaId,
+        Tipo_Gasto: tipoGasto,
+        Valor_Mensal: valorRound,
+        Data_Criacao: dataCriacao,
+      }),
+    ]);
+
+    invalidateUserMlResponseCaches(user.usuario);
+
+    const updated = await readUserOperationalExpenses(user.usuario);
+    const totalMensal = sumOperationalExpensesForAccount(updated, contaId);
+
+    res.status(201).json({
+      ok: true,
+      gasto: {
+        id,
+        usuario: user.usuario,
+        contaId,
+        tipoGasto,
+        valorMensal: valorRound,
+        dataCriacao,
+      },
+      totalMensal,
+      message: `Gasto "${tipoGasto}" (${formatBrl(valorRound)}/mês) salvo com sucesso.`,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar gasto operacional na planilha.',
+    });
+  }
+}
+
+async function handleDeleteOperationalExpense(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const targetId = String(req.params.id || '').trim();
+  if (!targetId) {
+    res.status(400).json({ error: 'ID do gasto operacional é obrigatório.' });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const expenses = await readUserOperationalExpenses(user.usuario);
+    const match = expenses.find((e) => e.id === targetId);
+
+    if (!match || match.__sheetRow < 2) {
+      res.status(404).json({
+        error: 'Gasto operacional não encontrado para este usuário.',
+      });
+      return;
+    }
+
+    await deleteSheetRowByNumber(
+      accessToken,
+      spreadsheetId,
+      TAB_GASTOS_OPERACIONAIS,
+      match.__sheetRow
+    );
+    invalidateUserMlResponseCaches(user.usuario);
+
+    const remaining = await readUserOperationalExpenses(user.usuario);
+    const totalMensal = sumOperationalExpensesForAccount(remaining, match.contaId);
+
+    res.status(200).json({
+      ok: true,
+      id: targetId,
+      totalMensal,
+      message: 'Gasto operacional removido com sucesso.',
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao excluir gasto operacional na planilha.',
+    });
+  }
+}
+
+async function handleMlProfitDiagnosis(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const ai = getServerGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'GEMINI_API_KEY não configurada no servidor. Configure a chave para gerar o diagnóstico acionável via gemini-3.5-flash-lite.',
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    itemId?: unknown;
+    item_id?: unknown;
+    contaId?: unknown;
+    conta_id?: unknown;
+    precoPromocional?: unknown;
+    preco_promocional?: unknown;
+    promocaoNome?: unknown;
+  };
+
+  const rawItemId = String(body.itemId ?? body.item_id ?? '').trim();
+  const itemId =
+    extractMlbItemIdFromUrl(rawItemId) || normalizeMlAdId(rawItemId);
+  if (!itemId) {
+    res.status(400).json({
+      error: 'Informe um itemId válido do Mercado Livre (ex.: MLB123456789).',
+    });
+    return;
+  }
+
+  const reqContaId = String(body.contaId ?? body.conta_id ?? '').trim();
+
+  try {
+    const [
+      {
+        oauthAccounts,
+        targetAccounts,
+        inventoryItems,
+        upsellerSkuMap,
+        skuMapRelationships,
+      },
+      userExpenses,
+      profitTarget,
+    ] = await Promise.all([
+      resolveTargetOAuthAccountsForUser(user.usuario, reqContaId),
+      readUserOperationalExpenses(user.usuario).catch(() => []),
+      readUserProfitTarget(user.usuario).catch(() => null),
+    ]);
+
+    if (oauthAccounts.length === 0 || targetAccounts.length === 0) {
+      res.status(400).json({
+        error: 'Nenhuma conta do Mercado Livre conectada via OAuth para ler os dados reais.',
+      });
+      return;
+    }
+
+    let matchedItem: MlItemRealMetrics | null = null;
+    let matchedContaId = '';
+    let matchedContaFat30d = 0;
+
+    for (const acc of targetAccounts) {
+      const accountMetrics = await computeAndCacheMlAccountRealMetrics(
+        user.usuario,
+        acc.contaId,
+        false
+      );
+      const found = accountMetrics.items.find(
+        (it) => it.itemId.toUpperCase() === itemId.toUpperCase()
+      );
+      if (found) {
+        matchedItem = found;
+        matchedContaId = acc.contaId;
+        matchedContaFat30d = accountMetrics.items.reduce(
+          (sum, it) => sum + Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
+          0
+        );
+        break;
+      }
+    }
+
+    if (!matchedItem) {
+      res.status(404).json({
+        error: `Anúncio ${itemId} não encontrado nas contas OAuth conectadas deste usuário.`,
+      });
+      return;
+    }
+
+    // Leitura direta atualizada do item e promoções ativas no Mercado Livre
+    const tokenInfo = await getValidMlOAuthTokenForAccount(
+      user.usuario,
+      matchedContaId
+    );
+    let livePrice = matchedItem.preco;
+    let liveOriginalPrice = matchedItem.originalPrice || matchedItem.preco;
+    let livePromoName: string | null = null;
+    let livePromoPrice: number | null =
+      liveOriginalPrice > livePrice && livePrice > 0 ? livePrice : null;
+
+    if (tokenInfo?.accessToken) {
+      const [liveItemResp, livePromosRes] = await Promise.all([
+        fetch(`https://api.mercadolibre.com/items/${encodeURIComponent(itemId)}`, {
+          headers: {
+            Authorization: `Bearer ${tokenInfo.accessToken}`,
+            Accept: 'application/json',
+          },
+        }).catch(() => null),
+        fetchMlItemPromotionsRaw(tokenInfo.accessToken, itemId),
+      ]);
+
+      if (liveItemResp && liveItemResp.ok) {
+        const b = (await liveItemResp.json().catch(() => null)) as Record<
+          string,
+          unknown
+        > | null;
+        if (b && Number(b.price) > 0) {
+          livePrice = Number(Number(b.price).toFixed(2));
+          liveOriginalPrice =
+            b.original_price !== null && b.original_price !== undefined
+              ? Number(Number(b.original_price).toFixed(2))
+              : livePrice;
+          if (liveOriginalPrice > livePrice) {
+            livePromoPrice = livePrice;
+            livePromoName = 'Promoção Ativa na Vitrine';
+          }
+        }
+      }
+
+      const activePromo = livePromosRes.items.find(
+        (p) => normalizeMlPromotionStatus(p.status) === 'started'
+      );
+      if (activePromo) {
+        const priced = extractMlPromotionPriceAndDiscount({
+          rawPromo: activePromo,
+          fallbackPrice: livePrice,
+          fallbackOriginalPrice: liveOriginalPrice,
+        });
+        livePromoPrice = priced.dealPrice;
+        liveOriginalPrice = priced.originalPrice || liveOriginalPrice;
+        livePromoName =
+          String(activePromo.name || activePromo.type || 'Promoção Ativa').trim() ||
+          'Promoção Ativa';
+      }
+    }
+
+    const bodyPromoPriceRaw = Number(
+      body.precoPromocional ?? body.preco_promocional ?? 0
+    );
+    if (Number.isFinite(bodyPromoPriceRaw) && bodyPromoPriceRaw > 0) {
+      livePromoPrice = Number(bodyPromoPriceRaw.toFixed(2));
+      if (typeof body.promocaoNome === 'string' && body.promocaoNome.trim()) {
+        livePromoName = body.promocaoNome.trim();
+      }
+    }
+
+    const accountMonthlyExpenses = sumOperationalExpensesForAccount(
+      userExpenses,
+      matchedContaId
+    );
+    const expenseAlloc = calculateOperationalExpenseAllocation({
+      totalGastosMensais: accountMonthlyExpenses,
+      faturamentoConta30d: matchedContaFat30d,
+      faturamentoItem30d: Math.max(
+        0,
+        Number(matchedItem.janelas?.d30?.faturamento) || 0
+      ),
+      unidadesItem30d: Math.max(
+        0,
+        Number(matchedItem.janelas?.d30?.unidades) || 0
+      ),
+      precoAtual: livePrice,
+    });
+
+    const basePriceForCalc =
+      liveOriginalPrice > livePrice ? liveOriginalPrice : livePrice;
+
+    const currentEcon = resolveListingRealCostEconomics({
+      precoVenda: basePriceForCalc,
+      sellerSku: matchedItem.sellerSku,
+      itemId: matchedItem.itemId,
+      contaId: matchedContaId,
+      titulo: matchedItem.titulo,
+      listingTypeId: matchedItem.listingTypeId,
+      catalogListing: matchedItem.catalogo,
+      inventoryItems,
+      upsellerSkuMap,
+      skuMapRelationships,
+    });
+    const currentProfitEval = evaluateRealProfitWithOperationalExpenses({
+      precoVenda: basePriceForCalc,
+      econ: currentEcon,
+      gastoOperacionalUnitario: expenseAlloc.gastoUnitarioRateado,
+      profitTarget,
+    });
+
+    let promoProfitEval = currentProfitEval;
+    let promoEcon = currentEcon;
+    if (livePromoPrice !== null && livePromoPrice > 0) {
+      promoEcon = resolveListingRealCostEconomics({
+        precoVenda: livePromoPrice,
+        sellerSku: matchedItem.sellerSku,
+        itemId: matchedItem.itemId,
+        contaId: matchedContaId,
+        titulo: matchedItem.titulo,
+        listingTypeId: matchedItem.listingTypeId,
+        catalogListing: matchedItem.catalogo,
+        inventoryItems,
+        upsellerSkuMap,
+        skuMapRelationships,
+      });
+      promoProfitEval = evaluateRealProfitWithOperationalExpenses({
+        precoVenda: livePromoPrice,
+        econ: promoEcon,
+        gastoOperacionalUnitario: expenseAlloc.gastoUnitarioRateado,
+        profitTarget,
+      });
+    }
+
+    const activeEcon = livePromoPrice ? promoEcon : currentEcon;
+    const effectivePrice = livePromoPrice || livePrice;
+    const tarifaMl = Number(
+      (
+        effectivePrice * (activeEcon.comissaoPct / 100) +
+        activeEcon.taxaFixa
+      ).toFixed(2)
+    );
+    const impostoValor = Number(
+      (effectivePrice * (activeEcon.impostoPct / 100)).toFixed(2)
+    );
+
+    const dadosReais = {
+      itemId: matchedItem.itemId,
+      titulo: matchedItem.titulo,
+      sellerSku: matchedItem.sellerSku,
+      contaId: matchedContaId,
+      precoAtual: livePrice,
+      precoOriginal: liveOriginalPrice,
+      precoPromocional: livePromoPrice,
+      promocaoAtiva: Boolean(
+        livePromoPrice !== null && livePromoPrice > 0 && liveOriginalPrice > livePromoPrice
+      ),
+      promocaoNome: livePromoName,
+      custoUpSeller: currentEcon.custo_real,
+      tarifaMl,
+      frete: activeEcon.freteEstimado,
+      impostoValor,
+      gastoOperacionalRateado: expenseAlloc.gastoUnitarioRateado,
+      lucroLiquidoAtual: currentProfitEval.lucroLiquidoReal,
+      margemRealAtualPct: currentProfitEval.margemRealPct,
+      lucroLiquidoPromocao: livePromoPrice ? promoProfitEval.lucroLiquidoReal : null,
+      margemRealPromocaoPct: livePromoPrice ? promoProfitEval.margemRealPct : null,
+      precoIdealParaMeta: currentProfitEval.precoIdeal,
+      metaLucroLabel: currentProfitEval.metaLucroLabel,
+      vendasReais30d: Math.max(0, Number(matchedItem.janelas?.d30?.unidades) || 0),
+      visitasReais30d: Math.max(0, Number(matchedItem.janelas?.d30?.visitas) || 0),
+      taxaConversao30dPct: Number(
+        (Number(matchedItem.janelas?.d30?.taxaConversaoPct) || 0).toFixed(2)
+      ),
+      estoqueAtual: matchedItem.estoqueAtual,
+    };
+
+    const systemInstruction =
+      'Você é um especialista financeiro sênior de Mercado Livre Brasil. ' +
+      'Analise exclusivamente os números reais fornecidos e gere uma recomendação direta, prática e acionável para melhorar ou proteger o lucro líquido. ' +
+      'Nunca invente números, tarifas ou custos que não estejam nos dados recebidos. Responda estritamente no schema JSON.';
+
+    const promptInput =
+      'Gere um diagnóstico acionável e objetivo para este anúncio real do Mercado Livre usando apenas os números abaixo:\n' +
+      JSON.stringify(dadosReais, null, 2) +
+      '\n\nConsidere cenários reais como: ' +
+      '(1) se estiver em promoção dando prejuízo ou abaixo da meta, orientar sair da promoção e ajustar ao preço ideal; ' +
+      '(2) se o frete de R$ 18,50 ou taxa fixa de R$ 6,00 estiver comprimindo a margem, avaliar kit 2x/3x para diluir frete/taxa; ' +
+      '(3) se o preço atual estiver abaixo do precoIdealParaMeta, informar o preço exato sugerido; ' +
+      '(4) se houver boa conversão (> 2%) e margem saudável acima da meta, recomendar escalar em Product Ads.';
+
+    const responseFormat = {
+      type: 'text' as const,
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          acaoPrincipal: {
+            type: 'string',
+            description: 'Ação principal direta em 1 frase curta com valor em R$ quando aplicável.',
+          },
+          tipoAcao: {
+            type: 'string',
+            enum: [
+              'ajustar_preco',
+              'sair_promocao',
+              'criar_kit',
+              'escalar_ads',
+              'otimizar_conversao',
+              'cadastrar_custo',
+            ],
+          },
+          precoSugerido: {
+            type: ['number', 'null'],
+            description: 'Preço sugerido em reais ou null se não precisar alterar.',
+          },
+          diagnosticoCurto: {
+            type: 'string',
+            description: 'Explicação direta em até 2 frases citando os números reais do anúncio.',
+          },
+          passosPraticos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '2 a 4 passos concretos e acionáveis.',
+          },
+          impactoEstimado: {
+            type: 'string',
+            description: 'Impacto financeiro objetivo esperado ao executar a ação.',
+          },
+        },
+        required: [
+          'acaoPrincipal',
+          'tipoAcao',
+          'precoSugerido',
+          'diagnosticoCurto',
+          'passosPraticos',
+          'impactoEstimado',
+        ],
+      },
+    };
+
+    let interaction;
+    let modelUsed = PRIMARY_GEMINI_MODEL;
+    try {
+      interaction = await ai.interactions.create({
+        model: PRIMARY_GEMINI_MODEL,
+        input: promptInput,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: responseFormat,
+      });
+    } catch (primaryErr) {
+      if (!isRetryableGeminiError(primaryErr)) {
+        throw primaryErr;
+      }
+      await sleepMs(900);
+      modelUsed = FALLBACK_GEMINI_MODEL;
+      interaction = await ai.interactions.create({
+        model: FALLBACK_GEMINI_MODEL,
+        input: promptInput,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: responseFormat,
+      });
+    }
+
+    const rawText = (interaction.output_text || '').trim();
+    const parsed = extractJsonBlockFromText(rawText) as Record<
+      string,
+      unknown
+    > | null;
+
+    if (!parsed || typeof parsed.acaoPrincipal !== 'string') {
+      res.status(502).json({
+        error: 'A resposta da IA não retornou um diagnóstico estruturado válido. Tente novamente.',
+      });
+      return;
+    }
+
+    const recomendacao = {
+      acaoPrincipal: String(parsed.acaoPrincipal).trim(),
+      tipoAcao: String(parsed.tipoAcao || 'ajustar_preco').trim(),
+      precoSugerido:
+        typeof parsed.precoSugerido === 'number' && Number.isFinite(parsed.precoSugerido)
+          ? Number(parsed.precoSugerido.toFixed(2))
+          : null,
+      diagnosticoCurto: String(parsed.diagnosticoCurto || '').trim(),
+      passosPraticos: Array.isArray(parsed.passosPraticos)
+        ? parsed.passosPraticos
+            .map((p) => String(p || '').trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : [],
+      impactoEstimado: String(parsed.impactoEstimado || '').trim(),
+    };
+
+    res.status(200).json({
+      ok: true,
+      origemDados: 'leitura_direta',
+      modelUsed,
+      itemId: matchedItem.itemId,
+      dadosReais,
+      recomendacao,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao consultar gemini-3.5-flash-lite para diagnóstico de lucro.',
+    });
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
@@ -21801,6 +24249,16 @@ async function startServer(): Promise<void> {
   app.post('/api/ml/webhooks', handleMlWebhooks);
   app.post('/api/ml/sincronizar', requireAuthOrIntegrationToken, handleMlSync);
   app.get('/api/ml/sincronizar', requireAuthOrIntegrationToken, handleMlSync);
+  app.post(
+    '/api/ml/sincronizar-estoque',
+    requireAuthOrIntegrationToken,
+    handleMlDirectStockSync
+  );
+  app.get(
+    '/api/ml/sincronizar-estoque',
+    requireAuthOrIntegrationToken,
+    handleMlDirectStockSync
+  );
   app.get('/api/ml/anuncios', requireAuthOrIntegrationToken, handleMlListingsWithRealCost);
   app.get('/api/ml/resumo-periodo', requireAuthOrIntegrationToken, handleMlPeriodSummary);
   app.get('/api/ml/roas-item', requireAuthOrIntegrationToken, handleGetRoasItems);
@@ -21809,6 +24267,8 @@ async function startServer(): Promise<void> {
   app.post('/api/ml/metricas-reais/atualizar', requireAuthOrIntegrationToken, handleMlRealMetrics);
   app.get('/api/ml/anuncio-detalhe/:itemId', requireAuthOrIntegrationToken, handleMlItemFullDetail);
   app.get('/api/ml/promocoes', requireAuthOrIntegrationToken, handleMlPromotions);
+  app.post('/api/ml/diagnostico-lucro', requireAuthOrIntegrationToken, handleMlProfitDiagnosis);
+  app.get('/api/ml/buy-box', requireAuthOrIntegrationToken, handleMlBuyBox);
   app.get('/api/ml/ads-campanhas', requireAuthOrIntegrationToken, handleMlAdsCampaigns);
   app.get('/api/ml/pico-compradores', requireAuthOrIntegrationToken, handleMlBuyerPeak);
   app.get('/api/ml/radar', requireAuthOrIntegrationToken, handleMlDirectRadar);
@@ -21816,6 +24276,9 @@ async function startServer(): Promise<void> {
   app.post('/api/metas/lucro', requireAuth, handleSetProfitTarget);
   app.put('/api/metas/lucro', requireAuth, handleSetProfitTarget);
   app.delete('/api/metas/lucro', requireAuth, handleDeleteProfitTarget);
+  app.get('/api/gastos', requireAuthOrIntegrationToken, handleGetOperationalExpenses);
+  app.post('/api/gastos', requireAuthOrIntegrationToken, handleCreateOperationalExpense);
+  app.delete('/api/gastos/:id', requireAuthOrIntegrationToken, handleDeleteOperationalExpense);
 
   // Garante que qualquer rota /api/* inexistente retorne JSON (nunca HTML <!doctype)
   app.use('/api', (_req: Request, res: Response) => {

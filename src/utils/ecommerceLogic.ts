@@ -1,3 +1,10 @@
+import type {
+  MlAdsCampanhaItemPerformance,
+  MlAdsExecutiveComparison,
+  MlAdsPeriodAggregateMetrics,
+  MlAdsRoiRealBreakdown,
+} from '../types/mlMetrics';
+
 export type ModuleId =
   | 'resumo'
   | 'concorrentes'
@@ -157,6 +164,7 @@ export interface HourlyPoint {
 export interface ComparativeRow {
   grupoProduto: string;
   marketplace: MarketplaceName;
+  meuListingId?: string;
   meuPreco: number;
   concPreco: number;
   meuEstoque: number;
@@ -170,6 +178,12 @@ export interface ComparativeRow {
   concCatalogo: boolean;
   alertaTexto: string;
   alertaNivel: 'oportunidade' | 'atencao' | 'critico' | 'estavel';
+  meuCusto?: number;
+  margemMeuPct?: number | null;
+  customMinPrice?: number | null;
+  customMaxPrice?: number | null;
+  customCriticalStock?: number | null;
+  hasCustomRule?: boolean;
 }
 
 export interface MonitoringPreferences {
@@ -177,6 +191,8 @@ export interface MonitoringPreferences {
   limiteEstoqueBaixo: number;
   diferencaPrecoAlertaPct: number;
   limiteVendaPico: number;
+  margemMinimaAlertaPct?: number;
+  alertaMargemMinima?: boolean;
   alertaEstoqueBaixo: boolean;
   alertaDiferencaPreco: boolean;
   alertaVendaPico: boolean;
@@ -191,6 +207,8 @@ export const DEFAULT_MONITORING_PREFERENCES: MonitoringPreferences = {
   limiteEstoqueBaixo: 5,
   diferencaPrecoAlertaPct: 5,
   limiteVendaPico: 20,
+  margemMinimaAlertaPct: 12,
+  alertaMargemMinima: false,
   alertaEstoqueBaixo: true,
   alertaDiferencaPreco: true,
   alertaVendaPico: true,
@@ -235,6 +253,15 @@ export function sanitizeMonitoringPreferences(
       DEFAULT_MONITORING_PREFERENCES.limiteVendaPico,
       1
     ),
+    margemMinimaAlertaPct: toPositiveFloat(
+      raw?.margemMinimaAlertaPct,
+      DEFAULT_MONITORING_PREFERENCES.margemMinimaAlertaPct ?? 12,
+      0
+    ),
+    alertaMargemMinima:
+      typeof raw?.alertaMargemMinima === 'boolean'
+        ? raw.alertaMargemMinima
+        : DEFAULT_MONITORING_PREFERENCES.alertaMargemMinima,
     alertaEstoqueBaixo:
       typeof raw?.alertaEstoqueBaixo === 'boolean'
         ? raw.alertaEstoqueBaixo
@@ -650,7 +677,8 @@ export function buildHourlyBattleSeries(
 
 export function buildComparativeRows(
   listings: MonitoredListing[],
-  preferences: MonitoringPreferences = DEFAULT_MONITORING_PREFERENCES
+  preferences: MonitoringPreferences = DEFAULT_MONITORING_PREFERENCES,
+  priceBandRules?: Record<string, PriceBandRule>
 ): ComparativeRow[] {
   const prefs = sanitizeMonitoringPreferences(preferences);
   const grupos = Array.from(
@@ -671,12 +699,76 @@ export function buildComparativeRows(
     const vendasMeu = meu?.vendasHoje ?? 0;
     const vendasConc = concList.reduce((acc, i) => acc + i.vendasHoje, 0);
 
+    const rawRule =
+      priceBandRules &&
+      ((meu?.id && priceBandRules[meu.id]) ||
+        (conc?.id && priceBandRules[conc.id]) ||
+        groupItems.map((gi) => priceBandRules[gi.id]).find(Boolean));
+    const customRule = rawRule
+      ? sanitizePriceBandRule(rawRule.listingId, rawRule)
+      : null;
+    const activeCustomRule =
+      customRule && customRule.enabled ? customRule : null;
+
+    const effectiveStockLimit =
+      activeCustomRule?.criticalStock !== null &&
+      activeCustomRule?.criticalStock !== undefined
+        ? activeCustomRule.criticalStock
+        : prefs.limiteEstoqueBaixo;
+
+    let margemMeuPct: number | null = null;
+    if (meu && meu.meuCusto > 0 && meuPreco > 0) {
+      const brk = calculatePricingBreakdown({
+        precoVenda: meuPreco,
+        meuCusto: meu.meuCusto,
+        impostoPct: meu.impostoPct,
+        comissaoPct: meu.comissaoPct > 0 ? meu.comissaoPct : 12,
+        taxaFixa: meu.taxaFixa ?? (meuPreco < 79 ? 6 : 0),
+        freteEstimado: meu.freteEstimado ?? (meuPreco >= 79 ? 18.5 : 0),
+      });
+      margemMeuPct = brk.margemPct;
+    }
+
     let alertaTexto = 'Equilíbrio competitivo';
     let alertaNivel: ComparativeRow['alertaNivel'] = 'estavel';
 
     if (!prefs.ativoGeral) {
       alertaTexto = 'Alertas pausados nas preferências';
       alertaNivel = 'estavel';
+    } else if (
+      activeCustomRule &&
+      activeCustomRule.minPrice !== null &&
+      conc &&
+      concPreco > 0 &&
+      concPreco < activeCustomRule.minPrice
+    ) {
+      alertaTexto = `Concorrente (${formatBrl(concPreco)}) abaixo do seu limite mín. (${formatBrl(activeCustomRule.minPrice)})`;
+      alertaNivel = 'critico';
+    } else if (
+      activeCustomRule &&
+      activeCustomRule.maxPrice !== null &&
+      conc &&
+      concPreco > activeCustomRule.maxPrice
+    ) {
+      alertaTexto = `Concorrente (${formatBrl(concPreco)}) acima do limite máx. (${formatBrl(activeCustomRule.maxPrice)}) — oportunidade`;
+      alertaNivel = 'oportunidade';
+    } else if (
+      activeCustomRule &&
+      activeCustomRule.minPrice !== null &&
+      meu &&
+      meuPreco > 0 &&
+      meuPreco < activeCustomRule.minPrice
+    ) {
+      alertaTexto = `Seu preço (${formatBrl(meuPreco)}) abaixo do limite mín. (${formatBrl(activeCustomRule.minPrice)})`;
+      alertaNivel = 'atencao';
+    } else if (
+      activeCustomRule &&
+      activeCustomRule.maxPrice !== null &&
+      meu &&
+      meuPreco > activeCustomRule.maxPrice
+    ) {
+      alertaTexto = `Seu preço (${formatBrl(meuPreco)}) acima do limite máx. (${formatBrl(activeCustomRule.maxPrice)})`;
+      alertaNivel = 'atencao';
     } else if (prefs.alertaEstoqueBaixo && conc && concEstoque === 0) {
       alertaTexto = 'Concorrente zerou estoque — oportunidade de subir preço';
       alertaNivel = 'oportunidade';
@@ -687,18 +779,18 @@ export function buildComparativeRows(
       alertaTexto = 'Concorrente no FULL e você fora do FULL';
       alertaNivel = 'critico';
     } else if (
-      prefs.alertaEstoqueBaixo &&
+      (prefs.alertaEstoqueBaixo || activeCustomRule?.criticalStock != null) &&
       meu &&
       meuEstoque > 0 &&
-      meuEstoque <= prefs.limiteEstoqueBaixo
+      meuEstoque <= effectiveStockLimit
     ) {
-      alertaTexto = `Estoque baixo (${meuEstoque} un. ≤ limite ${prefs.limiteEstoqueBaixo})`;
+      alertaTexto = `Estoque baixo (${meuEstoque} un. ≤ limite ${effectiveStockLimit})`;
       alertaNivel = 'atencao';
     } else if (
-      prefs.alertaEstoqueBaixo &&
+      (prefs.alertaEstoqueBaixo || activeCustomRule?.criticalStock != null) &&
       conc &&
       concEstoque > 0 &&
-      concEstoque <= prefs.limiteEstoqueBaixo
+      concEstoque <= effectiveStockLimit
     ) {
       alertaTexto = `Concorrente com estoque baixo (${concEstoque} un.) — oportunidade`;
       alertaNivel = 'oportunidade';
@@ -710,6 +802,13 @@ export function buildComparativeRows(
       !meu.catalogo
     ) {
       alertaTexto = 'Concorrente no Catálogo e você fora do Catálogo';
+      alertaNivel = 'atencao';
+    } else if (
+      prefs.alertaMargemMinima &&
+      margemMeuPct !== null &&
+      margemMeuPct < (prefs.margemMinimaAlertaPct ?? 12)
+    ) {
+      alertaTexto = `Margem atual (${margemMeuPct.toFixed(1)}%) abaixo do limite (${(prefs.margemMinimaAlertaPct ?? 12).toFixed(1)}%)`;
       alertaNivel = 'atencao';
     } else if (
       prefs.alertaDiferencaPreco &&
@@ -735,6 +834,7 @@ export function buildComparativeRows(
     return {
       grupoProduto: grupo,
       marketplace: meu?.marketplace ?? conc?.marketplace ?? 'Mercado Livre',
+      meuListingId: meu?.id,
       meuPreco,
       concPreco,
       meuEstoque,
@@ -748,6 +848,17 @@ export function buildComparativeRows(
       concCatalogo: conc?.catalogo ?? false,
       alertaTexto,
       alertaNivel,
+      meuCusto: meu?.meuCusto ?? 0,
+      margemMeuPct,
+      customMinPrice: activeCustomRule?.minPrice ?? null,
+      customMaxPrice: activeCustomRule?.maxPrice ?? null,
+      customCriticalStock: activeCustomRule?.criticalStock ?? null,
+      hasCustomRule: Boolean(
+        activeCustomRule &&
+          (activeCustomRule.minPrice !== null ||
+            activeCustomRule.maxPrice !== null ||
+            activeCustomRule.criticalStock !== null)
+      ),
     };
   });
 }
@@ -3402,6 +3513,8 @@ export interface AdRescueDiagnosisResult {
   gargaloPrincipal: AdRescueBottleneckTag;
   diagnosticoResumo: string;
   palavrasChaveReais?: string[];
+  descriptionMode?: 'melhorar' | 'criar_do_zero';
+  categoriaNome?: string;
   alteracoesProntas: {
     novosTitulosSeo: string[];
     novaAbertura: string;
@@ -3669,46 +3782,19 @@ export function buildDistinctSeoTitles60(params: {
     concorrentesTitulos: params.concorrentesTitulos,
   });
 
-  const kw1 = sig.extraKeywords[0] || '';
-  const kw2 = sig.extraKeywords[1] || '';
-  const kw3 = sig.extraKeywords[2] || '';
-  const coreWords = sig.coreProduct.split(/\s+/).filter(Boolean);
+  const brand = sig.brand || '';
+  const coreWords = sig.coreProduct.split(/\s+/).filter(w => w.toLowerCase() !== brand.toLowerCase() && w.length > 2);
   const shortCore = coreWords.slice(0, 3).join(' ');
   const twoWordCore = coreWords.slice(0, 2).join(' ') || shortCore;
 
+  const kw1 = sig.extraKeywords[0] || '';
+  const kw2 = sig.extraKeywords[1] || '';
+
   const fallbackTemplates = [
-    // 1. Termo mais buscado na frente + Produto + Peso/Qtd + Marca
-    [kw1 || sig.targetAudience, shortCore, sig.weightOrQty, sig.brand]
-      .filter(Boolean)
-      .join(' '),
-    // 2. Marca + Produto + Sabor/Material + Peso/Qtd + Público
-    [sig.brand, twoWordCore, sig.flavorOrVariant || sig.materialOrModel || kw2, sig.weightOrQty, sig.targetAudience]
-      .filter(Boolean)
-      .join(' '),
-    // 3. Produto + Público-alvo + Diferencial buscado + Peso/Qtd
-    [twoWordCore, sig.targetAudience || 'Uso Diário', kw1 || kw2 || 'Alta Absorção', sig.weightOrQty]
-      .filter(Boolean)
-      .join(' '),
-    // 4. Diferencial técnico / Sabor + Produto + Peso + Original NF
-    [sig.flavorOrVariant || kw2 || kw3 || 'Linha Técnica', shortCore, sig.weightOrQty, 'Original NF']
-      .filter(Boolean)
-      .join(' '),
-    // 5. Variação secundária invertendo ordem + Pronta Entrega
-    [sig.targetAudience || kw1, sig.brand, twoWordCore, sig.weightOrQty, 'Pronta Entrega']
-      .filter(Boolean)
-      .join(' '),
-    // 6. Variação compacta com especificações reais
-    [shortCore, sig.materialOrModel || sig.flavorOrVariant, kw3 || kw1, 'Nota Fiscal']
-      .filter(Boolean)
-      .join(' '),
-    // 7. Variação orientada a aplicação real
-    [twoWordCore, kw1 || 'Nutrição Completa', sig.brand, sig.weightOrQty || 'Envio Imediato']
-      .filter(Boolean)
-      .join(' '),
-    // 8. Variação direta com termo técnico
-    [kw2 || 'Original', sig.brand, shortCore, sig.weightOrQty]
-      .filter(Boolean)
-      .join(' '),
+    [brand, shortCore, sig.flavorOrVariant, sig.weightOrQty].filter(Boolean).join(' '),
+    [kw1 || sig.targetAudience, shortCore, sig.weightOrQty, brand].filter(Boolean).join(' '),
+    [brand, twoWordCore, kw2 || sig.materialOrModel, sig.weightOrQty].filter(Boolean).join(' '),
+    [shortCore, sig.weightOrQty, 'Original Nota Fiscal'].filter(Boolean).join(' '),
   ];
 
   const rawPool = [...(params.aiCandidates || []), ...fallbackTemplates];
@@ -3717,11 +3803,22 @@ export function buildDistinctSeoTitles60(params: {
 
   for (const raw of rawPool) {
     if (accepted.length >= 4) break;
-    const cleaned = cleanTitleTokenText(String(raw || ''));
-    if (!cleaned || cleaned.length < 14) continue;
+    let cleaned = cleanTitleTokenText(String(raw || ''));
+    if (brand) {
+      const bReg = new RegExp(`\\b${brand}\\b`, 'gi');
+      const matches = cleaned.match(bReg);
+      if (matches && matches.length > 1) {
+        let first = true;
+        cleaned = cleaned.replace(bReg, (m) => {
+          if (first) { first = false; return m; }
+          return '';
+        }).replace(/\s+/g, ' ').trim();
+      }
+    }
+    if (!cleaned || cleaned.length < 12) continue;
     if (hasForbiddenAdRescueTitleTerm(cleaned)) continue;
     const capped = truncateSeoTitle60(cleaned);
-    if (capped.length < 14 || capped.length > 60) continue;
+    if (capped.length < 12 || capped.length > 60) continue;
     if (hasForbiddenAdRescueTitleTerm(capped)) continue;
     if (isTitleRepeatingOriginal(capped, params.currentTitle)) continue;
 
@@ -3733,26 +3830,15 @@ export function buildDistinctSeoTitles60(params: {
     accepted.push(capped);
   }
 
-  // Last-resort guarantee of 4 non-repetitive options <= 60 chars
-  const safeModifiers = [
-    `${sig.weightOrQty || 'Original'} Pronta Entrega BR`,
-    `${sig.brand || 'Linha'} Nota Fiscal Imediato`,
-    `${sig.targetAudience || 'Uso Diário'} Embalagem Lacrada`,
-    `Especificação Real Envio Rápido`,
-  ];
-  let modIdx = 0;
-  while (accepted.length < 4 && modIdx < safeModifiers.length) {
-    const candidate = truncateSeoTitle60(`${twoWordCore} ${safeModifiers[modIdx]}`.trim());
-    modIdx += 1;
+  while (accepted.length < 4) {
+    const candidate = truncateSeoTitle60(`${brand} ${shortCore} ${sig.weightOrQty || 'Original'} Pronta Entrega`.trim());
     const norm = normalizeRankingText(candidate);
-    if (
-      candidate.length >= 14 &&
-      !seenNorm.has(norm) &&
-      !isTitleRepeatingOriginal(candidate, params.currentTitle) &&
-      !hasForbiddenAdRescueTitleTerm(candidate)
-    ) {
+    if (candidate.length >= 12 && !seenNorm.has(norm)) {
       seenNorm.add(norm);
       accepted.push(candidate);
+    } else {
+      accepted.push(truncateSeoTitle60(`${shortCore} ${sig.weightOrQty || 'Original'} Envio Imediato`.trim()));
+      break;
     }
   }
 
@@ -3773,16 +3859,15 @@ export function buildStructuredSeoDescription(params: {
     palavrasChaveReais: params.palavrasChaveReais,
   });
   const kitInfo = detectOfferKitVsUnit(params.titulo, params.descricaoAtual || '', 0);
-  const kwHighlight = sig.extraKeywords.slice(0, 4).join(', ');
   const targetLabel = sig.targetAudience || 'quem busca desempenho, praticidade e segurança no dia a dia';
 
-  const ganchoCompra = `${params.titulo}${sig.brand ? ` da marca ${sig.brand}` : ''} foi selecionado para atender ${targetLabel}, unindo especificações reais conferidas, excelente rendimento${sig.weightOrQty ? ` (${sig.weightOrQty})` : ''} e envio rápido em estoque nacional.`;
+  const ganchoCompra = `${params.titulo}${sig.brand ? ` da marca ${sig.brand}` : ''} é desenvolvido para atender ${targetLabel}, oferecendo alto desempenho${sig.weightOrQty ? ` em apresentação de ${sig.weightOrQty}` : ''}, durabilidade e Nota Fiscal garantida.`;
 
   const beneficios: string[] = [
-    `• Alta eficiência no uso diário${sig.flavorOrVariant ? ` com padrão ${sig.flavorOrVariant}` : ''} para resultados consistentes desde o primeiro uso.`,
-    `• Especificação técnica alinhada ao que os compradores mais pesquisam${kwHighlight ? ` (${kwHighlight})` : ''}.`,
-    `• ${sig.weightOrQty ? `Apresentação de ${sig.weightOrQty} ideal para melhor custo-benefício por uso` : 'Padronização rigorosa de lote para evitar variações ou desperdício'}.`,
-    `• Compra segura com procedimento original lacrado de fábrica e conferência antes da expedição.`,
+    `• Produto original de fábrica, lacrado e conferido antes do envio para total segurança.`,
+    `• Especificações técnicas rigorosas e alinhadas ao que há de melhor na categoria.`,
+    `• Apresentação ideal${sig.weightOrQty ? ` de ${sig.weightOrQty}` : ''} para uso prático, econômico e eficiente.`,
+    `• Atendimento especializado no Brasil e garantia integral contra defeitos de fabricação.`,
   ];
 
   const specLines: string[] = [];
@@ -3914,10 +3999,10 @@ export function buildFallbackAdRescueDiagnosis(params: {
     concorrentesTitulos: (params.concorrentesDiretos || []).map((c) => c.titulo),
   });
   const novaAbertura = [
-    `${titulo} com especificações conferidas, despacho ágil no Brasil e emissão de Nota Fiscal para compra segura e sem surpresas no recebimento.`,
-    '• Pronta entrega com postagem rápida e embalagem reforçada',
-    '• Dados técnicos transparentes para validar compatibilidade antes da compra',
-    '• Atendimento pós-venda direto no Brasil e garantia contra defeitos',
+    `${titulo} original e lacrado, com despacho ágil e emissão de Nota Fiscal para uma compra 100% segura.`,
+    '• Postagem rápida com embalagem reforçada contra impactos',
+    '• Especificações técnicas transparentes para validação antes do uso',
+    '• Suporte técnico e garantia assegurada no Brasil',
   ].join('\n');
 
   const novaDescricaoCompleta = buildStructuredSeoDescription({
@@ -3931,15 +4016,15 @@ export function buildFallbackAdRescueDiagnosis(params: {
 
   const checklistMelhoria: string[] = [
     `Atualizar o título técnico para um dos 4 modelos SEO (até 60 caracteres) com termos pesquisados pelos compradores e sem repetir o título atual.`,
-    fotos < 7
-      ? `Completar de ${fotos} para pelo menos 7 fotos com fundo branco na capa, medidas e infográfico técnico.`
-      : `Revisar a 1ª foto de capa com fundo branco puro e zoom claro nas especificações principais.`,
+    fotos >= 6
+      ? `✅ Fotos OK (${fotos} fotos reais cadastradas no anúncio).`
+      : `Completar de ${fotos} para pelo menos 6 fotos com fundo branco na capa, medidas e infográfico técnico.`,
     !full
       ? `Habilitar envio Full / Fulfillment para reduzir prazo de entrega e ganhar relevância no algoritmo.`
-      : `Manter estoque abastecido no Full para evitar perda de temperatura por ruptura.`,
+      : `✅ Envio Full Ativo (logística expressa garantida).`,
     !catalogo
       ? `Verificar elegibilidade para vincular o anúncio ao Catálogo / Buy Box da plataforma.`
-      : `Monitorar preço do Buy Box diariamente para defender a posição principal.`,
+      : `✅ Posicionado no Catálogo / Buy Box.`,
     `Publicar a descrição SEO estruturada acima com benefícios, especificações reais, conteúdo da embalagem e garantia nacional.`,
   ];
 
@@ -11593,7 +11678,7 @@ export function deduceAutoBuyerProfileAndObjections(params: {
 
   if (/(pet|c[aã]o|c[aã]es|gato|gatos|ra[cç][aã]o|tapete higi|areia|arranhador|coleira)/i.test(prodLower)) {
     perfilComprador =
-      'Tutores de cães e gatos que priorizam segurança de material, rendimento real do pacote/dose e ausência de vazamentos ou alergias';
+      'Tutores de cães e gatos que priorizam composição segura, rendimento real da embalagem e qualidade nutricional ou funcional para o pet';
     queixas.push(
       'Divergência entre capacidade/peso anunciado e tamanho real para o porte do animal',
       'Falta de informação clara sobre absorção, vedação ou resistência a mordidas/uso diário',
@@ -11659,7 +11744,7 @@ export function normalizeMlPromotionStatus(
   rawStatus: unknown
 ): 'started' | 'candidate' | 'pending' | null {
   const s = String(rawStatus || '').trim().toLowerCase();
-  if (s === 'started' || s === 'active') return 'started';
+  if (s === 'started' || s === 'active' || s === 'in_progress') return 'started';
   if (s === 'pending') return 'pending';
   if (s === 'candidate') return 'candidate';
   return null;
@@ -11675,9 +11760,14 @@ export function extractMlPromotionPriceAndDiscount(params: {
   descontoPct: number;
 } {
   const { rawPromo, fallbackPrice, fallbackOriginalPrice } = params;
+  const offersArr = Array.isArray(rawPromo.offers)
+    ? (rawPromo.offers as Array<Record<string, unknown>>)
+    : [];
+  const firstOffer = offersArr[0] || {};
   const originalPrice = Number(
     (
       Number(rawPromo.original_price) ||
+      Number(firstOffer.original_price) ||
       fallbackOriginalPrice ||
       fallbackPrice ||
       0
@@ -11685,11 +11775,17 @@ export function extractMlPromotionPriceAndDiscount(params: {
   );
   const rawDealPrice =
     Number(rawPromo.price) ||
+    Number(rawPromo.new_price) ||
+    Number(firstOffer.new_price) ||
+    Number(firstOffer.price) ||
     Number(rawPromo.suggested_discounted_price) ||
     Number(rawPromo.min_discounted_price) ||
     Number(rawPromo.deal_price) ||
     0;
-  const discountRaw = Number(rawPromo.discount_percentage) || 0;
+  const discountRaw =
+    Number(rawPromo.discount_percentage) ||
+    Number(firstOffer.discount_percentage) ||
+    0;
 
   const dealPrice =
     rawDealPrice > 0
@@ -12400,4 +12496,871 @@ export function matchMlListingWithUpSellerAndMap(params: {
     sugestoes,
   };
 }
+
+export type StockCoverageStatusTier =
+  | 'urgente'
+  | 'atencao'
+  | 'saudavel'
+  | 'parado'
+  | 'sem_dados';
+
+export interface StockCoverageStats {
+  vendas30d: number;
+  giroDiarioReal: number;
+  diasCobertura: number | null;
+  alertaCobertura: StockCoverageStatusTier;
+  sugestaoRecompra30d: number;
+}
+
+export function calculateStockCoverageStats(params: {
+  estoqueDisponivel: number;
+  vendas30d: number;
+  hasSalesData?: boolean;
+}): StockCoverageStats {
+  const estoque = Math.max(0, Math.round(Number(params.estoqueDisponivel) || 0));
+  const vendas30d = Math.max(0, Math.round(Number(params.vendas30d) || 0));
+  const hasSalesData = params.hasSalesData ?? true;
+
+  if (!hasSalesData) {
+    return {
+      vendas30d: 0,
+      giroDiarioReal: 0,
+      diasCobertura: null,
+      alertaCobertura: 'sem_dados',
+      sugestaoRecompra30d: 0,
+    };
+  }
+
+  const rawGiro = vendas30d / 30;
+  const giroDiarioReal = Number(rawGiro.toFixed(2));
+
+  if (vendas30d === 0) {
+    return {
+      vendas30d: 0,
+      giroDiarioReal: 0,
+      diasCobertura: estoque > 0 ? null : 0,
+      alertaCobertura: estoque > 0 ? 'parado' : 'sem_dados',
+      sugestaoRecompra30d: 0,
+    };
+  }
+
+  const diasCobertura = Number((estoque / rawGiro).toFixed(1));
+  const sugestaoBase = Math.max(0, Math.ceil(rawGiro * 30 - estoque));
+
+  if (diasCobertura < 7) {
+    return {
+      vendas30d,
+      giroDiarioReal,
+      diasCobertura,
+      alertaCobertura: 'urgente',
+      sugestaoRecompra30d: Math.max(1, sugestaoBase),
+    };
+  }
+
+  if (diasCobertura <= 15) {
+    return {
+      vendas30d,
+      giroDiarioReal,
+      diasCobertura,
+      alertaCobertura: 'atencao',
+      sugestaoRecompra30d: sugestaoBase,
+    };
+  }
+
+  if (diasCobertura > 45) {
+    return {
+      vendas30d,
+      giroDiarioReal,
+      diasCobertura,
+      alertaCobertura: 'parado',
+      sugestaoRecompra30d: 0,
+    };
+  }
+
+  return {
+    vendas30d,
+    giroDiarioReal,
+    diasCobertura,
+    alertaCobertura: 'saudavel',
+    sugestaoRecompra30d: 0,
+  };
+}
+
+export interface BuyBoxMatchProfitability {
+  hasCost: boolean;
+  leaderPrice: number;
+  lucroLiquido: number;
+  margemPct: number;
+  lucroPositivo: boolean;
+  atingeMeta: boolean;
+  metaLabel: string;
+}
+
+export function evaluateBuyBoxMatchProfitability(params: {
+  leaderPrice: number;
+  meuCusto: number;
+  impostoPct: number;
+  comissaoPct: number;
+  taxaFixaAtual?: number;
+  freteEstimadoAtual?: number;
+  profitTarget?: { tipo: 'pct' | 'brl'; valor: number } | null;
+}): BuyBoxMatchProfitability {
+  const leaderPrice = Math.max(0, Number(params.leaderPrice) || 0);
+  const meuCusto = Math.max(0, Number(params.meuCusto) || 0);
+  const impostoPct = Math.max(0, Number(params.impostoPct) || 0);
+  const comissaoPct = Number(params.comissaoPct) > 0 ? Number(params.comissaoPct) : 12;
+
+  const origTaxaFixa = Number(params.taxaFixaAtual) || 0;
+  const origFrete = Number(params.freteEstimadoAtual) || 0;
+
+  let taxaFixa = origTaxaFixa;
+  let freteEstimado = origFrete;
+
+  if (leaderPrice > 0 && leaderPrice < 79) {
+    taxaFixa = origTaxaFixa > 0 ? origTaxaFixa : 6;
+    if (origTaxaFixa === 0 && origFrete >= 15) {
+      freteEstimado = 0;
+    }
+  } else if (leaderPrice >= 79) {
+    taxaFixa = origTaxaFixa === 6 ? 0 : origTaxaFixa;
+    freteEstimado = origFrete > 0 ? origFrete : 18.5;
+  }
+
+  const breakdown = calculatePricingBreakdown({
+    precoVenda: leaderPrice,
+    meuCusto,
+    impostoPct,
+    comissaoPct,
+    taxaFixa,
+    freteEstimado,
+  });
+
+  const targetType = params.profitTarget ? params.profitTarget.tipo : 'pct';
+  const targetValue = params.profitTarget ? params.profitTarget.valor : 15;
+  const hasCost = meuCusto > 0 && leaderPrice > 0;
+  const lucroPositivo = hasCost && breakdown.lucroLiquido > 0;
+  const atingeMeta =
+    hasCost &&
+    (targetType === 'pct'
+      ? breakdown.margemPct >= targetValue
+      : breakdown.lucroLiquido >= targetValue);
+
+  return {
+    hasCost,
+    leaderPrice,
+    lucroLiquido: breakdown.lucroLiquido,
+    margemPct: breakdown.margemPct,
+    lucroPositivo,
+    atingeMeta,
+    metaLabel: targetType === 'pct' ? `${targetValue}%` : formatBrl(targetValue),
+  };
+}
+
+export function computeAdsPctVariation(
+  current: number | null | undefined,
+  previous: number | null | undefined
+): number | null {
+  if (
+    current === null ||
+    current === undefined ||
+    previous === null ||
+    previous === undefined ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(previous) ||
+    previous === 0
+  ) {
+    return null;
+  }
+  return Number((((current - previous) / Math.abs(previous)) * 100).toFixed(1));
+}
+
+export function buildAdsPeriodAggregateMetrics(raw: {
+  investido: number;
+  receitaAds: number;
+  vendasAds: number;
+  cliques: number;
+  impressoes: number;
+  faturamentoTotalConta: number;
+}): MlAdsPeriodAggregateMetrics {
+  const investido = Number(Math.max(0, Number(raw.investido) || 0).toFixed(2));
+  const receitaAds = Number(Math.max(0, Number(raw.receitaAds) || 0).toFixed(2));
+  const vendasAds = Math.max(0, Math.round(Number(raw.vendasAds) || 0));
+  const cliques = Math.max(0, Math.round(Number(raw.cliques) || 0));
+  const impressoes = Math.max(0, Math.round(Number(raw.impressoes) || 0));
+  const faturamentoTotalConta = Number(
+    Math.max(0, Number(raw.faturamentoTotalConta) || 0).toFixed(2)
+  );
+
+  return {
+    investido,
+    receitaAds,
+    roas: investido > 0 ? Number((receitaAds / investido).toFixed(2)) : null,
+    acos: receitaAds > 0 ? Number(((investido / receitaAds) * 100).toFixed(2)) : null,
+    tacos:
+      faturamentoTotalConta > 0
+        ? Number(((investido / faturamentoTotalConta) * 100).toFixed(2))
+        : null,
+    vendasAds,
+    cliques,
+    impressoes,
+    faturamentoTotalConta,
+    ctr: impressoes > 0 ? Number(((cliques / impressoes) * 100).toFixed(2)) : null,
+    cvr: cliques > 0 ? Number(((vendasAds / cliques) * 100).toFixed(2)) : null,
+    cpc: cliques > 0 ? Number((investido / cliques).toFixed(2)) : null,
+    cpa: vendasAds > 0 ? Number((investido / vendasAds).toFixed(2)) : null,
+    ticketMedioAds:
+      vendasAds > 0 ? Number((receitaAds / vendasAds).toFixed(2)) : null,
+    participacaoAdsPct:
+      faturamentoTotalConta > 0
+        ? Number(((receitaAds / faturamentoTotalConta) * 100).toFixed(2))
+        : null,
+  };
+}
+
+export function calculateAdsExecutiveComparison(
+  currRaw: {
+    investido: number;
+    receitaAds: number;
+    vendasAds: number;
+    cliques: number;
+    impressoes: number;
+    faturamentoTotalConta: number;
+  },
+  prevRaw: {
+    investido: number;
+    receitaAds: number;
+    vendasAds: number;
+    cliques: number;
+    impressoes: number;
+    faturamentoTotalConta: number;
+  }
+): MlAdsExecutiveComparison {
+  const atual = buildAdsPeriodAggregateMetrics(currRaw);
+  const anterior = buildAdsPeriodAggregateMetrics(prevRaw);
+
+  return {
+    atual,
+    anterior,
+    variacaoPct: {
+      investido: computeAdsPctVariation(atual.investido, anterior.investido),
+      receitaAds: computeAdsPctVariation(atual.receitaAds, anterior.receitaAds),
+      roas: computeAdsPctVariation(atual.roas, anterior.roas),
+      acos: computeAdsPctVariation(atual.acos, anterior.acos),
+      tacos: computeAdsPctVariation(atual.tacos, anterior.tacos),
+      vendasAds: computeAdsPctVariation(atual.vendasAds, anterior.vendasAds),
+      ctr: computeAdsPctVariation(atual.ctr, anterior.ctr),
+      cvr: computeAdsPctVariation(atual.cvr, anterior.cvr),
+      cpc: computeAdsPctVariation(atual.cpc, anterior.cpc),
+      cpa: computeAdsPctVariation(atual.cpa, anterior.cpa),
+      ticketMedioAds: computeAdsPctVariation(
+        atual.ticketMedioAds,
+        anterior.ticketMedioAds
+      ),
+      participacaoAdsPct: computeAdsPctVariation(
+        atual.participacaoAdsPct,
+        anterior.participacaoAdsPct
+      ),
+    },
+  };
+}
+
+export function calculateAdsRealRoiBreakdown(
+  items: MlAdsCampanhaItemPerformance[],
+  totalSpendFallback?: number
+): MlAdsRoiRealBreakdown {
+  let receitaAnalisada = 0;
+  let receitaTotalAds = 0;
+  let investimentoItemsTotal = 0;
+  let investimentoItensComCusto = 0;
+  let investimentoZeroRetornoSemCusto = 0;
+  let custosUpSeller = 0;
+  let impostos = 0;
+  let tarifasFreteMl = 0;
+  let itensComCustoCount = 0;
+  let itensSemCustoCount = 0;
+
+  for (const it of items) {
+    const rev = Math.max(0, Number(it.receitaAds) || 0);
+    const spend = Math.max(0, Number(it.investimento) || 0);
+    receitaTotalAds += rev;
+    investimentoItemsTotal += spend;
+
+    const hasCost =
+      it.status_custo === 'Com Custo' &&
+      it.custoUnitario !== null &&
+      it.custoUnitario > 0;
+
+    if (hasCost) {
+      itensComCustoCount += 1;
+      receitaAnalisada += rev;
+      investimentoItensComCusto += spend;
+      custosUpSeller += Math.max(0, Number(it.custoTotal) || 0);
+      impostos += Math.max(0, Number(it.impostosTotal) || 0);
+      tarifasFreteMl += Math.max(0, Number(it.tarifasFreteTotal) || 0);
+    } else {
+      itensSemCustoCount += 1;
+      if (rev === 0 && spend > 0) {
+        investimentoZeroRetornoSemCusto += spend;
+      }
+    }
+  }
+
+  const investimentoTotalAds = Number(
+    (typeof totalSpendFallback === 'number' && totalSpendFallback > investimentoItemsTotal
+      ? totalSpendFallback
+      : investimentoItemsTotal
+    ).toFixed(2)
+  );
+
+  // Quando todos os itens geradores de receita possuem custo UpSeller, usa todo investimento Ads (incluindo campanhas sem vendas)
+  const extraSpendSemItem =
+    itensSemCustoCount === 0
+      ? Math.max(0, investimentoTotalAds - investimentoItemsTotal)
+      : 0;
+  const investimentoBaseRoi = Number(
+    (investimentoItensComCusto + investimentoZeroRetornoSemCusto + extraSpendSemItem).toFixed(2)
+  );
+
+  const receitaAnalisadaRound = Number(receitaAnalisada.toFixed(2));
+  const custosRound = Number(custosUpSeller.toFixed(2));
+  const impostosRound = Number(impostos.toFixed(2));
+  const tarifasRound = Number(tarifasFreteMl.toFixed(2));
+  const lucroLiquidoReal = Number(
+    (
+      receitaAnalisadaRound -
+      custosRound -
+      impostosRound -
+      tarifasRound -
+      investimentoBaseRoi
+    ).toFixed(2)
+  );
+
+  const retornoPorRealInvestido =
+    investimentoBaseRoi > 0
+      ? Number((lucroLiquidoReal / investimentoBaseRoi).toFixed(2))
+      : null;
+
+  const totalItens = itensComCustoCount + itensSemCustoCount;
+  const coberturaCustoPct =
+    totalItens > 0 ? Number(((itensComCustoCount / totalItens) * 100).toFixed(1)) : 0;
+
+  return {
+    receitaAnalisada: receitaAnalisadaRound,
+    receitaTotalAds: Number(receitaTotalAds.toFixed(2)),
+    investimentoTotalAds,
+    investimentoItensComCusto: investimentoBaseRoi,
+    custosUpSeller: custosRound,
+    impostos: impostosRound,
+    tarifasFreteMl: tarifasRound,
+    lucroLiquidoReal,
+    retornoPorRealInvestido,
+    itensComCustoCount,
+    itensSemCustoCount,
+    coberturaCustoPct,
+  };
+}
+
+export interface AdsPeriodHighlight {
+  key: 'maior_receita' | 'melhor_roas' | 'melhor_conversao' | 'pior_acos';
+  label: string;
+  item: MlAdsCampanhaItemPerformance;
+  metricValueText: string;
+  secondaryText: string;
+}
+
+export interface AdsMathConclusion {
+  id: string;
+  titulo: string;
+  texto: string;
+  tipo: 'positivo' | 'atencao' | 'critico' | 'info';
+}
+
+export interface AdsHighlightsAndConclusionsResult {
+  highlights: AdsPeriodHighlight[];
+  conclusions: AdsMathConclusion[];
+  melhoresAnuncios: MlAdsCampanhaItemPerformance[];
+  semRetornoDireto: MlAdsCampanhaItemPerformance[];
+}
+
+export function buildAdsHighlightsAndMathConclusions(params: {
+  items: MlAdsCampanhaItemPerformance[];
+  comparison?: MlAdsExecutiveComparison | null;
+}): AdsHighlightsAndConclusionsResult {
+  const { items, comparison } = params;
+
+  const highlights: AdsPeriodHighlight[] = [];
+
+  const withRevenue = items.filter((i) => i.receitaAds > 0);
+  const maiorReceita = [...withRevenue].sort(
+    (a, b) => b.receitaAds - a.receitaAds || b.vendas - a.vendas
+  )[0];
+  if (maiorReceita) {
+    highlights.push({
+      key: 'maior_receita',
+      label: 'Maior Receita',
+      item: maiorReceita,
+      metricValueText: formatBrl(maiorReceita.receitaAds),
+      secondaryText: `${maiorReceita.vendas} un. · Invest. ${formatBrl(maiorReceita.investimento)}`,
+    });
+  }
+
+  const withValidRoas = items.filter(
+    (i) => i.investimento > 0 && i.receitaAds > 0 && (i.roasReal ?? 0) > 0
+  );
+  const melhorRoas = [...withValidRoas].sort(
+    (a, b) => (b.roasReal ?? 0) - (a.roasReal ?? 0) || b.receitaAds - a.receitaAds
+  )[0];
+  if (melhorRoas && melhorRoas.roasReal !== null) {
+    highlights.push({
+      key: 'melhor_roas',
+      label: 'Melhor ROAS',
+      item: melhorRoas,
+      metricValueText: `${melhorRoas.roasReal.toFixed(2)}x`,
+      secondaryText: `ACOS ${melhorRoas.acosReal !== null ? `${melhorRoas.acosReal.toFixed(1)}%` : '—'} · ${formatBrl(melhorRoas.receitaAds)}`,
+    });
+  }
+
+  const withCvr = items
+    .map((i) => ({
+      item: i,
+      cvrVal:
+        i.cvr !== null && i.cvr !== undefined
+          ? i.cvr
+          : i.cliques > 0 && i.vendas > 0
+            ? Number(((i.vendas / i.cliques) * 100).toFixed(2))
+            : 0,
+    }))
+    .filter((x) => x.item.cliques > 0 && x.item.vendas > 0 && x.cvrVal > 0);
+  const melhorConversao = [...withCvr].sort(
+    (a, b) => b.cvrVal - a.cvrVal || b.item.vendas - a.item.vendas
+  )[0];
+  if (melhorConversao) {
+    highlights.push({
+      key: 'melhor_conversao',
+      label: 'Melhor Conversão',
+      item: melhorConversao.item,
+      metricValueText: `${melhorConversao.cvrVal.toFixed(2)}%`,
+      secondaryText: `${melhorConversao.item.vendas} vendas em ${melhorConversao.item.cliques} cliques`,
+    });
+  }
+
+  const withValidAcos = items.filter(
+    (i) => i.investimento > 0 && i.receitaAds > 0 && (i.acosReal ?? 0) > 0
+  );
+  const piorAcos = [...withValidAcos].sort(
+    (a, b) => (b.acosReal ?? 0) - (a.acosReal ?? 0) || b.investimento - a.investimento
+  )[0];
+  if (piorAcos && piorAcos.acosReal !== null) {
+    highlights.push({
+      key: 'pior_acos',
+      label: 'Pior ACOS',
+      item: piorAcos,
+      metricValueText: `${piorAcos.acosReal.toFixed(1)}%`,
+      secondaryText: `Invest. ${formatBrl(piorAcos.investimento)} · Rec. ${formatBrl(piorAcos.receitaAds)}`,
+    });
+  } else {
+    const worstZero = [...items]
+      .filter((i) => i.investimento > 0 && i.vendas === 0)
+      .sort((a, b) => b.investimento - a.investimento)[0];
+    if (worstZero) {
+      highlights.push({
+        key: 'pior_acos',
+        label: 'Pior ACOS',
+        item: worstZero,
+        metricValueText: 'Sem vendas',
+        secondaryText: `Invest. ${formatBrl(worstZero.investimento)} sem retorno direto`,
+      });
+    }
+  }
+
+  // Conclusões automáticas por regras matemáticas puras (Sem IA)
+  const conclusions: AdsMathConclusion[] = [];
+  const totalReceita = items.reduce((acc, it) => acc + Math.max(0, it.receitaAds), 0);
+
+  if (items.length > 0 && totalReceita > 0) {
+    const sortedByRev = [...items].sort((a, b) => b.receitaAds - a.receitaAds);
+    const top3 = sortedByRev.slice(0, 3);
+    const top3Rev = top3.reduce((acc, it) => acc + Math.max(0, it.receitaAds), 0);
+    const concPct = Number(((top3Rev / totalReceita) * 100).toFixed(1));
+    conclusions.push({
+      id: 'concentracao_top3',
+      titulo: 'Concentração dos Top 3 Anúncios',
+      texto: `Os ${top3.length} principais anúncios concentram ${concPct.toFixed(1)}% da receita atribuída (${formatBrl(top3Rev)} de ${formatBrl(totalReceita)}). ${
+        concPct >= 75
+          ? 'Alta dependência: proteja o estoque e o orçamento desses líderes e valide novos candidatos.'
+          : 'Distribuição equilibrada entre múltiplos anúncios da conta.'
+      }`,
+      tipo: concPct >= 75 ? 'atencao' : 'info',
+    });
+  }
+
+  const withPrev = items.filter(
+    (it) => typeof it.receitaAdsAnterior === 'number'
+  );
+  if (withPrev.length > 0) {
+    const deltas = withPrev.map((it) => {
+      const prevRev = it.receitaAdsAnterior ?? 0;
+      const diff = Number((it.receitaAds - prevRev).toFixed(2));
+      const pct = prevRev > 0 ? Number(((diff / prevRev) * 100).toFixed(1)) : null;
+      return { it, prevRev, diff, pct };
+    });
+
+    const topGrowth = [...deltas]
+      .filter((d) => d.diff > 0)
+      .sort((a, b) => b.diff - a.diff)[0];
+    if (topGrowth) {
+      conclusions.push({
+        id: 'maior_crescimento',
+        titulo: 'Maior Crescimento no Período',
+        texto: `"${topGrowth.it.titulo.slice(0, 48)}${topGrowth.it.titulo.length > 48 ? '…' : ''}" cresceu +${formatBrl(topGrowth.diff)}${
+          topGrowth.pct !== null ? ` (+${topGrowth.pct.toFixed(1)}%)` : ' (novo destaque)'
+        } em receita Ads frente ao período anterior (${formatBrl(topGrowth.prevRev)} → ${formatBrl(topGrowth.it.receitaAds)}).`,
+        tipo: 'positivo',
+      });
+    }
+
+    const topDrop = [...deltas]
+      .filter((d) => d.diff < 0)
+      .sort((a, b) => a.diff - b.diff)[0];
+    if (topDrop) {
+      conclusions.push({
+        id: 'maior_queda',
+        titulo: 'Maior Queda no Período',
+        texto: `"${topDrop.it.titulo.slice(0, 48)}${topDrop.it.titulo.length > 48 ? '…' : ''}" recuou ${formatBrl(topDrop.diff)}${
+          topDrop.pct !== null ? ` (${topDrop.pct.toFixed(1)}%)` : ''
+        } frente ao período anterior (${formatBrl(topDrop.prevRev)} → ${formatBrl(topDrop.it.receitaAds)}). Verifique Buy Box, estoque ou lances.`,
+        tipo: 'atencao',
+      });
+    }
+  }
+
+  if (comparison) {
+    const currAcos = comparison.atual.acos;
+    const prevAcos = comparison.anterior.acos;
+    if (currAcos !== null && prevAcos !== null) {
+      const diffPp = Number((currAcos - prevAcos).toFixed(1));
+      const improved = diffPp < 0;
+      conclusions.push({
+        id: 'variacao_acos',
+        titulo: 'Variação de ACOS Real',
+        texto:
+          diffPp === 0
+            ? `O ACOS geral manteve-se estável em ${currAcos.toFixed(1)}% na comparação entre períodos.`
+            : `O ACOS geral ${improved ? 'melhorou' : 'subiu'} ${Math.abs(diffPp).toFixed(1)} p.p. (de ${prevAcos.toFixed(1)}% para ${currAcos.toFixed(1)}%), ${
+                improved
+                  ? 'elevando a eficiência do investimento em mídia.'
+                  : 'pressionando a margem líquida sobre o faturamento Ads.'
+              }`,
+        tipo: improved ? 'positivo' : diffPp >= 3 ? 'critico' : 'atencao',
+      });
+    } else if (currAcos !== null) {
+      conclusions.push({
+        id: 'variacao_acos',
+        titulo: 'Eficiência de ACOS Atual',
+        texto: `ACOS médio consolidado em ${currAcos.toFixed(1)}% (ROAS ${
+          comparison.atual.roas !== null ? `${comparison.atual.roas.toFixed(2)}x` : '—'
+        }). Sem histórico equivalente no período anterior para comparação direta.`,
+        tipo: 'info',
+      });
+    }
+  }
+
+  const semRetornoDireto = [...items]
+    .filter((i) => i.investimento > 0 && i.vendas === 0)
+    .sort((a, b) => b.investimento - a.investimento);
+
+  if (semRetornoDireto.length > 0) {
+    const wastedSpend = semRetornoDireto.reduce((acc, it) => acc + it.investimento, 0);
+    conclusions.push({
+      id: 'desperdicio_sem_retorno',
+      titulo: 'Investimento Sem Retorno Direto',
+      texto: `${semRetornoDireto.length} anúncio(s) consumiram ${formatBrl(wastedSpend)} sem nenhuma venda atribuída no período. Avalie pausa imediata ou revisão de preço/fotos.`,
+      tipo: 'critico',
+    });
+  }
+
+  const melhoresAnuncios = [...items]
+    .filter((i) => i.vendas > 0 || i.receitaAds > 0)
+    .sort((a, b) => {
+      const aHasProfit = a.lucroLiquidoAds !== null ? 0 : 1;
+      const bHasProfit = b.lucroLiquidoAds !== null ? 0 : 1;
+      if (aHasProfit !== bHasProfit) return aHasProfit - bHasProfit;
+      if (a.lucroLiquidoAds !== null && b.lucroLiquidoAds !== null) {
+        if (b.lucroLiquidoAds !== a.lucroLiquidoAds) {
+          return b.lucroLiquidoAds - a.lucroLiquidoAds;
+        }
+      }
+      return b.receitaAds - a.receitaAds;
+    });
+
+  return {
+    highlights,
+    conclusions,
+    melhoresAnuncios,
+    semRetornoDireto,
+  };
+}
+
+export interface OperationalExpenseAllocationResult {
+  gastoUnitarioRateado: number;
+  gastoTotalItem30d: number;
+  percentualSobreFaturamento: number;
+  semFaturamentoBase: boolean;
+}
+
+export function calculateOperationalExpenseAllocation(params: {
+  totalGastosMensais: number;
+  faturamentoConta30d: number;
+  faturamentoItem30d: number;
+  unidadesItem30d: number;
+  precoAtual: number;
+}): OperationalExpenseAllocationResult {
+  const totalGastosMensais = Math.max(0, Number(params.totalGastosMensais) || 0);
+  const faturamentoConta30d = Math.max(0, Number(params.faturamentoConta30d) || 0);
+  const faturamentoItem30d = Math.max(0, Number(params.faturamentoItem30d) || 0);
+  const unidadesItem30d = Math.max(0, Number(params.unidadesItem30d) || 0);
+  const precoAtual = Math.max(0, Number(params.precoAtual) || 0);
+
+  if (totalGastosMensais <= 0) {
+    return {
+      gastoUnitarioRateado: 0,
+      gastoTotalItem30d: 0,
+      percentualSobreFaturamento: 0,
+      semFaturamentoBase: false,
+    };
+  }
+
+  if (faturamentoConta30d <= 0) {
+    return {
+      gastoUnitarioRateado: 0,
+      gastoTotalItem30d: 0,
+      percentualSobreFaturamento: 0,
+      semFaturamentoBase: true,
+    };
+  }
+
+  const ratio = totalGastosMensais / faturamentoConta30d;
+  const percentualSobreFaturamento = Number((ratio * 100).toFixed(2));
+
+  if (unidadesItem30d > 0 && faturamentoItem30d > 0) {
+    const gastoTotalItem30d = Number(
+      (totalGastosMensais * (faturamentoItem30d / faturamentoConta30d)).toFixed(2)
+    );
+    const gastoUnitarioRateado = Number(
+      (gastoTotalItem30d / unidadesItem30d).toFixed(2)
+    );
+    return {
+      gastoUnitarioRateado,
+      gastoTotalItem30d,
+      percentualSobreFaturamento,
+      semFaturamentoBase: false,
+    };
+  }
+
+  const gastoUnitarioRateado = Number((precoAtual * ratio).toFixed(2));
+  return {
+    gastoUnitarioRateado,
+    gastoTotalItem30d: 0,
+    percentualSobreFaturamento,
+    semFaturamentoBase: false,
+  };
+}
+
+export interface IdealPriceWithExpensesResult {
+  precoIdeal: number | null;
+  lucroNoPrecoIdeal: number | null;
+  margemNoPrecoIdealPct: number | null;
+  taxaFixaAplicada: number;
+  freteAplicado: number;
+}
+
+export function calculateIdealPriceWithOperationalExpenses(params: {
+  custoReal: number;
+  comissaoPct: number;
+  impostoPct: number;
+  gastoOperacionalUnitario: number;
+  freteAcima79?: number;
+  taxaFixaAbaixo79?: number;
+  profitTarget?: { tipo: 'pct' | 'brl'; valor: number } | null;
+}): IdealPriceWithExpensesResult {
+  const custoReal = Math.max(0, Number(params.custoReal) || 0);
+  if (custoReal <= 0) {
+    return {
+      precoIdeal: null,
+      lucroNoPrecoIdeal: null,
+      margemNoPrecoIdealPct: null,
+      taxaFixaAplicada: 0,
+      freteAplicado: 0,
+    };
+  }
+
+  const target =
+    params.profitTarget && params.profitTarget.valor > 0
+      ? params.profitTarget
+      : { tipo: 'pct' as const, valor: 15 };
+
+  const c = Math.max(0, Number(params.comissaoPct) || 0) / 100;
+  const t = Math.max(0, Number(params.impostoPct) || 0) / 100;
+  const g = Math.max(0, Number(params.gastoOperacionalUnitario) || 0);
+  const taxaFixaBelow =
+    params.taxaFixaAbaixo79 !== undefined && params.taxaFixaAbaixo79 >= 0
+      ? Number(params.taxaFixaAbaixo79)
+      : 6;
+  const freteAbove =
+    params.freteAcima79 !== undefined && params.freteAcima79 > 0
+      ? Number(params.freteAcima79)
+      : 18.5;
+
+  const denom =
+    target.tipo === 'pct' ? 1 - c - t - target.valor / 100 : 1 - c - t;
+
+  if (!Number.isFinite(denom) || denom <= 0.001) {
+    return {
+      precoIdeal: null,
+      lucroNoPrecoIdeal: null,
+      margemNoPrecoIdealPct: null,
+      taxaFixaAplicada: 0,
+      freteAplicado: 0,
+    };
+  }
+
+  const targetBrlAdd = target.tipo === 'brl' ? target.valor : 0;
+  const rawBelow = (custoReal + taxaFixaBelow + g + targetBrlAdd) / denom;
+  const rawAbove = (custoReal + freteAbove + g + targetBrlAdd) / denom;
+
+  const pBelow = Number((Math.ceil(rawBelow * 100) / 100).toFixed(2));
+  const pAbove = Number((Math.ceil(rawAbove * 100) / 100).toFixed(2));
+
+  let chosenPrice: number;
+  let taxaFixaAplicada: number;
+  let freteAplicado: number;
+
+  if (pBelow > 0 && pBelow < 79) {
+    chosenPrice = pBelow;
+    taxaFixaAplicada = taxaFixaBelow;
+    freteAplicado = 0;
+  } else if (pAbove >= 79) {
+    chosenPrice = pAbove;
+    taxaFixaAplicada = 0;
+    freteAplicado = freteAbove;
+  } else {
+    chosenPrice = 79;
+    taxaFixaAplicada = 0;
+    freteAplicado = freteAbove;
+  }
+
+  const lucroNoPrecoIdeal = Number(
+    (
+      chosenPrice -
+      custoReal -
+      chosenPrice * c -
+      chosenPrice * t -
+      taxaFixaAplicada -
+      freteAplicado -
+      g
+    ).toFixed(2)
+  );
+  const margemNoPrecoIdealPct =
+    chosenPrice > 0
+      ? Number(((lucroNoPrecoIdeal / chosenPrice) * 100).toFixed(2))
+      : null;
+
+  return {
+    precoIdeal: chosenPrice,
+    lucroNoPrecoIdeal,
+    margemNoPrecoIdealPct,
+    taxaFixaAplicada,
+    freteAplicado,
+  };
+}
+
+export interface RealProfitWithExpensesEvaluation {
+  custoReal: number | null;
+  lucroAntesGastos: number | null;
+  gastoOperacionalRateado: number;
+  lucroLiquidoReal: number | null;
+  margemRealPct: number | null;
+  precoIdeal: number | null;
+  atingeMeta: boolean;
+  emPrejuizo: boolean;
+  metaLucroLabel: string;
+}
+
+export function evaluateRealProfitWithOperationalExpenses(params: {
+  precoVenda: number;
+  econ: ResolvedRealCostEconomics;
+  gastoOperacionalUnitario: number;
+  profitTarget?: { tipo: 'pct' | 'brl'; valor: number } | null;
+}): RealProfitWithExpensesEvaluation {
+  const precoVenda = Math.max(0, Number(params.precoVenda) || 0);
+  const g = Number(Math.max(0, Number(params.gastoOperacionalUnitario) || 0).toFixed(2));
+  const target =
+    params.profitTarget && params.profitTarget.valor > 0
+      ? params.profitTarget
+      : null;
+  const metaLucroLabel = target
+    ? target.tipo === 'pct'
+      ? `${target.valor}%`
+      : formatBrl(target.valor)
+    : '15% (padrão)';
+
+  if (
+    params.econ.status_custo === 'Sem Custo' ||
+    params.econ.lucro_liquido === null ||
+    params.econ.custo_real === null
+  ) {
+    return {
+      custoReal: null,
+      lucroAntesGastos: null,
+      gastoOperacionalRateado: g,
+      lucroLiquidoReal: null,
+      margemRealPct: null,
+      precoIdeal: null,
+      atingeMeta: false,
+      emPrejuizo: false,
+      metaLucroLabel,
+    };
+  }
+
+  const lucroAntesGastos = Number(params.econ.lucro_liquido.toFixed(2));
+  const lucroLiquidoReal = Number((lucroAntesGastos - g).toFixed(2));
+  const margemRealPct =
+    precoVenda > 0
+      ? Number(((lucroLiquidoReal / precoVenda) * 100).toFixed(2))
+      : null;
+
+  const atingeMeta = target
+    ? target.tipo === 'pct'
+      ? margemRealPct !== null && margemRealPct >= target.valor
+      : lucroLiquidoReal >= target.valor
+    : lucroLiquidoReal > 0;
+
+  const emPrejuizo =
+    lucroLiquidoReal <= 0 || (target !== null && !atingeMeta);
+
+  const ideal = calculateIdealPriceWithOperationalExpenses({
+    custoReal: params.econ.custo_real,
+    comissaoPct: params.econ.comissaoPct,
+    impostoPct: params.econ.impostoPct,
+    gastoOperacionalUnitario: g,
+    freteAcima79:
+      params.econ.freteEstimado > 0 ? params.econ.freteEstimado : undefined,
+    profitTarget: target,
+  });
+
+  return {
+    custoReal: params.econ.custo_real,
+    lucroAntesGastos,
+    gastoOperacionalRateado: g,
+    lucroLiquidoReal,
+    margemRealPct,
+    precoIdeal: ideal.precoIdeal,
+    atingeMeta,
+    emPrejuizo,
+    metaLucroLabel,
+  };
+}
+
+
+
 

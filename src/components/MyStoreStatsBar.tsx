@@ -25,7 +25,7 @@ function formatDashboardPeriodBadge(p: MlDashboardPeriodKey): string {
   return '30d';
 }
 
-function AnimatedMetricNumber({
+export function AnimatedMetricNumber({
   value,
   format,
   durationMs = 420,

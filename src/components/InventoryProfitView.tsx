@@ -33,6 +33,7 @@ import {
   buildInventoryCsvExport,
   buildInventoryProfitInsights,
   buildOfficialBrazilSearchUrl,
+  calculateStockCoverageStats,
   formatBrl,
   isAllowedBrazilMarketplaceUrl,
   parseNumeroBR,
@@ -52,9 +53,19 @@ import {
   type MarketplaceName,
   type MonitoredListing,
   type PreparedInventoryImportTable,
+  type StockCoverageStats,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
+import {
+  extractMlbIdFromText,
+  type MlItemRealMetrics,
+  type MlRealMetricsResponse,
+  type MlStockSyncItem,
+  type MlStockSyncResponse,
+  type OperationalExpenseRecord,
+  type OperationalExpensesResponse,
+} from '../types/mlMetrics';
 
 export interface InventoryToPricePrefill {
   itemId: string;
@@ -77,6 +88,10 @@ interface InventoryProfitViewProps {
   ) => void;
   onSendToPricing: (prefill: InventoryToPricePrefill) => void;
   onSendToFactory?: (prefill: FactoryPrefillPayload) => void;
+  selectedAccountId?: string;
+  hasConnectedOAuth?: boolean;
+  mlRealMetrics?: MlRealMetricsResponse | null;
+  onRefreshMlMetrics?: () => void;
 }
 
 function getChannelBadgeClasses(canal: AdsBoostChannel): string {
@@ -145,6 +160,10 @@ export function InventoryProfitView({
   onProfitTargetUpdated,
   onSendToPricing,
   onSendToFactory,
+  selectedAccountId,
+  hasConnectedOAuth,
+  mlRealMetrics,
+  onRefreshMlMetrics,
 }: InventoryProfitViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -153,7 +172,96 @@ export function InventoryProfitView({
     'todos' | 'vinculados' | 'sem_vinculo'
   >('todos');
   const [adsFilter, setAdsFilter] = useState<'todos' | AdsBoostChannel>('todos');
+  const [coverageFilter, setCoverageFilter] = useState<
+    'todos' | 'urgente' | 'atencao' | 'parado'
+  >('todos');
   const [onlyWithoutCost, setOnlyWithoutCost] = useState(false);
+
+  // Sincronização Direta de Estoque ML
+  const [syncingMlStock, setSyncingMlStock] = useState(false);
+  const [lastStockSyncTime, setLastStockSyncTime] = useState<string | null>(null);
+  const [mlStockItems, setMlStockItems] = useState<MlStockSyncItem[]>([]);
+
+  const mlStockLookup = useMemo(() => {
+    const map = new Map<string, MlStockSyncItem>();
+    for (const it of mlStockItems) {
+      if (it.id) map.set(it.id.toUpperCase(), it);
+      if (it.sellerSku) map.set(it.sellerSku.trim().toLowerCase(), it);
+    }
+    return map;
+  }, [mlStockItems]);
+
+  const realItemLookup = useMemo(() => {
+    const byId = new Map<string, MlItemRealMetrics>();
+    const bySku = new Map<string, MlItemRealMetrics>();
+    for (const it of mlRealMetrics?.items || []) {
+      if (it.itemId) byId.set(it.itemId.toUpperCase(), it);
+      if (it.sellerSku) bySku.set(it.sellerSku.trim().toLowerCase(), it);
+    }
+    return { byId, bySku };
+  }, [mlRealMetrics]);
+
+  const handleSyncMlStock = useCallback(async () => {
+    setSyncingMlStock(true);
+    setFeedback(null);
+    try {
+      const res = await safeFetchJson<MlStockSyncResponse>(
+        '/api/ml/sincronizar-estoque',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            contaId:
+              selectedAccountId && selectedAccountId !== 'all'
+                ? selectedAccountId
+                : undefined,
+          }),
+        }
+      );
+
+      if (!res.ok || !res.data?.ok) {
+        setFeedback({
+          type: 'error',
+          text: res.data?.error || res.error || 'Falha ao sincronizar estoque do Mercado Livre.',
+        });
+        return;
+      }
+
+      const payload = res.data;
+      setLastStockSyncTime(
+        payload.atualizadoEmBr || new Date().toLocaleTimeString('pt-BR')
+      );
+      if (Array.isArray(payload.itens)) {
+        setMlStockItems(payload.itens);
+      }
+      if (Array.isArray(payload.items)) {
+        onInventoryUpdated(payload.items as InventoryCostItem[]);
+      }
+      if (onRefreshMlMetrics) {
+        onRefreshMlMetrics();
+      }
+
+      setFeedback({
+        type: 'ok',
+        text:
+          payload.message ||
+          `Estoque sincronizado diretamente do Mercado Livre: ${payload.totalSincronizados} anúncios atualizados (${payload.totalEstoqueML} un. totais: ${payload.totalEstoqueFull} Full / ${payload.totalEstoqueProprio} Próprio).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao conectar com a API de sincronização de estoque.',
+      });
+    } finally {
+      setSyncingMlStock(false);
+    }
+  }, [authToken, selectedAccountId, onInventoryUpdated, onRefreshMlMetrics]);
 
   // Edição inline de custo com lápis (✏️)
   const [editingInlineItemId, setEditingInlineItemId] = useState<string | null>(null);
@@ -233,6 +341,19 @@ export function InventoryProfitView({
   const [targetSaving, setTargetSaving] = useState(false);
   const [targetError, setTargetError] = useState('');
 
+  // Gastos Operacionais Mensais (Rateio no Lucro Líquido e Preço Ideal)
+  const [operationalExpenses, setOperationalExpenses] = useState<
+    OperationalExpenseRecord[]
+  >([]);
+  const [expensesTotalMonthly, setExpensesTotalMonthly] = useState(0);
+  const [expensesLoading, setExpensesLoading] = useState(false);
+  const [expensePanelOpen, setExpensePanelOpen] = useState(false);
+  const [expenseFormTipo, setExpenseFormTipo] = useState('');
+  const [expenseFormValor, setExpenseFormValor] = useState('');
+  const [expenseSaving, setExpenseSaving] = useState(false);
+  const [expenseDeletingId, setExpenseDeletingId] = useState<string | null>(null);
+  const [expenseError, setExpenseError] = useState('');
+
   const insights = useMemo(
     () =>
       buildInventoryProfitInsights({
@@ -243,6 +364,94 @@ export function InventoryProfitView({
       }),
     [inventoryItems, listings, catalogAudits, thermometerOverrides]
   );
+
+  const coverageByItemId = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        coverage: StockCoverageStats;
+        saldoML: number | null;
+        mlStockItem?: MlStockSyncItem;
+        matchingListing?: MonitoredListing;
+        realItem?: MlItemRealMetrics;
+      }
+    >();
+
+    for (const row of insights) {
+      const { item } = row;
+      const mlbIdFromUrl = extractMlbIdFromText(row.matchedListingUrl || '');
+      const mlbUpper = mlbIdFromUrl ? mlbIdFromUrl.toUpperCase() : '';
+      const skuKey = item.sku.trim().toLowerCase();
+
+      const mlStockItem =
+        (mlbUpper ? mlStockLookup.get(mlbUpper) : undefined) ||
+        (skuKey ? mlStockLookup.get(skuKey) : undefined);
+
+      const matchingListing = listings.find((l) => {
+        if (mlbUpper && l.id.toUpperCase() === mlbUpper) return true;
+        if (skuKey && l.sellerSku && l.sellerSku.trim().toLowerCase() === skuKey) {
+          return true;
+        }
+        return false;
+      });
+
+      const realItem =
+        (mlbUpper ? realItemLookup.byId.get(mlbUpper) : undefined) ||
+        (matchingListing?.id
+          ? realItemLookup.byId.get(matchingListing.id.toUpperCase())
+          : undefined) ||
+        (skuKey ? realItemLookup.bySku.get(skuKey) : undefined);
+
+      const saldoML = mlStockItem
+        ? mlStockItem.estoqueTotal
+        : realItem
+          ? realItem.estoqueAtual
+          : matchingListing
+            ? matchingListing.estoqueAtual
+            : null;
+
+      const hasSalesData = Boolean(
+        mlStockItem?.vendas30d != null ||
+          realItem != null ||
+          matchingListing?.vendas30d != null
+      );
+
+      const vendas30d =
+        mlStockItem?.vendas30d ??
+        realItem?.janelas?.d30?.unidades ??
+        realItem?.vendas30d ??
+        matchingListing?.vendas30d ??
+        0;
+
+      const coverage = calculateStockCoverageStats({
+        estoqueDisponivel: saldoML != null ? saldoML : item.estoqueAtual,
+        vendas30d,
+        hasSalesData,
+      });
+
+      map.set(item.id, {
+        coverage,
+        saldoML,
+        mlStockItem,
+        matchingListing,
+        realItem,
+      });
+    }
+
+    return map;
+  }, [insights, mlStockLookup, realItemLookup, listings]);
+
+  const coverageCounts = useMemo(() => {
+    let urgente = 0;
+    let atencao = 0;
+    let parado = 0;
+    for (const entry of coverageByItemId.values()) {
+      if (entry.coverage.alertaCobertura === 'urgente') urgente += 1;
+      else if (entry.coverage.alertaCobertura === 'atencao') atencao += 1;
+      else if (entry.coverage.alertaCobertura === 'parado') parado += 1;
+    }
+    return { urgente, atencao, parado };
+  }, [coverageByItemId]);
 
   const semCustoCount = useMemo(
     () => insights.filter((r) => r.item.custoCompra <= 0).length,
@@ -258,6 +467,10 @@ export function InventoryProfitView({
       if (adsFilter !== 'todos' && row.canalRecomendadoAds !== adsFilter) {
         return false;
       }
+      if (coverageFilter !== 'todos') {
+        const cov = coverageByItemId.get(row.item.id)?.coverage;
+        if (!cov || cov.alertaCobertura !== coverageFilter) return false;
+      }
       if (!q) return true;
       return (
         row.item.titulo.toLowerCase().includes(q) ||
@@ -266,7 +479,15 @@ export function InventoryProfitView({
         row.canalRecomendadoAds.toLowerCase().includes(q)
       );
     });
-  }, [insights, searchTerm, catalogFilter, adsFilter, onlyWithoutCost]);
+  }, [
+    insights,
+    searchTerm,
+    catalogFilter,
+    adsFilter,
+    coverageFilter,
+    coverageByItemId,
+    onlyWithoutCost,
+  ]);
 
   const validFilteredIds = useMemo(
     () => filteredInsights.map((r) => r.item.id),
@@ -430,6 +651,134 @@ export function InventoryProfitView({
   useEffect(() => {
     void loadProfitTarget();
   }, [loadProfitTarget]);
+
+  const loadOperationalExpenses = useCallback(async () => {
+    if (!authToken) return;
+    setExpensesLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (
+        selectedAccountId &&
+        selectedAccountId !== 'todos' &&
+        selectedAccountId !== 'all'
+      ) {
+        params.set('contaId', selectedAccountId);
+      }
+      const qs = params.toString();
+      const res = await safeFetchJson<OperationalExpensesResponse & { error?: string }>(
+        `/api/gastos${qs ? `?${qs}` : ''}`,
+        {
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
+      if (res.ok && res.data?.ok) {
+        setOperationalExpenses(Array.isArray(res.data.gastos) ? res.data.gastos : []);
+        setExpensesTotalMonthly(Number(res.data.totalMensal) || 0);
+      }
+    } catch {
+      // silencioso no carregamento inicial
+    } finally {
+      setExpensesLoading(false);
+    }
+  }, [authToken, selectedAccountId]);
+
+  useEffect(() => {
+    void loadOperationalExpenses();
+  }, [loadOperationalExpenses]);
+
+  const handleAddOperationalExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || expenseSaving) return;
+    const cleanTipo = expenseFormTipo.trim();
+    const parsedValor = parseNumeroBR(expenseFormValor, 0);
+    if (!cleanTipo) {
+      setExpenseError('Informe o nome do gasto (ex.: Embalagem, Sistema ERP, Aluguel).');
+      return;
+    }
+    if (!Number.isFinite(parsedValor) || parsedValor <= 0) {
+      setExpenseError('Informe um valor mensal maior que zero.');
+      return;
+    }
+
+    setExpenseSaving(true);
+    setExpenseError('');
+    try {
+      const targetConta =
+        selectedAccountId &&
+        selectedAccountId !== 'todos' &&
+        selectedAccountId !== 'all'
+          ? selectedAccountId
+          : 'TODAS';
+      const res = await safeFetchJson<{
+        ok?: boolean;
+        totalMensal?: number;
+        error?: string;
+      }>('/api/gastos', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        body: JSON.stringify({
+          tipoGasto: cleanTipo,
+          valorMensal: parsedValor,
+          contaId: targetConta,
+        }),
+      });
+      if (!res.ok || !res.data?.ok) {
+        setExpenseError(res.data?.error || res.error || 'Erro ao salvar gasto operacional.');
+        return;
+      }
+      setExpenseFormTipo('');
+      setExpenseFormValor('');
+      await loadOperationalExpenses();
+      onRefreshMlMetrics?.();
+      setFeedback({
+        type: 'ok',
+        text: `Gasto operacional "${cleanTipo}" (${formatBrl(parsedValor)}/mês) salvo e aplicado no rateio real.`,
+      });
+    } catch {
+      setExpenseError('Erro de conexão ao salvar gasto operacional.');
+    } finally {
+      setExpenseSaving(false);
+    }
+  };
+
+  const handleDeleteOperationalExpense = async (id: string, tipoGasto: string) => {
+    if (!authToken || expenseDeletingId) return;
+    setExpenseDeletingId(id);
+    setExpenseError('');
+    try {
+      const res = await safeFetchJson<{ ok?: boolean; error?: string }>(
+        `/api/gastos/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
+      if (!res.ok || !res.data?.ok) {
+        setExpenseError(res.data?.error || res.error || 'Não foi possível remover o gasto.');
+        return;
+      }
+      await loadOperationalExpenses();
+      onRefreshMlMetrics?.();
+      setFeedback({
+        type: 'ok',
+        text: `Gasto operacional "${tipoGasto}" removido e rateio recalculado.`,
+      });
+    } catch {
+      setExpenseError('Erro de conexão ao remover gasto operacional.');
+    } finally {
+      setExpenseDeletingId(null);
+    }
+  };
 
   const handleSaveProfitTarget = async () => {
     if (!authToken) return;
@@ -1202,7 +1551,7 @@ export function InventoryProfitView({
       setThermometerUpdatedBr(data.refreshedAtBr || '');
       setFeedback({
         type: 'ok',
-        text: `Termômetro de Impulsionamento atualizado individualmente para ${data.overrides.length} SKU(s) via gemini-2.5-flash-lite.`,
+        text: `Termômetro de Impulsionamento atualizado individualmente para ${data.overrides.length} SKU(s) via gemini-3.5-flash-lite.`,
       });
     } catch {
       setFeedback({
@@ -1341,6 +1690,30 @@ export function InventoryProfitView({
               onChange={(e) => void handleFileChange(e)}
               className="hidden"
             />
+            <button
+              type="button"
+              onClick={() => void handleSyncMlStock()}
+              disabled={syncingMlStock}
+              data-testid="sync-ml-stock-inventory-btn"
+              className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap shadow-sm"
+              title="Sincronizar saldo de estoque direto da API oficial do Mercado Livre (Full vs. Próprio)"
+            >
+              {syncingMlStock ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-300" />
+              ) : (
+                <span className="text-sm">📦</span>
+              )}
+              <span>Sincronizar Estoque ML</span>
+              <span className="inline-flex items-center rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/30">
+                🟢 Leitura Direta
+              </span>
+              {lastStockSyncTime && (
+                <span className="hidden sm:inline font-mono text-[11px] text-emerald-300/80">
+                  ({lastStockSyncTime})
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -1549,6 +1922,156 @@ export function InventoryProfitView({
             )}
           </div>
         </div>
+      </section>
+
+      {/* Gastos Operacionais Mensais & Impacto no Preço Ideal */}
+      <section
+        data-testid="operational-expenses-section"
+        className="glass-card rounded-2xl border border-amber-500/20 bg-slate-900/70 p-4 transition-all"
+      >
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 rounded-xl border border-amber-500/40 bg-amber-500/15 p-2.5 text-amber-300">
+              <BadgeDollarSign className="h-5 w-5 shrink-0" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-sm font-bold text-slate-100">
+                  Gastos Operacionais Mensais (Rateio no Lucro &amp; Preço Ideal)
+                </h3>
+                <span className="font-tabular inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                  Total: {formatBrl(expensesTotalMonthly)}/mês
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  ({operationalExpenses.length} item(ns))
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Embalagem, ERP, aluguel e impostos fixos são rateados proporcionalmente sobre o faturamento real 30d da conta para recalcular o Lucro Líquido Real e o Preço Ideal de cada anúncio.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setExpensePanelOpen((v) => !v)}
+            data-testid="toggle-operational-expenses-btn"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {expensePanelOpen ? 'Ocultar Gastos' : 'Gerenciar Gastos Operacionais'}
+          </button>
+        </div>
+
+        {expensePanelOpen && (
+          <div className="mt-4 space-y-3 border-t border-[#334155]/70 pt-4">
+            <form
+              onSubmit={(e) => void handleAddOperationalExpense(e)}
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-12"
+            >
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="op-expense-tipo"
+                  className="mb-1 block text-[11px] font-medium text-slate-400"
+                >
+                  Tipo de Gasto
+                </label>
+                <input
+                  id="op-expense-tipo"
+                  type="text"
+                  value={expenseFormTipo}
+                  onChange={(e) => setExpenseFormTipo(e.target.value)}
+                  placeholder="Ex.: Embalagem, Sistema ERP, Aluguel, Imposto Fixo"
+                  className="min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="op-expense-valor"
+                  className="mb-1 block text-[11px] font-medium text-slate-400"
+                >
+                  Valor Mensal (R$)
+                </label>
+                <input
+                  id="op-expense-valor"
+                  type="text"
+                  value={expenseFormValor}
+                  onChange={(e) => setExpenseFormValor(e.target.value)}
+                  placeholder="Ex.: 450,00"
+                  className="font-tabular min-h-[38px] w-full rounded-xl border border-[#334155] bg-slate-950/80 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-end sm:col-span-3">
+                <button
+                  type="submit"
+                  disabled={expenseSaving}
+                  data-testid="add-operational-expense-btn"
+                  className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+                >
+                  {expenseSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  Adicionar Gasto
+                </button>
+              </div>
+            </form>
+
+            {expenseError && (
+              <p className="text-xs font-medium text-rose-400">{expenseError}</p>
+            )}
+
+            {expensesLoading && operationalExpenses.length === 0 ? (
+              <div className="flex items-center gap-2 py-2 text-xs text-slate-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Carregando gastos operacionais...
+              </div>
+            ) : operationalExpenses.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Nenhum gasto operacional cadastrado ainda. Adicione despesas mensais acima para ratear automaticamente sobre seus anúncios.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {operationalExpenses.map((exp) => (
+                  <div
+                    key={exp.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#334155]/80 bg-slate-950/75 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-slate-100">
+                        {exp.tipoGasto}
+                      </div>
+                      <div className="font-tabular text-[11px] text-amber-300 font-bold">
+                        {formatBrl(exp.valorMensal)}/mês{' '}
+                        <span className="font-normal text-slate-500">
+                          · {exp.contaId === 'TODAS' ? 'Todas Contas' : exp.contaId}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={expenseDeletingId === exp.id}
+                      onClick={() =>
+                        void handleDeleteOperationalExpense(exp.id, exp.tipoGasto)
+                      }
+                      aria-label={`Excluir gasto ${exp.tipoGasto}`}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      {expenseDeletingId === exp.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3 w-3" />
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 5 KPIs Consolidados com Somas Exatas */}
@@ -1930,6 +2453,66 @@ export function InventoryProfitView({
           </div>
         </div>
 
+        {/* Filtros de Giro Diário & Dias de Cobertura */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-[#334155]/60 pt-3">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Cobertura &amp; Recompra (Vendas 30d):
+          </span>
+          <button
+            type="button"
+            onClick={() => setCoverageFilter('todos')}
+            className={`inline-flex min-h-[32px] items-center gap-1 rounded-xl border px-3 py-1 text-xs font-semibold transition ${
+              coverageFilter === 'todos'
+                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                : 'border-[#334155] bg-slate-900/80 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            Todos ({insights.length})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setCoverageFilter((prev) => (prev === 'urgente' ? 'todos' : 'urgente'))
+            }
+            data-testid="filter-coverage-urgente-btn"
+            className={`inline-flex min-h-[32px] items-center gap-1 rounded-xl border px-3 py-1 text-xs font-semibold transition ${
+              coverageFilter === 'urgente'
+                ? 'border-rose-400 bg-rose-500/25 text-rose-200 ring-1 ring-rose-400'
+                : 'border-rose-500/35 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+            }`}
+          >
+            🔴 Comprar Urgente (&lt; 7 dias) ({coverageCounts.urgente})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setCoverageFilter((prev) => (prev === 'atencao' ? 'todos' : 'atencao'))
+            }
+            data-testid="filter-coverage-atencao-btn"
+            className={`inline-flex min-h-[32px] items-center gap-1 rounded-xl border px-3 py-1 text-xs font-semibold transition ${
+              coverageFilter === 'atencao'
+                ? 'border-amber-400 bg-amber-500/25 text-amber-200 ring-1 ring-amber-400'
+                : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+            }`}
+          >
+            🟡 Atenção (7 a 15 dias) ({coverageCounts.atencao})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setCoverageFilter((prev) => (prev === 'parado' ? 'todos' : 'parado'))
+            }
+            data-testid="filter-coverage-parado-btn"
+            className={`inline-flex min-h-[32px] items-center gap-1 rounded-xl border px-3 py-1 text-xs font-semibold transition ${
+              coverageFilter === 'parado'
+                ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400'
+                : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
+            }`}
+          >
+            🧊 Estoque Parado (&gt; 45 dias) ({coverageCounts.parado})
+          </button>
+        </div>
+
         {/* Barra de Seleção em Massa + Limpar Toda Planilha no Topo da Lista */}
         {inventoryItems.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#334155]/70 pt-3">
@@ -2071,6 +2654,8 @@ export function InventoryProfitView({
                 setSearchTerm('');
                 setCatalogFilter('todos');
                 setAdsFilter('todos');
+                setCoverageFilter('todos');
+                setOnlyWithoutCost(false);
               }}
               className="mt-4 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
             >
@@ -2084,6 +2669,37 @@ export function InventoryProfitView({
             const { item } = row;
             const therm = getThermometerStyle(row.termometroNivel);
             const isSelected = selectedIds.has(item.id);
+
+            const covEntry = coverageByItemId.get(item.id);
+            const mlStockItem = covEntry?.mlStockItem;
+            const matchingListing = covEntry?.matchingListing;
+            const realItem = covEntry?.realItem;
+            const coverageStats = covEntry?.coverage;
+            const saldoML = covEntry?.saldoML ?? null;
+
+            const isFull = mlStockItem
+              ? mlStockItem.isFull
+              : realItem
+                ? realItem.full
+                : matchingListing
+                  ? matchingListing.full
+                  : false;
+            const fullQty = mlStockItem
+              ? mlStockItem.estoqueFull
+              : isFull && saldoML != null
+                ? saldoML
+                : 0;
+            const proprioQty = mlStockItem
+              ? mlStockItem.estoqueProprio
+              : !isFull && saldoML != null
+                ? saldoML
+                : 0;
+            const physicalUpSeller = item.estoqueAtual;
+            const hasStockDivergence =
+              saldoML != null && Math.abs(saldoML - physicalUpSeller) > 0;
+            const stockAlert =
+              saldoML === 0 ? 'esgotado' : saldoML != null && saldoML < 5 ? 'critico' : null;
+
             return (
               <article
                 key={item.id}
@@ -2297,7 +2913,7 @@ export function InventoryProfitView({
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                       <span>
-                        Estoque: {item.estoqueAtual} un. · Ref. venda:{' '}
+                        Ref. venda:{' '}
                         <strong className="font-tabular text-slate-200">
                           {formatBrl(row.precoReferencia)}
                         </strong>
@@ -2321,6 +2937,120 @@ export function InventoryProfitView({
                         />
                       </div>
                     )}
+
+                    {/* Bloco Dedicado: Saldo Total ML + Full vs Próprio + Alertas + Divergência UpSeller */}
+                    <div className="mt-2.5 rounded-lg border border-[#334155]/80 bg-slate-950/70 p-2.5 space-y-1.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-slate-400 font-medium">Saldo Total ML:</span>
+                        {saldoML != null ? (
+                          <span className="font-tabular font-bold text-slate-100">
+                            <strong className="text-white text-sm">{saldoML} un.</strong>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-500 italic">Sem vínculo ML</span>
+                        )}
+                      </div>
+
+                      {saldoML != null && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {isFull ? (
+                            <span className="inline-flex items-center gap-1 rounded border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                              ⚡ Full ({fullQty} un.)
+                              {proprioQty > 0 && (
+                                <span className="text-slate-300 font-normal">· Próprio: {proprioQty} un.</span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded border border-sky-400/40 bg-sky-400/15 px-2 py-0.5 text-[10px] font-bold text-sky-300">
+                              🏢 Depósito Próprio ({proprioQty} un.)
+                            </span>
+                          )}
+
+                          {stockAlert === 'esgotado' && (
+                            <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
+                              🔴 Esgotado (0 un.)
+                            </span>
+                          )}
+                          {stockAlert === 'critico' && (
+                            <span className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                              🟡 Estoque Crítico (&lt; 5 un.)
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="pt-1 border-t border-[#334155]/60 flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                        <span className="text-slate-400">
+                          Saldo Físico (UpSeller): <strong className="text-slate-200">{physicalUpSeller} un.</strong>
+                        </span>
+                        {hasStockDivergence ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-950/60 px-1.5 py-0.5 font-bold text-amber-300"
+                            title={`Divergência detectada: ML possui ${saldoML} un. enquanto UpSeller indica ${physicalUpSeller} un.`}
+                          >
+                            ⚠️ Divergência: ML ({saldoML} un.) vs. UpSeller ({physicalUpSeller} un.)
+                          </span>
+                        ) : saldoML != null ? (
+                          <span className="text-emerald-400 text-[10px] font-semibold">
+                            ✅ Saldo Alinhado
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {coverageStats && coverageStats.alertaCobertura !== 'sem_dados' && (
+                        <div className="pt-1.5 border-t border-[#334155]/60 space-y-1 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="text-slate-400">
+                              Giro Diário Real:{' '}
+                              <strong className="font-tabular text-slate-200">
+                                {coverageStats.giroDiarioReal.toFixed(2).replace('.', ',')} un./dia
+                              </strong>{' '}
+                              <span className="text-slate-500">
+                                ({coverageStats.vendas30d} un. / 30d)
+                              </span>
+                            </span>
+                            <span className="font-tabular font-semibold text-slate-200">
+                              {coverageStats.diasCobertura !== null
+                                ? `${coverageStats.diasCobertura.toFixed(1).replace('.', ',')} dias de cobertura`
+                                : 'Sem giro 30d'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {coverageStats.alertaCobertura === 'urgente' && (
+                              <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
+                                🔴 Comprar Urgente (&lt; 7 dias)
+                              </span>
+                            )}
+                            {coverageStats.alertaCobertura === 'atencao' && (
+                              <span className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                                🟡 Atenção (7 a 15 dias)
+                              </span>
+                            )}
+                            {coverageStats.alertaCobertura === 'parado' && (
+                              <span className="inline-flex items-center gap-1 rounded border border-cyan-500/50 bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                                🧊 Estoque Parado (&gt; 45 dias)
+                              </span>
+                            )}
+                            {coverageStats.alertaCobertura === 'saudavel' && (
+                              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                                🟢 Cobertura Saudável
+                              </span>
+                            )}
+                            {coverageStats.sugestaoRecompra30d > 0 &&
+                              (coverageStats.alertaCobertura === 'urgente' ||
+                                coverageStats.alertaCobertura === 'atencao') && (
+                                <span className="text-[10px] font-semibold text-rose-200">
+                                  Sugestão recompra (30d):{' '}
+                                  <strong className="font-tabular text-white">
+                                    +{coverageStats.sugestaoRecompra30d} un.
+                                  </strong>
+                                </span>
+                              )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-[#334155]/70 bg-slate-900/60 p-3">
@@ -2340,6 +3070,21 @@ export function InventoryProfitView({
                       Unitário: {formatBrl(row.lucroUnitarioReal)} (
                       {row.margemRealPct.toFixed(1)}% margem)
                     </div>
+                    {realItem && (realItem.preco_ideal || realItem.gastos) ? (
+                      <div className="mt-1.5 border-t border-[#334155]/60 pt-1.5 space-y-0.5 text-[11px] font-tabular">
+                        {typeof realItem.gastos === 'number' && realItem.gastos > 0 && (
+                          <div className="text-amber-300">
+                            Gasto Oper. rateado: -{formatBrl(realItem.gastos)}/un.
+                          </div>
+                        )}
+                        {typeof realItem.preco_ideal === 'number' &&
+                          realItem.preco_ideal > 0 && (
+                            <div className="text-sky-300 font-semibold">
+                              Preço Ideal p/ Meta: {formatBrl(realItem.preco_ideal)}
+                            </div>
+                          )}
+                      </div>
+                    ) : null}
                   </div>
 
                   <div className="rounded-xl border border-[#334155]/70 bg-slate-900/60 p-3">

@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Star,
   Store,
   Target,
@@ -29,12 +30,14 @@ import {
 import {
   calculatePricingBreakdown,
   detectBrazilMarketplaceFromUrl,
+  evaluateBuyBoxMatchProfitability,
   formatBrl,
   generateListingSuggestions,
   isAllowedBrazilMarketplaceUrl,
   parseNumeroBR,
   resolveMlOfficialPermalink,
   safeFetchJson,
+  type BuyBoxMatchProfitability,
   type CatalogAuditBreakdown,
   type CatalogImportMode,
   type FavoriteListingRecord,
@@ -52,11 +55,16 @@ import {
 import {
   extractMlbIdFromText,
   mapPeriodToWindowField,
+  type MlCatalogBuyBoxInfo,
+  type MlCatalogBuyBoxResponse,
   type MlItemRealMetrics,
   type MlMetricsPeriodKey,
+  type MlProfitDiagnosisResponse,
   type MlPromocaoRealItem,
   type MlPromocoesResponse,
   type MlRealMetricsResponse,
+  type MlStockSyncItem,
+  type MlStockSyncResponse,
 } from '../types/mlMetrics';
 
 export interface ListingUpdatePayload {
@@ -189,6 +197,64 @@ export function ListingsManagerView({
   >('todas');
   const [promoSearch, setPromoSearch] = useState('');
 
+  // Modal de Diagnóstico Acionável por IA Real (POST /api/ml/diagnostico-lucro)
+  const [diagnosisOpen, setDiagnosisOpen] = useState(false);
+  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
+  const [diagnosisError, setDiagnosisError] = useState('');
+  const [diagnosisTargetId, setDiagnosisTargetId] = useState('');
+  const [diagnosisData, setDiagnosisData] = useState<MlProfitDiagnosisResponse | null>(
+    null
+  );
+
+  const handleRunProfitDiagnosis = useCallback(
+    async (params: {
+      itemId: string;
+      contaId?: string;
+      precoPromocional?: number | null;
+      promocaoNome?: string | null;
+    }) => {
+      if (!authToken || !params.itemId) return;
+      setDiagnosisOpen(true);
+      setDiagnosisLoading(true);
+      setDiagnosisError('');
+      setDiagnosisTargetId(params.itemId);
+      setDiagnosisData(null);
+      try {
+        const res = await safeFetchJson<MlProfitDiagnosisResponse & { error?: string }>(
+          '/api/ml/diagnostico-lucro',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+              'Accept-Language': 'pt-BR,pt;q=0.9',
+            },
+            body: JSON.stringify({
+              itemId: params.itemId,
+              contaId: params.contaId || selectedAccountId || undefined,
+              precoPromocional: params.precoPromocional ?? undefined,
+              promocaoNome: params.promocaoNome ?? undefined,
+            }),
+          }
+        );
+        if (!res.ok || !res.data?.ok) {
+          setDiagnosisError(
+            res.data?.error ||
+              res.error ||
+              'Não foi possível gerar o diagnóstico de lucro via IA.'
+          );
+          return;
+        }
+        setDiagnosisData(res.data);
+      } catch {
+        setDiagnosisError('Erro de conexão ao consultar diagnóstico acionável por IA.');
+      } finally {
+        setDiagnosisLoading(false);
+      }
+    },
+    [authToken, selectedAccountId]
+  );
+
   const fetchRealPromotions = useCallback(
     async (forceRefresh = false) => {
       if (!authToken || !hasConnectedOAuth) {
@@ -284,10 +350,137 @@ export function ListingsManagerView({
   );
 
   const [promoFilter, setPromoFilter] = useState<'all' | 'valid_promo'>('all');
+  const [buyBoxFilter, setBuyBoxFilter] = useState<'all' | 'losing' | 'winning'>('all');
   const [onlyWithoutCost, setOnlyWithoutCost] = useState(false);
   const [selectedListingIds, setSelectedListingIds] = useState<Set<string>>(new Set());
   const [confirmBulkDeleteListings, setConfirmBulkDeleteListings] = useState(false);
   const [deletingBulkListings, setDeletingBulkListings] = useState(false);
+
+  // Monitor de Buy Box / Catálogo (GET /api/ml/buy-box -> /products/{catalog_product_id}/items)
+  const [buyBoxData, setBuyBoxData] = useState<MlCatalogBuyBoxResponse | null>(null);
+  const [buyBoxLoading, setBuyBoxLoading] = useState(false);
+
+  const fetchBuyBoxStatus = useCallback(
+    async (forceRefresh = false) => {
+      if (!authToken || !hasConnectedOAuth) return;
+      setBuyBoxLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (selectedAccountId && selectedAccountId !== 'all') {
+          params.set('contaId', selectedAccountId);
+        }
+        if (forceRefresh) params.set('refresh', '1');
+        const qs = params.toString();
+        const res = await safeFetchJson<MlCatalogBuyBoxResponse>(
+          `/api/ml/buy-box${qs ? `?${qs}` : ''}`,
+          {
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Accept-Language': 'pt-BR,pt;q=0.9',
+            },
+          }
+        );
+        if (res.ok && res.data?.ok) {
+          setBuyBoxData(res.data);
+          if (forceRefresh) {
+            setActionFeedback({
+              type: 'ok',
+              text: `Monitor de Buy Box atualizado (${res.data.totalCatalogActive} anúncios de catálogo: ${res.data.totalWinning} ganhando · ${res.data.totalLosing} perdendo).`,
+            });
+          }
+        }
+      } catch {
+        // silencioso no carregamento inicial
+      } finally {
+        setBuyBoxLoading(false);
+      }
+    },
+    [authToken, hasConnectedOAuth, selectedAccountId]
+  );
+
+  useEffect(() => {
+    if (hasConnectedOAuth && authToken) {
+      void fetchBuyBoxStatus(false);
+    } else {
+      setBuyBoxData(null);
+    }
+  }, [fetchBuyBoxStatus, hasConnectedOAuth, authToken]);
+
+  // Sincronização Direta de Estoque ML
+  const [syncingMlStock, setSyncingMlStock] = useState(false);
+  const [lastStockSyncTime, setLastStockSyncTime] = useState<string | null>(null);
+  const [mlStockItems, setMlStockItems] = useState<MlStockSyncItem[]>([]);
+
+  const mlStockLookup = useMemo(() => {
+    const map = new Map<string, MlStockSyncItem>();
+    for (const it of mlStockItems) {
+      if (it.id) map.set(it.id.toUpperCase(), it);
+      if (it.sellerSku) map.set(it.sellerSku.trim().toLowerCase(), it);
+    }
+    return map;
+  }, [mlStockItems]);
+
+  const handleSyncMlStock = useCallback(async () => {
+    if (!authToken) return;
+    setSyncingMlStock(true);
+    try {
+      const res = await safeFetchJson<MlStockSyncResponse>(
+        '/api/ml/sincronizar-estoque',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            contaId:
+              selectedAccountId && selectedAccountId !== 'all'
+                ? selectedAccountId
+                : undefined,
+          }),
+        }
+      );
+
+      if (!res.ok || !res.data?.ok) {
+        setActionFeedback({
+          type: 'error',
+          text: res.data?.error || res.error || 'Falha ao sincronizar estoque do Mercado Livre.',
+        });
+        return;
+      }
+
+      const payload = res.data;
+      setLastStockSyncTime(
+        payload.atualizadoEmBr || new Date().toLocaleTimeString('pt-BR')
+      );
+      if (Array.isArray(payload.itens)) {
+        setMlStockItems(payload.itens);
+      }
+      if (Array.isArray(payload.items) && onInventoryUpdated) {
+        onInventoryUpdated(payload.items as InventoryCostItem[]);
+      }
+      if (onRefreshMlMetrics) {
+        onRefreshMlMetrics();
+      }
+
+      setActionFeedback({
+        type: 'ok',
+        text:
+          payload.message ||
+          `Estoque sincronizado diretamente do Mercado Livre: ${payload.totalSincronizados} anúncios atualizados (${payload.totalEstoqueML} un. totais: ${payload.totalEstoqueFull} Full / ${payload.totalEstoqueProprio} Próprio).`,
+      });
+    } catch (err) {
+      setActionFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao conectar com a API de sincronização de estoque.',
+      });
+    } finally {
+      setSyncingMlStock(false);
+    }
+  }, [authToken, selectedAccountId, onInventoryUpdated, onRefreshMlMetrics]);
 
   // Edição inline de custo com lápis (✏️) em Meus Anúncios e Promoções
   const [editingCostListingId, setEditingCostListingId] = useState<string | null>(null);
@@ -628,6 +821,49 @@ export function ListingsManagerView({
 
       const isPromoValid = promoBreakdown.lucroLiquido > 0 && promoTargetMet;
 
+      const mlbClean = (mlbFromItem || item.id || '').toUpperCase();
+      const mlStock =
+        (mlbClean ? mlStockLookup.get(mlbClean) : undefined) ||
+        (item.sellerSku ? mlStockLookup.get(item.sellerSku.trim().toLowerCase()) : undefined);
+
+      const saldoTotalML = mlStock ? mlStock.estoqueTotal : item.estoqueAtual;
+      const isFullStock = mlStock ? mlStock.isFull : item.full;
+      const saldoFull = mlStock ? mlStock.estoqueFull : (isFullStock ? saldoTotalML : 0);
+      const saldoProprio = mlStock ? mlStock.estoqueProprio : (!isFullStock ? saldoTotalML : 0);
+      const alertaEstoque = mlStock
+        ? mlStock.alertaEstoque
+        : saldoTotalML === 0
+          ? 'esgotado'
+          : saldoTotalML < 5
+            ? 'critico'
+            : 'normal';
+      const upSellerStock = matchingInv ? matchingInv.estoqueAtual : null;
+      const temDivergencia =
+        matchingInv != null &&
+        item.tipo === 'Meu Anuncio' &&
+        Math.abs(saldoTotalML - matchingInv.estoqueAtual) > 0;
+      const divergenciaQtd =
+        matchingInv != null ? saldoTotalML - matchingInv.estoqueAtual : 0;
+
+      const buyBoxInfo: MlCatalogBuyBoxInfo | null =
+        item.tipo === 'Meu Anuncio' && mlbClean
+          ? buyBoxData?.byItemId?.[mlbClean] ?? null
+          : null;
+      const buyBoxMatchProfit: BuyBoxMatchProfitability | null =
+        buyBoxInfo &&
+        buyBoxInfo.status === 'perdendo' &&
+        buyBoxInfo.leaderPrice > 0
+          ? evaluateBuyBoxMatchProfitability({
+              leaderPrice: buyBoxInfo.leaderPrice,
+              meuCusto: custo,
+              impostoPct: imposto,
+              comissaoPct: comissao,
+              taxaFixaAtual: taxaFixa,
+              freteEstimadoAtual: frete,
+              profitTarget,
+            })
+          : null;
+
       return {
         ...item,
         resolvedCusto: custo,
@@ -645,14 +881,34 @@ export function ListingsManagerView({
         promocaoNome: String(item.promocaoNome || ''),
         descontoPct: Number(item.descontoPct) || 0,
         realMetrics: realMatch,
+        saldoTotalML,
+        saldoFull,
+        saldoProprio,
+        isFullStock,
+        alertaEstoque,
+        upSellerStock,
+        temDivergencia,
+        divergenciaQtd,
+        buyBoxInfo,
+        buyBoxMatchProfit,
       };
     });
-  }, [filteredListings, inventoryItems, profitTarget, realItemLookup]);
+  }, [filteredListings, inventoryItems, profitTarget, realItemLookup, mlStockLookup, buyBoxData]);
 
   const semCustoListingsCount = useMemo(() => {
     return listingsWithPromoAnalysis.filter(
       (l) => l.tipo === 'Meu Anuncio' && (!l.resolvedCusto || l.resolvedCusto <= 0)
     ).length;
+  }, [listingsWithPromoAnalysis]);
+
+  const buyBoxCounts = useMemo(() => {
+    let winning = 0;
+    let losing = 0;
+    for (const l of listingsWithPromoAnalysis) {
+      if (l.buyBoxInfo?.status === 'ganhando') winning++;
+      else if (l.buyBoxInfo?.status === 'perdendo') losing++;
+    }
+    return { winning, losing };
   }, [listingsWithPromoAnalysis]);
 
   const finalFilteredListings = useMemo(() => {
@@ -662,13 +918,18 @@ export function ListingsManagerView({
         (l) => (l.isActivePromo || l.isEligiblePromo) && l.isPromoValid
       );
     }
+    if (buyBoxFilter === 'losing') {
+      result = result.filter((l) => l.buyBoxInfo?.status === 'perdendo');
+    } else if (buyBoxFilter === 'winning') {
+      result = result.filter((l) => l.buyBoxInfo?.status === 'ganhando');
+    }
     if (onlyWithoutCost) {
       result = result.filter(
         (l) => l.tipo === 'Meu Anuncio' && (!l.resolvedCusto || l.resolvedCusto <= 0)
       );
     }
     return result;
-  }, [listingsWithPromoAnalysis, promoFilter, onlyWithoutCost]);
+  }, [listingsWithPromoAnalysis, promoFilter, buyBoxFilter, onlyWithoutCost]);
 
   const allVisibleSelected =
     finalFilteredListings.length > 0 &&
@@ -979,6 +1240,31 @@ export function ListingsManagerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {hasConnectedOAuth && (
+            <button
+              type="button"
+              onClick={() => void handleSyncMlStock()}
+              disabled={syncingMlStock}
+              data-testid="sync-ml-stock-manager-btn"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap shrink-0 shadow-sm"
+              title="Sincronizar saldo de estoque direto da API oficial do Mercado Livre (Full vs. Próprio)"
+            >
+              {syncingMlStock ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-300" />
+              ) : (
+                <span>📦</span>
+              )}
+              <span>Sincronizar Estoque ML</span>
+              <span className="inline-flex items-center rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/30">
+                🟢 Leitura Direta
+              </span>
+              {lastStockSyncTime && (
+                <span className="hidden sm:inline font-mono text-[10px] text-emerald-300/80">
+                  ({lastStockSyncTime})
+                </span>
+              )}
+            </button>
+          )}
           {!hasConnectedOAuth && (
             <button
               type="button"
@@ -1009,8 +1295,10 @@ export function ListingsManagerView({
         const allPromos: MlPromocaoRealItem[] = promosData?.promocoes || [];
         const qPromo = promoSearch.trim().toLowerCase();
         const visiblePromos = allPromos.filter((p) => {
-          if (promoStatusFilter === 'lucrativa' && p.classificacao !== 'lucrativa') return false;
-          if (promoStatusFilter === 'prejuizo' && p.classificacao !== 'prejuizo') return false;
+          const isPrejuizoOuAbaixo =
+            Boolean(p.em_prejuizo) || p.classificacao === 'prejuizo';
+          if (promoStatusFilter === 'lucrativa' && (p.classificacao !== 'lucrativa' || p.em_prejuizo)) return false;
+          if (promoStatusFilter === 'prejuizo' && !isPrejuizoOuAbaixo) return false;
           if (promoStatusFilter === 'ativas' && p.status !== 'started') return false;
           if (promoStatusFilter === 'elegiveis' && p.status === 'started') return false;
           if (promoStatusFilter === 'sem_custo' && p.status_custo !== 'Sem Custo') return false;
@@ -1025,8 +1313,11 @@ export function ListingsManagerView({
 
         const totalAtivas = promosData?.resumo?.totalAtivas ?? allPromos.filter((p) => p.status === 'started').length;
         const totalElegiveis = promosData?.resumo?.totalElegiveis ?? allPromos.filter((p) => p.status !== 'started').length;
-        const totalLucroPos = promosData?.resumo?.totalLucroPositivo ?? allPromos.filter((p) => p.classificacao === 'lucrativa').length;
-        const totalPrejuizo = promosData?.resumo?.totalPrejuizo ?? allPromos.filter((p) => p.classificacao === 'prejuizo').length;
+        const totalLucroPos = promosData?.resumo?.totalLucroPositivo ?? allPromos.filter((p) => p.classificacao === 'lucrativa' && !p.em_prejuizo).length;
+        const totalPrejuizo =
+          promosData?.resumo?.totalEmPrejuizoOuAbaixoMeta ??
+          promosData?.resumo?.totalPrejuizo ??
+          allPromos.filter((p) => Boolean(p.em_prejuizo) || p.classificacao === 'prejuizo').length;
         const totalSemCusto = promosData?.resumo?.totalSemCusto ?? allPromos.filter((p) => p.status_custo === 'Sem Custo').length;
 
         return (
@@ -1040,11 +1331,16 @@ export function ListingsManagerView({
                     </h2>
                     <DataOriginBadge
                       origin="leitura_direta"
-                      detail="API /seller-promotions"
+                      detail="API /seller-promotions + Vitrine"
                     />
                   </div>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Cruzamento direto de campanhas ativas e elegíveis com tarifa ML, frete e custo real do UpSeller por SKU.
+                    Leitura direta por anúncio e vitrine com desconto de tarifa ML, frete, custo real UpSeller e rateio de gastos operacionais
+                    {typeof promosData?.gastosMensaisTotais === 'number' &&
+                    promosData.gastosMensaisTotais > 0
+                      ? ` (${formatBrl(promosData.gastosMensaisTotais)}/mês)`
+                      : ''}
+                    .
                   </p>
                 </div>
 
@@ -1282,6 +1578,11 @@ export function ListingsManagerView({
                                 <div className="text-[11px] text-slate-400">
                                   Frete: {formatBrl(promo.frete)} · Imp: {formatBrl(promo.imposto_valor)}
                                 </div>
+                                {typeof promo.gastos === 'number' && promo.gastos > 0 && (
+                                  <div className="text-[11px] text-amber-300">
+                                    Gastos: {formatBrl(promo.gastos)}/un.
+                                  </div>
+                                )}
                               </td>
 
                               <td className="px-3 py-3 text-right whitespace-nowrap">
@@ -1367,9 +1668,11 @@ export function ListingsManagerView({
                                   <div>
                                     <div
                                       className={`text-sm font-bold ${
-                                        promo.lucro_liquido > 0
+                                        promo.lucro_liquido > 0 && !promo.em_prejuizo
                                           ? 'text-emerald-400'
-                                          : 'text-rose-400'
+                                          : promo.lucro_liquido > 0
+                                            ? 'text-amber-300'
+                                            : 'text-rose-400'
                                       }`}
                                     >
                                       {formatBrl(promo.lucro_liquido)}
@@ -1377,6 +1680,12 @@ export function ListingsManagerView({
                                     <div className="text-[11px] text-slate-400">
                                       Margem: {(promo.margem_real ?? 0).toFixed(1)}%
                                     </div>
+                                    {typeof promo.preco_ideal === 'number' &&
+                                      promo.preco_ideal > 0 && (
+                                        <div className="text-[11px] font-semibold text-sky-300">
+                                          Ideal: {formatBrl(promo.preco_ideal)}
+                                        </div>
+                                      )}
                                   </div>
                                 ) : (
                                   <span className="font-sans text-[11px] text-slate-500">
@@ -1401,32 +1710,55 @@ export function ListingsManagerView({
 
                                   <span
                                     className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-                                      promo.classificacao === 'lucrativa'
-                                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                                        : promo.classificacao === 'prejuizo'
+                                      promo.status_custo === 'Sem Custo'
+                                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                        : promo.lucro_liquido !== null && promo.lucro_liquido <= 0
                                           ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
-                                          : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                          : promo.em_prejuizo
+                                            ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                                     }`}
                                   >
-                                    {promo.classificacao === 'lucrativa'
-                                      ? '🟢 Válida com Lucro'
-                                      : promo.classificacao === 'prejuizo'
-                                        ? '🔴 Não Dá Lucro — Risco de Prejuízo'
-                                        : '⚠️ Cadastrar Custo'}
+                                    {promo.status_custo === 'Sem Custo'
+                                      ? '⚠️ Cadastrar Custo'
+                                      : promo.lucro_liquido !== null && promo.lucro_liquido <= 0
+                                        ? '🔴 Em Prejuízo'
+                                        : promo.em_prejuizo
+                                          ? `🟠 Abaixo da Meta${promo.meta_lucro_label ? ` (${promo.meta_lucro_label})` : ''}`
+                                          : '🟢 Válida com Lucro'}
                                   </span>
                                 </div>
                               </td>
 
                               <td className="py-3 pl-3 pr-4 text-right font-sans whitespace-nowrap">
-                                <a
-                                  href={safeLink}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  data-testid={`promo-open-listing-${promo.itemId}`}
-                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20"
-                                >
-                                  Abrir Anúncio ↗
-                                </a>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleRunProfitDiagnosis({
+                                        itemId: promo.itemId,
+                                        contaId: promo.contaId,
+                                        precoPromocional: promo.deal_price,
+                                        promocaoNome: promo.promocaoNome,
+                                      })
+                                    }
+                                    data-testid={`promo-ai-diagnosis-${promo.itemId}`}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-amber-400/45 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                                    title="Gerar diagnóstico acionável com Gemini 3.5 Flash Lite"
+                                  >
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    Diagnóstico IA
+                                  </button>
+                                  <a
+                                    href={safeLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid={`promo-open-listing-${promo.itemId}`}
+                                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20"
+                                  >
+                                    Abrir Anúncio ↗
+                                  </a>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1862,6 +2194,53 @@ export function ListingsManagerView({
                   <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
                   ⚠️ Apenas Sem Custo ({semCustoListingsCount})
                 </button>
+
+                {hasConnectedOAuth && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBuyBoxFilter((prev) => (prev === 'losing' ? 'all' : 'losing'))
+                      }
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                        buyBoxFilter === 'losing'
+                          ? 'border-rose-400 bg-rose-500/25 text-rose-200 ring-1 ring-rose-400'
+                          : 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+                      }`}
+                    >
+                      ⚠️ Perdendo Buy Box ({buyBoxCounts.losing})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBuyBoxFilter((prev) => (prev === 'winning' ? 'all' : 'winning'))
+                      }
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                        buyBoxFilter === 'winning'
+                          ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400'
+                          : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      🏆 Ganhando Buy Box ({buyBoxCounts.winning})
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={buyBoxLoading}
+                      onClick={() => void fetchBuyBoxStatus(true)}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap"
+                      title="Consultar vencedor atual do Buy Box nos catálogos ativos via API ML"
+                    >
+                      {buyBoxLoading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trophy className="h-3.5 w-3.5 text-amber-300" />
+                      )}
+                      {buyBoxLoading ? 'Lendo Buy Box...' : 'Atualizar Buy Box'}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -2279,6 +2658,73 @@ export function ListingsManagerView({
                                 </div>
                               </div>
                             )}
+
+                            {/* Monitor de Buy Box / Catálogo */}
+                            {item.buyBoxInfo && item.buyBoxInfo.status === 'ganhando' && (
+                              <div className="mt-2 rounded-lg border border-emerald-500/45 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+                                <div className="font-bold text-emerald-300">
+                                  🏆 Ganhando Buy Box
+                                </div>
+                                <div className="mt-0.5 font-tabular text-slate-300">
+                                  {item.buyBoxInfo.secondPlacePrice != null ? (
+                                    item.buyBoxInfo.priceDiffToSecond != null &&
+                                    item.buyBoxInfo.priceDiffToSecond > 0 ? (
+                                      <>
+                                        2º colocado: <strong>{formatBrl(item.buyBoxInfo.secondPlacePrice)}</strong>{' '}
+                                        <span className="text-emerald-300">
+                                          (+{formatBrl(item.buyBoxInfo.priceDiffToSecond)} de vantagem)
+                                        </span>
+                                      </>
+                                    ) : item.buyBoxInfo.priceDiffToSecond != null &&
+                                      item.buyBoxInfo.priceDiffToSecond < 0 ? (
+                                      <>
+                                        2º colocado: <strong>{formatBrl(item.buyBoxInfo.secondPlacePrice)}</strong>{' '}
+                                        <span className="text-sky-300">
+                                          ({formatBrl(Math.abs(item.buyBoxInfo.priceDiffToSecond))} acima, vencendo por entrega/reputação)
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        2º colocado empatado em{' '}
+                                        <strong>{formatBrl(item.buyBoxInfo.secondPlacePrice)}</strong>
+                                      </>
+                                    )
+                                  ) : (
+                                    'Única oferta ativa no catálogo'
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {item.buyBoxInfo && item.buyBoxInfo.status === 'perdendo' && (
+                              <div className="mt-2 rounded-lg border border-rose-500/45 bg-rose-500/10 px-2.5 py-1.5 text-[11px]">
+                                <div className="font-bold text-rose-300">
+                                  ⚠️ Perdendo Buy Box · Líder: {formatBrl(item.buyBoxInfo.leaderPrice)}
+                                </div>
+                                {item.buyBoxMatchProfit ? (
+                                  <div className="mt-0.5 font-tabular">
+                                    {!item.buyBoxMatchProfit.hasCost ? (
+                                      <span className="text-amber-300">
+                                        Cadastre o custo para simular se cobrir {formatBrl(item.buyBoxInfo.leaderPrice)} atinge a Meta
+                                      </span>
+                                    ) : item.buyBoxMatchProfit.lucroPositivo &&
+                                      item.buyBoxMatchProfit.atingeMeta ? (
+                                      <span className="text-emerald-300 font-semibold">
+                                        ✅ Cobrir mantém lucro positivo ({formatBrl(item.buyBoxMatchProfit.lucroLiquido)} · {item.buyBoxMatchProfit.margemPct.toFixed(1)}%) acima da Meta ({item.buyBoxMatchProfit.metaLabel})
+                                      </span>
+                                    ) : item.buyBoxMatchProfit.lucroPositivo ? (
+                                      <span className="text-amber-300 font-semibold">
+                                        🟡 Cobrir dá lucro ({formatBrl(item.buyBoxMatchProfit.lucroLiquido)} · {item.buyBoxMatchProfit.margemPct.toFixed(1)}%), mas abaixo da Meta ({item.buyBoxMatchProfit.metaLabel})
+                                      </span>
+                                    ) : (
+                                      <span className="text-rose-300 font-semibold">
+                                        🔴 Cobrir {formatBrl(item.buyBoxInfo.leaderPrice)} gera prejuízo ({formatBrl(item.buyBoxMatchProfit.lucroLiquido)})
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : null}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-3 align-top">
                             <span
@@ -2406,6 +2852,20 @@ export function ListingsManagerView({
                                 >
                                   Atual: {formatBrl(breakdown.lucroLiquido)} ({breakdown.margemPct.toFixed(1)}%)
                                 </div>
+                                {item.realMetrics &&
+                                  typeof item.realMetrics.gastos === 'number' &&
+                                  item.realMetrics.gastos > 0 && (
+                                    <div className="text-[10px] text-amber-300">
+                                      Gastos: -{formatBrl(item.realMetrics.gastos)}/un.
+                                    </div>
+                                  )}
+                                {item.realMetrics &&
+                                  typeof item.realMetrics.preco_ideal === 'number' &&
+                                  item.realMetrics.preco_ideal > 0 && (
+                                    <div className="text-[10px] font-semibold text-sky-300">
+                                      Ideal p/ Meta: {formatBrl(item.realMetrics.preco_ideal)}
+                                    </div>
+                                  )}
                                 {item.hasPromo && (
                                   <div
                                     className={`text-[11px] font-bold ${
@@ -2425,13 +2885,51 @@ export function ListingsManagerView({
                             )}
                           </td>
                           <td className="font-tabular px-3 py-3 text-center align-top">
-                            <span
-                              className={`font-semibold ${
-                                item.estoqueAtual <= 5 ? 'text-rose-400' : 'text-slate-100'
-                              }`}
-                            >
-                              {item.estoqueAtual} un.
-                            </span>
+                            <div className="inline-flex flex-col items-center gap-1">
+                              <span
+                                className={`text-xs font-bold ${
+                                  item.saldoTotalML === 0
+                                    ? 'text-rose-400'
+                                    : item.saldoTotalML < 5
+                                      ? 'text-amber-300'
+                                      : 'text-slate-100'
+                                }`}
+                              >
+                                {item.saldoTotalML} un.
+                              </span>
+
+                              <div className="flex flex-wrap items-center justify-center gap-1">
+                                {item.isFullStock ? (
+                                  <span className="inline-flex items-center rounded border border-amber-400/40 bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                    ⚡ Full ({item.saldoFull} un.)
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center rounded border border-sky-400/40 bg-sky-400/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                                    🏢 Próprio ({item.saldoProprio} un.)
+                                  </span>
+                                )}
+
+                                {item.alertaEstoque === 'esgotado' && (
+                                  <span className="inline-flex items-center rounded border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                                    🔴 Esgotado
+                                  </span>
+                                )}
+                                {item.alertaEstoque === 'critico' && (
+                                  <span className="inline-flex items-center rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                    🟡 Crítico
+                                  </span>
+                                )}
+                              </div>
+
+                              {item.temDivergencia && (
+                                <span
+                                  className="mt-0.5 inline-flex items-center rounded border border-amber-500/50 bg-amber-950/70 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 whitespace-nowrap"
+                                  title={`Divergência: ML possui ${item.saldoTotalML} un. enquanto o UpSeller tem ${item.upSellerStock} un.`}
+                                >
+                                  ⚠️ UpSeller: {item.upSellerStock} un.
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="font-tabular px-3 py-3 text-center align-top">
                             {item.realMetrics ? (
@@ -2464,6 +2962,33 @@ export function ListingsManagerView({
                           </td>
                           <td className="py-3 pl-3 pr-4 text-right align-top">
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              {item.tipo === 'Meu Anuncio' &&
+                                (item.realMetrics?.itemId ||
+                                  extractMlbIdFromText(item.url) ||
+                                  extractMlbIdFromText(item.id)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleRunProfitDiagnosis({
+                                        itemId:
+                                          item.realMetrics?.itemId ||
+                                          extractMlbIdFromText(item.url) ||
+                                          extractMlbIdFromText(item.id) ||
+                                          item.id,
+                                        contaId: item.realMetrics?.contaId || selectedAccountId,
+                                        precoPromocional: item.hasPromo
+                                          ? item.precoPromocional
+                                          : null,
+                                        promocaoNome: item.promocaoNome || null,
+                                      })
+                                    }
+                                    data-testid={`listing-ai-diagnosis-${item.id}`}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2 py-1 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                                    title="Gerar diagnóstico acionável de lucro com IA (Gemini 3.5 Flash Lite)"
+                                  >
+                                    <Sparkles className="h-3 w-3" />
+                                  </button>
+                                )}
                               {item.realMetrics && onOpenInRescue && (
                                 <button
                                   type="button"
@@ -2724,18 +3249,52 @@ export function ListingsManagerView({
                               )}
                             </>
                           )}
-                          <span>
-                            Estoque:{' '}
-                            <strong
-                              className={
-                                item.estoqueAtual <= 5
-                                  ? 'text-rose-400'
-                                  : 'text-slate-100'
-                              }
-                            >
-                              {item.estoqueAtual} un.
-                            </strong>
-                          </span>
+                          <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-[#334155]/60 bg-slate-900/60 px-2 py-1">
+                            <span>
+                              Estoque ML:{' '}
+                              <strong
+                                className={
+                                  item.saldoTotalML === 0
+                                    ? 'text-rose-400 font-bold'
+                                    : item.saldoTotalML < 5
+                                      ? 'text-amber-300 font-bold'
+                                      : 'text-slate-100 font-bold'
+                                }
+                              >
+                                {item.saldoTotalML} un.
+                              </strong>
+                            </span>
+
+                            {item.isFullStock ? (
+                              <span className="inline-flex items-center rounded border border-amber-400/40 bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                ⚡ Full ({item.saldoFull} un.)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded border border-sky-400/40 bg-sky-400/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                                🏢 Próprio ({item.saldoProprio} un.)
+                              </span>
+                            )}
+
+                            {item.alertaEstoque === 'esgotado' && (
+                              <span className="inline-flex items-center rounded border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                                🔴 Esgotado
+                              </span>
+                            )}
+                            {item.alertaEstoque === 'critico' && (
+                              <span className="inline-flex items-center rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                🟡 Crítico
+                              </span>
+                            )}
+
+                            {item.temDivergencia && (
+                              <span
+                                className="inline-flex items-center rounded border border-amber-500/50 bg-amber-950/70 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
+                                title={`Divergência: ML possui ${item.saldoTotalML} un. enquanto o UpSeller tem ${item.upSellerStock} un.`}
+                              >
+                                ⚠️ Divergência: ML ({item.saldoTotalML} un.) vs. UpSeller ({item.upSellerStock} un.)
+                              </span>
+                            )}
+                          </div>
                           {item.realMetrics ? (
                             <>
                               <span>
@@ -2766,6 +3325,65 @@ export function ListingsManagerView({
                             </span>
                           )}
                         </div>
+
+                        {item.buyBoxInfo && (
+                          <div
+                            className={`mt-2.5 rounded-xl border px-3 py-2 text-xs ${
+                              item.buyBoxInfo.status === 'ganhando'
+                                ? 'border-emerald-500/45 bg-emerald-500/10'
+                                : item.buyBoxInfo.status === 'perdendo'
+                                  ? 'border-rose-500/45 bg-rose-500/10'
+                                  : 'border-[#334155]/70 bg-slate-900/50'
+                            }`}
+                          >
+                            {item.buyBoxInfo.status === 'ganhando' ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-emerald-300">
+                                  🏆 Ganhando Buy Box
+                                </span>
+                                <span className="font-tabular text-slate-200">
+                                  {item.buyBoxInfo.secondPlacePrice != null
+                                    ? `2º colocado: ${formatBrl(item.buyBoxInfo.secondPlacePrice)} (diferença de ${formatBrl(Math.abs(item.buyBoxInfo.priceDiffToSecond ?? 0))})`
+                                    : 'Única oferta ativa no catálogo'}
+                                </span>
+                              </div>
+                            ) : item.buyBoxInfo.status === 'perdendo' ? (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-rose-300">
+                                    ⚠️ Perdendo Buy Box · Líder atual: {formatBrl(item.buyBoxInfo.leaderPrice)}
+                                  </span>
+                                </div>
+                                {item.buyBoxMatchProfit && (
+                                  <div className="font-tabular text-[11px]">
+                                    {!item.buyBoxMatchProfit.hasCost ? (
+                                      <span className="text-amber-300">
+                                        Cadastre o custo para validar lucro e Meta de Lucro ao cobrir {formatBrl(item.buyBoxInfo.leaderPrice)}
+                                      </span>
+                                    ) : item.buyBoxMatchProfit.lucroPositivo &&
+                                      item.buyBoxMatchProfit.atingeMeta ? (
+                                      <span className="text-emerald-300 font-semibold">
+                                        ✅ Cobrir mantém lucro líquido positivo ({formatBrl(item.buyBoxMatchProfit.lucroLiquido)} · {item.buyBoxMatchProfit.margemPct.toFixed(1)}%) e acima da Meta ({item.buyBoxMatchProfit.metaLabel})
+                                      </span>
+                                    ) : item.buyBoxMatchProfit.lucroPositivo ? (
+                                      <span className="text-amber-300 font-semibold">
+                                        🟡 Cobrir gera lucro ({formatBrl(item.buyBoxMatchProfit.lucroLiquido)} · {item.buyBoxMatchProfit.margemPct.toFixed(1)}%), abaixo da Meta ({item.buyBoxMatchProfit.metaLabel})
+                                      </span>
+                                    ) : (
+                                      <span className="text-rose-300 font-semibold">
+                                        🔴 Cobrir {formatBrl(item.buyBoxInfo.leaderPrice)} gera prejuízo ({formatBrl(item.buyBoxMatchProfit.lucroLiquido)})
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">
+                                Catálogo sem ofertas comparáveis no momento
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         {item.realMetrics && (
                           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#334155]/70 bg-slate-900/50 px-3 py-2">
@@ -2851,6 +3469,32 @@ export function ListingsManagerView({
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {item.tipo === 'Meu Anuncio' &&
+                          (item.realMetrics?.itemId ||
+                            extractMlbIdFromText(item.url) ||
+                            extractMlbIdFromText(item.id)) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleRunProfitDiagnosis({
+                                  itemId:
+                                    item.realMetrics?.itemId ||
+                                    extractMlbIdFromText(item.url) ||
+                                    extractMlbIdFromText(item.id) ||
+                                    item.id,
+                                  contaId: item.realMetrics?.contaId || selectedAccountId,
+                                  precoPromocional: item.hasPromo
+                                    ? item.precoPromocional
+                                    : null,
+                                  promocaoNome: item.promocaoNome || null,
+                                })
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 whitespace-nowrap shrink-0"
+                            >
+                              <Sparkles className="h-3.5 w-3.5" />
+                              Diagnóstico IA
+                            </button>
+                          )}
                         {item.realMetrics && onOpenInRescue && (
                           <button
                             type="button"
@@ -3354,6 +3998,178 @@ export function ListingsManagerView({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Diagnóstico Acionável de Lucro via IA Real (gemini-3.5-flash-lite) */}
+      {diagnosisOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-ai-profit-diagnosis-title"
+          data-testid="ai-profit-diagnosis-modal"
+        >
+          <div className="glass-card max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-amber-500/35 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[#334155]/80 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl border border-amber-400/45 bg-amber-500/15 p-2 text-amber-300">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2
+                    id="modal-ai-profit-diagnosis-title"
+                    className="font-display text-base font-bold text-slate-100"
+                  >
+                    Diagnóstico Acionável de Lucro (IA Real)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Anúncio {diagnosisTargetId} · Análise exclusiva com números reais OAuth, UpSeller e Gastos
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiagnosisOpen(false)}
+                aria-label="Fechar diagnóstico"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {diagnosisLoading ? (
+              <div className="flex flex-col items-center justify-center gap-3 py-10 text-xs text-slate-300">
+                <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+                <span>
+                  Lendo métricas oficiais do Mercado Livre e consultando gemini-3.5-flash-lite...
+                </span>
+              </div>
+            ) : diagnosisError ? (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200">
+                {diagnosisError}
+              </div>
+            ) : diagnosisData ? (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-200">
+                      <Lightbulb className="h-3.5 w-3.5" />
+                      {diagnosisData.recomendacao.tipoAcao.replace(/_/g, ' ').toUpperCase()}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      Modelo: {diagnosisData.modelUsed}
+                    </span>
+                  </div>
+                  <div className="text-sm font-bold text-white">
+                    {diagnosisData.recomendacao.acaoPrincipal}
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-200">
+                    {diagnosisData.recomendacao.diagnosticoCurto}
+                  </p>
+                  {diagnosisData.recomendacao.precoSugerido !== null && (
+                    <div className="font-tabular pt-1 text-xs font-bold text-sky-300">
+                      Preço Sugerido pela IA: {formatBrl(diagnosisData.recomendacao.precoSugerido)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 font-tabular text-xs">
+                  <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-2.5">
+                    <div className="text-[10px] text-slate-400">Preço Atual / Promo</div>
+                    <div className="mt-0.5 font-bold text-slate-100">
+                      {formatBrl(
+                        diagnosisData.dadosReais.precoPromocional ??
+                          diagnosisData.dadosReais.precoAtual
+                      )}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-2.5">
+                    <div className="text-[10px] text-slate-400">Custo + Gastos Rateio</div>
+                    <div className="mt-0.5 font-bold text-slate-100">
+                      {diagnosisData.dadosReais.custoUpSeller !== null
+                        ? formatBrl(diagnosisData.dadosReais.custoUpSeller)
+                        : 'Sem custo'}{' '}
+                      {diagnosisData.dadosReais.gastoOperacionalRateado > 0 && (
+                        <span className="text-amber-300 font-normal">
+                          (+{formatBrl(diagnosisData.dadosReais.gastoOperacionalRateado)})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-2.5">
+                    <div className="text-[10px] text-slate-400">Lucro Real (c/ Gastos)</div>
+                    <div
+                      className={`mt-0.5 font-bold ${
+                        (diagnosisData.dadosReais.lucroLiquidoPromocao ??
+                          diagnosisData.dadosReais.lucroLiquidoAtual ??
+                          0) > 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {diagnosisData.dadosReais.lucroLiquidoPromocao !== null
+                        ? formatBrl(diagnosisData.dadosReais.lucroLiquidoPromocao)
+                        : diagnosisData.dadosReais.lucroLiquidoAtual !== null
+                          ? formatBrl(diagnosisData.dadosReais.lucroLiquidoAtual)
+                          : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-2.5">
+                    <div className="text-[10px] text-slate-400">
+                      Preço Ideal ({diagnosisData.dadosReais.metaLucroLabel})
+                    </div>
+                    <div className="mt-0.5 font-bold text-sky-300">
+                      {diagnosisData.dadosReais.precoIdealParaMeta !== null &&
+                      diagnosisData.dadosReais.precoIdealParaMeta > 0
+                        ? formatBrl(diagnosisData.dadosReais.precoIdealParaMeta)
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {diagnosisData.recomendacao.passosPraticos.length > 0 && (
+                  <div className="rounded-xl border border-[#334155]/80 bg-slate-900/60 p-4 space-y-2">
+                    <h3 className="text-xs font-bold text-slate-200">
+                      Passos Práticos Recomendados
+                    </h3>
+                    <ul className="space-y-1.5 text-xs text-slate-300">
+                      {diagnosisData.recomendacao.passosPraticos.map((passo, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="font-mono font-bold text-amber-300">
+                            {idx + 1}.
+                          </span>
+                          <span>{passo}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {diagnosisData.recomendacao.impactoEstimado && (
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+                    <strong className="text-sky-100">Impacto Esperado:</strong>{' '}
+                    {diagnosisData.recomendacao.impactoEstimado}
+                  </div>
+                )}
+
+                <div className="font-tabular flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 border-t border-[#334155]/70 pt-3">
+                  <span>
+                    30d Reais: {diagnosisData.dadosReais.vendasReais30d} vendas ·{' '}
+                    {diagnosisData.dadosReais.visitasReais30d.toLocaleString('pt-BR')} visitas (
+                    {diagnosisData.dadosReais.taxaConversao30dPct.toFixed(2)}% conv.)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDiagnosisOpen(false)}
+                    className="rounded-xl border border-[#334155] px-4 py-1.5 text-xs font-semibold text-slate-200 hover:border-sky-400 hover:text-white"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       )}

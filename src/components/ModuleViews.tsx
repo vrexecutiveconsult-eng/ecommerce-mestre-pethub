@@ -8,22 +8,23 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Pencil,
   RefreshCw,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Store,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   AdFactoryQualityScoreBreakdown,
   AdFactoryStrategyOutput,
   AdRescueDiagnosisResult,
-  analyzeListingDiagnostic,
   BRAZIL_AI_SYSTEM_INSTRUCTION,
   buildComparativeRows,
-  buildFallbackAdRescueDiagnosis,
   buildHourlyBattleSeries,
   calculateAdFactoryQualityScore,
   calculateKpis,
@@ -62,6 +63,7 @@ import {
   RadarPlatformTab,
   RadarSentimentAnalysis,
   safeFetchJson,
+  savePriceBandRules,
   truncateSeoTitle60,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
@@ -327,13 +329,18 @@ export function ComparativeAlertsView({
   priceAlerts?: PriceAlertNotification[];
 }) {
   const [search, setSearch] = useState('');
-  const [filterAlert, setFilterAlert] = useState<'todos' | 'alertas'>('todos');
+  const [filterAlert, setFilterAlert] = useState<'todos' | 'alertas' | 'personalizados'>('todos');
   const [preferences, setPreferences] = useState<MonitoringPreferences>(() =>
     loadMonitoringPreferences()
   );
   const [internalBandRules, setInternalBandRules] = useState<
     Record<string, PriceBandRule>
   >(() => loadPriceBandRules());
+  const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
+  const [inlineMinPrice, setInlineMinPrice] = useState('');
+  const [inlineMaxPrice, setInlineMaxPrice] = useState('');
+  const [inlineCriticalStock, setInlineCriticalStock] = useState('');
+  const [inlineError, setInlineError] = useState('');
 
   const activeBandRules = externalBandRules ?? internalBandRules;
   const handleUpdateBandRules = onSavePriceBandRules ?? setInternalBandRules;
@@ -341,9 +348,16 @@ export function ComparativeAlertsView({
   const activePriceAlerts =
     externalPriceAlerts ?? evaluatePriceAlerts(listings, activeBandRules);
 
-  const allComparativeRows = buildComparativeRows(listings, preferences);
+  const allComparativeRows = buildComparativeRows(
+    listings,
+    preferences,
+    activeBandRules
+  );
   const activeAlertsCount = allComparativeRows.filter(
     (row) => row.alertaNivel !== 'estavel'
+  ).length;
+  const customRulesCount = allComparativeRows.filter(
+    (row) => row.hasCustomRule
   ).length;
 
   const rows = allComparativeRows.filter((row) => {
@@ -351,23 +365,82 @@ export function ComparativeAlertsView({
       .toLowerCase()
       .includes(search.trim().toLowerCase());
     const matchesFilter =
-      filterAlert === 'todos' || row.alertaNivel !== 'estavel';
+      filterAlert === 'todos' ||
+      (filterAlert === 'alertas' && row.alertaNivel !== 'estavel') ||
+      (filterAlert === 'personalizados' && Boolean(row.hasCustomRule));
     return matchesSearch && matchesFilter;
   });
 
-  if (listings.length === 0) {
-    return (
-      <div className="glass-card rounded-2xl p-10 text-center">
-        <h2 className="font-display text-lg font-semibold text-slate-100">
-          Nenhum anúncio configurado para comparação
-        </h2>
-        <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-400">
-          Adicione seu anúncio e os links concorrentes (.com.br) para ativar a
-          comparação automática de preço, estoque e Buy Box.
-        </p>
-      </div>
+  const openInlineRuleEditor = (row: (typeof allComparativeRows)[number]) => {
+    setEditingGroupKey(row.grupoProduto);
+    setInlineMinPrice(row.customMinPrice != null ? String(row.customMinPrice) : '');
+    setInlineMaxPrice(row.customMaxPrice != null ? String(row.customMaxPrice) : '');
+    setInlineCriticalStock(
+      row.customCriticalStock != null ? String(row.customCriticalStock) : ''
     );
-  }
+    setInlineError('');
+  };
+
+  const handleSaveInlineRule = (row: (typeof allComparativeRows)[number]) => {
+    const targetListingId =
+      row.meuListingId ||
+      listings.find((l) => l.grupoProduto === row.grupoProduto)?.id;
+    if (!targetListingId) return;
+
+    const minNum = inlineMinPrice.trim() ? Number(inlineMinPrice) : null;
+    const maxNum = inlineMaxPrice.trim() ? Number(inlineMaxPrice) : null;
+    const stockNum = inlineCriticalStock.trim()
+      ? Number(inlineCriticalStock)
+      : null;
+
+    if (minNum !== null && (!Number.isFinite(minNum) || minNum <= 0)) {
+      setInlineError('Mínimo inválido.');
+      return;
+    }
+    if (maxNum !== null && (!Number.isFinite(maxNum) || maxNum <= 0)) {
+      setInlineError('Máximo inválido.');
+      return;
+    }
+    if (minNum !== null && maxNum !== null && minNum > maxNum) {
+      setInlineError('Mínimo > Máximo.');
+      return;
+    }
+    if (stockNum !== null && (!Number.isFinite(stockNum) || stockNum < 0)) {
+      setInlineError('Estoque inválido.');
+      return;
+    }
+
+    const nextRules = { ...activeBandRules };
+    if (minNum === null && maxNum === null && stockNum === null) {
+      delete nextRules[targetListingId];
+    } else {
+      nextRules[targetListingId] = {
+        listingId: targetListingId,
+        minPrice: minNum !== null ? Number(minNum.toFixed(2)) : null,
+        maxPrice: maxNum !== null ? Number(maxNum.toFixed(2)) : null,
+        criticalStock: stockNum !== null ? Math.round(stockNum) : null,
+        enabled: true,
+      };
+    }
+
+    const saved = savePriceBandRules(nextRules);
+    handleUpdateBandRules(saved);
+    setEditingGroupKey(null);
+    setInlineError('');
+  };
+
+  const handleClearInlineRule = (row: (typeof allComparativeRows)[number]) => {
+    const targetListingId =
+      row.meuListingId ||
+      listings.find((l) => l.grupoProduto === row.grupoProduto)?.id;
+    if (!targetListingId) return;
+    const nextRules = { ...activeBandRules };
+    delete nextRules[targetListingId];
+    const saved = savePriceBandRules(nextRules);
+    handleUpdateBandRules(saved);
+    setEditingGroupKey(null);
+    setInlineError('');
+  };
 
   return (
     <div className="space-y-6">
@@ -381,6 +454,18 @@ export function ComparativeAlertsView({
         activePriceAlerts={activePriceAlerts}
       />
 
+      {listings.length === 0 ? (
+        <div className="glass-card rounded-2xl p-10 text-center">
+          <h2 className="font-display text-lg font-semibold text-slate-100">
+            Nenhum anúncio configurado para comparação
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-400">
+            Adicione seu anúncio e os links concorrentes (.com.br) para ativar a
+            comparação automática de preço, estoque e Buy Box. As preferências globais acima já ficam salvas para seus próximos anúncios.
+          </p>
+        </div>
+      ) : (
+        <>
       <div className="glass-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
         <div className="relative min-w-[240px] flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -394,7 +479,7 @@ export function ComparativeAlertsView({
           />
         </div>
 
-        <div className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/70 p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/70 p-1">
           <button
             type="button"
             onClick={() => setFilterAlert('todos')}
@@ -404,7 +489,7 @@ export function ComparativeAlertsView({
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Todos os Grupos
+            Todos os Grupos ({allComparativeRows.length})
           </button>
           <button
             type="button"
@@ -415,7 +500,18 @@ export function ComparativeAlertsView({
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Apenas Alertas Ativos
+            Apenas Alertas Ativos ({activeAlertsCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterAlert('personalizados')}
+            className={`min-h-[34px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+              filterAlert === 'personalizados'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Limites Personalizados ({customRulesCount})
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -425,12 +521,13 @@ export function ComparativeAlertsView({
       </div>
 
       <div className="glass-card overflow-x-auto rounded-2xl p-2">
-        <table className="w-full min-w-[820px] border-collapse text-left text-sm">
+        <table className="w-full min-w-[960px] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-[#334155] text-xs font-semibold text-slate-400">
               <th className="px-4 py-3.5">Grupo de Produto</th>
               <th className="px-4 py-3.5 text-right">Meu Preço</th>
               <th className="px-4 py-3.5 text-right">Concorrente</th>
+              <th className="px-4 py-3.5">Limites Personalizados (Mín / Máx / Est.)</th>
               <th className="px-4 py-3.5 text-right whitespace-nowrap">ROAS Aprox. (Conc.)</th>
               <th className="px-4 py-3.5 text-right">Vendas (Meu / Conc)</th>
               <th className="px-4 py-3.5">Pico</th>
@@ -452,6 +549,7 @@ export function ComparativeAlertsView({
                         row.meuPreco > 0 ? row.meuPreco : row.concPreco,
                     })
                   : null;
+              const isEditingThis = editingGroupKey === row.grupoProduto;
               return (
               <tr
                 key={row.grupoProduto}
@@ -463,6 +561,11 @@ export function ComparativeAlertsView({
                   </div>
                   <div className="text-xs text-slate-400">
                     {row.marketplace} · Estoque: {row.meuEstoque} un.
+                    {row.margemMeuPct !== null && row.margemMeuPct !== undefined && (
+                      <span className="ml-1.5 text-sky-300">
+                        · Margem {row.margemMeuPct.toFixed(1)}%
+                      </span>
+                    )}
                   </div>
                 </td>
                 <td className="font-tabular px-4 py-3.5 text-right font-semibold text-sky-300">
@@ -470,6 +573,112 @@ export function ComparativeAlertsView({
                 </td>
                 <td className="font-tabular px-4 py-3.5 text-right font-semibold text-amber-300">
                   {row.concPreco > 0 ? formatBrl(row.concPreco) : '—'}
+                </td>
+                <td className="px-4 py-3.5 text-xs">
+                  {isEditingThis ? (
+                    <div className="space-y-1.5 rounded-xl border border-sky-500/40 bg-slate-950/90 p-2.5 min-w-[230px]">
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div>
+                          <label className="block text-[10px] text-slate-400">Mín (R$)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.01}
+                            value={inlineMinPrice}
+                            onChange={(e) => setInlineMinPrice(e.target.value)}
+                            placeholder="Mín"
+                            className="font-tabular w-full rounded border border-[#334155] bg-slate-900 px-1.5 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400">Máx (R$)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.01}
+                            value={inlineMaxPrice}
+                            onChange={(e) => setInlineMaxPrice(e.target.value)}
+                            placeholder="Máx"
+                            className="font-tabular w-full rounded border border-[#334155] bg-slate-900 px-1.5 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400">Est. Crít.</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={1}
+                            value={inlineCriticalStock}
+                            onChange={(e) => setInlineCriticalStock(e.target.value)}
+                            placeholder="un."
+                            className="font-tabular w-full rounded border border-[#334155] bg-slate-900 px-1.5 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                      {inlineError && (
+                        <div className="text-[10px] font-semibold text-rose-400">
+                          {inlineError}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                        {row.hasCustomRule && (
+                          <button
+                            type="button"
+                            onClick={() => handleClearInlineRule(row)}
+                            className="rounded border border-rose-500/40 px-2 py-0.5 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/15"
+                          >
+                            Limpar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditingGroupKey(null)}
+                          className="rounded border border-[#334155] px-2 py-0.5 text-[10px] text-slate-300 hover:text-white"
+                        >
+                          <X className="inline h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveInlineRule(row)}
+                          className="inline-flex items-center gap-1 rounded bg-sky-500 px-2 py-0.5 text-[10px] font-bold text-slate-950 hover:bg-sky-400"
+                        >
+                          <Check className="h-3 w-3" /> Salvar
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="space-y-0.5 font-tabular">
+                        {row.hasCustomRule ? (
+                          <>
+                            <div className="font-semibold text-sky-300">
+                              {row.customMinPrice != null ? formatBrl(row.customMinPrice) : '—'}{' '}
+                              a{' '}
+                              {row.customMaxPrice != null ? formatBrl(row.customMaxPrice) : '—'}
+                            </div>
+                            {row.customCriticalStock != null && (
+                              <div className="text-[11px] text-amber-300">
+                                Est. crítico &le; {row.customCriticalStock} un.
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-slate-500">
+                            Padrão global (&plusmn;{preferences.diferencaPrecoAlertaPct}% · &le;{preferences.limiteEstoqueBaixo} un.)
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openInlineRuleEditor(row)}
+                        title="Definir limites personalizados para este grupo"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#334155] bg-slate-900/80 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:border-sky-400 hover:text-white"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        {row.hasCustomRule ? 'Editar' : 'Definir'}
+                      </button>
+                    </div>
+                  )}
                 </td>
                 <td className="font-tabular px-4 py-3.5 text-right whitespace-nowrap">
                   {concRoas ? (
@@ -528,6 +737,8 @@ export function ComparativeAlertsView({
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       {/* Notificações Ativas de Alertas de Preço e Estoque Crítico */}
       {activePriceAlerts.length > 0 && (
@@ -2850,19 +3061,13 @@ export function AdRescueView({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [officialDetail, setOfficialDetail] =
     useState<MlOfficialItemDetailPayload | null>(null);
+  const [descriptionMode, setDescriptionMode] = useState<
+    'melhorar' | 'criar_do_zero'
+  >('melhorar');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [diagnosis, setDiagnosis] = useState<AdRescueDiagnosisResult | null>(
-    () =>
-      prefill?.titulo && !prefill?.itemId && !prefill?.url
-        ? buildFallbackAdRescueDiagnosis({
-            titulo: prefill.titulo,
-            preco: prefill.preco,
-            fotos: 4,
-            visitas30d: 250,
-            vendas30d: prefill.vendas,
-          })
-        : null
+    null
   );
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -2921,6 +3126,8 @@ export function AdRescueView({
     catalogo?: boolean;
     descricaoAtual?: string;
     suspeita?: string;
+    descriptionMode?: 'melhorar' | 'criar_do_zero';
+    categoryName?: string;
   }) => {
     const cleanUrl = (override?.url ?? urlAnuncio).trim();
     const cleanItemId = (override?.itemId ?? selectedStoreItemId).trim();
@@ -2934,6 +3141,11 @@ export function AdRescueView({
     const targetDesc = (override?.descricaoAtual ?? descricaoAtual).trim();
     const targetSuspeita =
       override?.suspeita ?? prefill?.motivoPrincipal ?? '';
+    const targetMode = override?.descriptionMode ?? descriptionMode;
+
+    if (override?.descriptionMode) {
+      setDescriptionMode(override.descriptionMode);
+    }
 
     if (!cleanUrl && !cleanTitle && !cleanItemId) {
       setErrorMsg(
@@ -2976,13 +3188,20 @@ export function AdRescueView({
           catalogo: targetCatalogo,
           descricaoAtual: targetDesc,
           suspeita: targetSuspeita,
+          descriptionMode: targetMode,
+          categoryName:
+            override?.categoryName ?? officialDetail?.categoryName ?? undefined,
+          atributos: officialDetail?.fichaTecnica?.preenchidos ?? undefined,
         }),
       });
 
       const payload = res.data || {};
       if (!res.ok || !payload.diagnosis) {
+        setDiagnosis(null);
         setErrorMsg(
-          res.error || 'Não foi possível diagnosticar o anúncio informado.'
+          res.error ||
+            payload.error ||
+            'A API Gemini não conseguiu gerar o diagnóstico. Tente novamente.'
         );
         return;
       }
@@ -3003,9 +3222,12 @@ export function AdRescueView({
       }
       setFullAtivo(Boolean(analyzed.listing.full));
       setCatalogoAtivo(Boolean(analyzed.listing.catalogo));
-    } catch {
+    } catch (err) {
+      setDiagnosis(null);
       setErrorMsg(
-        'Falha de conexão ao analisar o anúncio. Verifique o link e tente novamente.'
+        err instanceof Error
+          ? err.message
+          : 'Falha de conexão ao chamar a API Gemini. Tente novamente.'
       );
     } finally {
       setLoading(false);
@@ -3068,6 +3290,9 @@ export function AdRescueView({
 
       if (detailRes.ok && detailRes.data?.ok) {
         const d = detailRes.data;
+        const autoMode: 'melhorar' | 'criar_do_zero' = d.descricaoAtual?.trim()
+          ? 'melhorar'
+          : 'criar_do_zero';
         setOfficialDetail(d);
         setUrlAnuncio(d.permalink || targetUrl);
         setTituloAtual(d.title);
@@ -3078,6 +3303,7 @@ export function AdRescueView({
         setFullAtivo(d.full);
         setCatalogoAtivo(d.catalogListing);
         setDescricaoAtual(d.descricaoAtual || '');
+        setDescriptionMode(autoMode);
         setLoadingDetail(false);
 
         await runRescueAnalysis({
@@ -3091,6 +3317,8 @@ export function AdRescueView({
           full: d.full,
           catalogo: d.catalogListing,
           descricaoAtual: d.descricaoAtual || '',
+          descriptionMode: autoMode,
+          categoryName: d.categoryName,
           suspeita:
             explicitSuspeita ||
             (d.fichaTecnica.obrigatoriosFaltantes > 0
@@ -3100,7 +3328,7 @@ export function AdRescueView({
         return;
       }
     } catch {
-      // Fallback para diagnóstico direto se a consulta de detalhe falhar
+      // Continua para análise via endpoint caso detalhe falhe
     } finally {
       setLoadingDetail(false);
     }
@@ -3136,15 +3364,16 @@ export function AdRescueView({
     setPreco(prefill.preco);
     setVendas(prefill.vendas);
     setShowManual(true);
-    setDiagnosis(
-      buildFallbackAdRescueDiagnosis({
+    setDiagnosis(null);
+    if (authToken) {
+      void runRescueAnalysis({
+        url: prefill.url || '',
         titulo: prefill.titulo,
         preco: prefill.preco,
-        fotos: 4,
-        visitas30d: 250,
         vendas30d: prefill.vendas,
-      })
-    );
+        suspeita: prefill.motivoPrincipal,
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefill]);
 
@@ -3173,14 +3402,6 @@ export function AdRescueView({
     }
     await runRescueAnalysis();
   };
-
-  const legacyDiag = analyzeListingDiagnostic({
-    titulo: tituloAtual,
-    preco,
-    fotos,
-    visitas30d: visitas,
-    vendas30d: vendas,
-  });
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -3519,12 +3740,19 @@ export function AdRescueView({
               </div>
             </div>
 
-            {/* Ficha Técnica Preenchida vs Faltante */}
-            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-3.5 space-y-2.5">
+            {/* Ficha Técnica Completa + Pesos e Atributos Reais da API */}
+            <div className="rounded-xl border border-[#334155]/80 bg-slate-900/70 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-100">
-                  Ficha Técnica da Categoria ({officialDetail.fichaTecnica.totalPreenchidos}/{officialDetail.fichaTecnica.totalCategoria} preenchidos)
-                </span>
+                <div>
+                  <span className="font-semibold text-slate-100">
+                    Ficha Técnica {officialDetail.categoryName ? `(${officialDetail.categoryName})` : 'da Categoria'} ({officialDetail.fichaTecnica.totalPreenchidos}/{officialDetail.fichaTecnica.totalCategoria} preenchidos)
+                  </span>
+                  {officialDetail.categoryPath && (
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      {officialDetail.categoryPath}
+                    </div>
+                  )}
+                </div>
                 <span
                   className={`font-tabular rounded-md px-2 py-0.5 text-[11px] font-bold ${
                     officialDetail.fichaTecnica.obrigatoriosFaltantes > 0
@@ -3538,6 +3766,80 @@ export function AdRescueView({
                     : ''}
                 </span>
               </div>
+
+              {officialDetail.atributosChave &&
+                Object.values(officialDetail.atributosChave).some(Boolean) && (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 text-[11px]">
+                    {[
+                      { label: 'Marca', val: officialDetail.atributosChave.marca },
+                      { label: 'Linha', val: officialDetail.atributosChave.linha },
+                      { label: 'Sabor', val: officialDetail.atributosChave.sabor },
+                      {
+                        label: 'Espécie Animal',
+                        val: officialDetail.atributosChave.especieAnimal,
+                      },
+                      {
+                        label: 'Fase de Vida',
+                        val: officialDetail.atributosChave.faseVida,
+                      },
+                      {
+                        label: 'Peso Unitário',
+                        val: officialDetail.atributosChave.pesoUnitario,
+                      },
+                      {
+                        label: 'Peso Líquido',
+                        val: officialDetail.atributosChave.pesoLiquido,
+                      },
+                      {
+                        label: 'Unid. / Embalagem',
+                        val: officialDetail.atributosChave.unidadesPorEmbalagem,
+                      },
+                      {
+                        label: 'Peso Embalagem',
+                        val: officialDetail.atributosChave.pesoEmbalagem,
+                      },
+                      { label: 'Altura', val: officialDetail.atributosChave.altura },
+                      { label: 'Largura', val: officialDetail.atributosChave.largura },
+                      {
+                        label: 'Comprimento',
+                        val: officialDetail.atributosChave.comprimento,
+                      },
+                    ]
+                      .filter((entry) => Boolean(entry.val))
+                      .map((entry) => (
+                        <div
+                          key={entry.label}
+                          className="rounded-lg border border-sky-500/25 bg-slate-950/65 px-2.5 py-1.5"
+                        >
+                          <div className="text-[10px] text-slate-400">
+                            {entry.label}
+                          </div>
+                          <div className="font-semibold text-slate-100">
+                            {entry.val}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+              {officialDetail.fichaTecnica.preenchidos.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-emerald-300">
+                    Todos os Atributos Preenchidos na API ({officialDetail.fichaTecnica.preenchidos.length}):
+                  </div>
+                  <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                    {officialDetail.fichaTecnica.preenchidos.map((attr) => (
+                      <span
+                        key={attr.id}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-100"
+                      >
+                        <span className="text-emerald-300/90">{attr.name}:</span>
+                        <strong className="font-semibold">{attr.valueName}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {officialDetail.fichaTecnica.faltantes.length > 0 ? (
                 <div className="space-y-1.5">
@@ -3574,6 +3876,111 @@ export function AdRescueView({
                   ✅ Todos os atributos recomendados da ficha técnica estão preenchidos.
                 </div>
               )}
+            </div>
+
+            {/* Caixa de Leitura Direta da Descrição Atual + Botões de Geração Gemini */}
+            <div className="rounded-xl border border-sky-500/35 bg-slate-950/80 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-sky-300">
+                  📄 Descrição Atual no Mercado Livre (Leitura Direta)
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {(officialDetail.descricaoAtual || descricaoAtual).trim()
+                    ? `${(officialDetail.descricaoAtual || descricaoAtual).trim().length} caracteres`
+                    : 'Vazia na API'}
+                </span>
+              </div>
+              <pre
+                data-testid="ad-rescue-current-description"
+                className="max-h-44 overflow-auto whitespace-pre-wrap rounded-lg border border-[#334155] bg-slate-900/75 p-3 font-sans text-xs leading-relaxed text-slate-200"
+              >
+                {(officialDetail.descricaoAtual || descricaoAtual).trim() ||
+                  'Anúncio sem descrição cadastrada'}
+              </pre>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={loading || loadingDetail}
+                  onClick={() =>
+                    void runRescueAnalysis({ descriptionMode: 'melhorar' })
+                  }
+                  data-testid="ad-rescue-btn-melhorar"
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                    descriptionMode === 'melhorar'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-[#334155] bg-slate-900/80 text-slate-200 hover:border-emerald-400/70'
+                  }`}
+                >
+                  {loading && descriptionMode === 'melhorar' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  ✨ Melhorar Descrição Atual
+                </button>
+                <button
+                  type="button"
+                  disabled={loading || loadingDetail}
+                  onClick={() =>
+                    void runRescueAnalysis({ descriptionMode: 'criar_do_zero' })
+                  }
+                  data-testid="ad-rescue-btn-criar-zero"
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                    descriptionMode === 'criar_do_zero'
+                      ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                      : 'border-[#334155] bg-slate-900/80 text-slate-200 hover:border-sky-400/70'
+                  }`}
+                >
+                  {loading && descriptionMode === 'criar_do_zero' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  🆕 Criar Descrição do Zero
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {!officialDetail && (descricaoAtual || tituloAtual || urlAnuncio) && (
+          <section className="glass-card rounded-2xl border border-sky-500/35 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-sky-300">
+                📄 Descrição Atual no Mercado Livre (Leitura Direta)
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Modo Gemini 3.5 Flash Lite
+              </span>
+            </div>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-lg border border-[#334155] bg-slate-950/75 p-3 font-sans text-xs leading-relaxed text-slate-200">
+              {descricaoAtual.trim() || 'Anúncio sem descrição cadastrada'}
+            </pre>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={loading || loadingDetail}
+                onClick={() =>
+                  void runRescueAnalysis({ descriptionMode: 'melhorar' })
+                }
+                className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                  descriptionMode === 'melhorar'
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                    : 'border-[#334155] bg-slate-900/80 text-slate-200 hover:border-emerald-400/70'
+                }`}
+              >
+                ✨ Melhorar Descrição Atual
+              </button>
+              <button
+                type="button"
+                disabled={loading || loadingDetail}
+                onClick={() =>
+                  void runRescueAnalysis({ descriptionMode: 'criar_do_zero' })
+                }
+                className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                  descriptionMode === 'criar_do_zero'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                    : 'border-[#334155] bg-slate-900/80 text-slate-200 hover:border-sky-400/70'
+                }`}
+              >
+                🆕 Criar Descrição do Zero
+              </button>
             </div>
           </section>
         )}
@@ -3641,7 +4048,7 @@ export function AdRescueView({
                         ? officialDetail.price
                         : diagnosis.listing.preco > 0
                           ? diagnosis.listing.preco
-                          : diagnosis.alteracoesProntas.precoSugerido || 79.9
+                          : diagnosis.alteracoesProntas.precoSugerido || 0
                     )}
                   </div>
                 </div>
@@ -3650,13 +4057,11 @@ export function AdRescueView({
                     Média Categoria
                   </div>
                   <div className="font-tabular mt-1 text-sm font-bold text-emerald-300">
-                    {formatBrl(
-                      diagnosis.listing.precoMedioConcorrencia > 0
-                        ? diagnosis.listing.precoMedioConcorrencia
-                        : diagnosis.listing.preco > 0
-                          ? diagnosis.listing.preco
-                          : diagnosis.alteracoesProntas.precoSugerido || 79.9
-                    )}
+                    {diagnosis.listing.precoMedioConcorrencia > 0
+                      ? formatBrl(diagnosis.listing.precoMedioConcorrencia)
+                      : diagnosis.listing.preco > 0
+                        ? formatBrl(diagnosis.listing.preco)
+                        : '—'}
                   </div>
                 </div>
                 <div className="min-w-0 rounded-xl border border-[#334155] bg-slate-900/60 p-3">
@@ -3704,9 +4109,11 @@ export function AdRescueView({
                 ))}
               </div>
 
-              <p className="mt-3 text-sm leading-relaxed text-slate-300">
-                {diagnosis.diagnosticoResumo || legacyDiag.resumo}
-              </p>
+              {diagnosis.diagnosticoResumo && (
+                <p className="mt-3 text-sm leading-relaxed text-slate-300">
+                  {diagnosis.diagnosticoResumo}
+                </p>
+              )}
 
               {diagnosis.palavrasChaveReais &&
                 diagnosis.palavrasChaveReais.length > 0 && (
@@ -3731,9 +4138,16 @@ export function AdRescueView({
             {/* Plano de Possíveis Alterações Prontas (Copiar e Colar) */}
             <section className="glass-card space-y-5 rounded-2xl border border-emerald-500/30 p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-display text-base font-bold text-slate-100">
-                  Plano de Possíveis Alterações Prontas (Copiar e Colar)
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-base font-bold text-slate-100">
+                    Plano de Possíveis Alterações Prontas (Copiar e Colar)
+                  </h3>
+                  <span className="rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                    {diagnosis.descriptionMode === 'criar_do_zero'
+                      ? '🆕 Criada do Zero · Gemini 3.5 Flash Lite'
+                      : '✨ Melhorada da Original · Gemini 3.5 Flash Lite'}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
@@ -3959,12 +4373,12 @@ export function AdRescueView({
               </div>
             </section>
 
-            {/* Concorrentes Diretos na Plataforma */}
-            {diagnosis.listing.concorrentesDiretos.length > 0 && (
-              <section className="glass-card rounded-2xl p-5">
-                <h4 className="font-display mb-3 text-sm font-semibold text-slate-100">
-                  Concorrência Direta Detectada no Brasil
-                </h4>
+            {/* Concorrentes Diretos Reais na Plataforma */}
+            <section className="glass-card rounded-2xl p-5">
+              <h4 className="font-display mb-3 text-sm font-semibold text-slate-100">
+                Concorrência Direta Detectada no Brasil
+              </h4>
+              {diagnosis.listing.concorrentesDiretos.length > 0 ? (
                 <div className="space-y-2 text-xs">
                   {diagnosis.listing.concorrentesDiretos.map((c, idx) => (
                     <div
@@ -3997,8 +4411,12 @@ export function AdRescueView({
                     </div>
                   ))}
                 </div>
-              </section>
-            )}
+              ) : (
+                <p className="text-xs text-slate-400">
+                  Nenhum concorrente encontrado na busca.
+                </p>
+              )}
+            </section>
           </>
         ) : null}
       </div>
