@@ -13,12 +13,15 @@ import {
 } from 'lucide-react';
 import {
   formatBrl,
+  getMlListingTypeBadgeInfo,
   groupPromotionsByMlbId,
+  groupPromotionsByModality,
   resolveRealListingDisplayTitle,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
 import type {
   MlGroupedPromotionItem,
+  MlProductModalityGroup,
   MlPromocaoRealItem,
   MlPromocoesResponse,
 } from '../types/mlMetrics';
@@ -113,6 +116,9 @@ export function PromotionsView({
   const [selectedOptionByRowKey, setSelectedOptionByRowKey] = useState<
     Record<string, string>
   >({});
+  const [selectedVariantByCardKey, setSelectedVariantByCardKey] = useState<
+    Record<string, string>
+  >({});
 
   const groupedPromos: MlGroupedPromotionItem[] = useMemo(() => {
     if (promosData?.promocoesAgrupadas && promosData.promocoesAgrupadas.length > 0) {
@@ -121,75 +127,100 @@ export function PromotionsView({
     return groupPromotionsByMlbId(promosData?.promocoes || []);
   }, [promosData]);
 
+  const modalityCards: Array<MlProductModalityGroup<MlGroupedPromotionItem>> = useMemo(
+    () => groupPromotionsByModality(groupedPromos),
+    [groupedPromos]
+  );
+
   const totalAnuncios = groupedPromos.length;
+  const totalProdutosAgrupados = modalityCards.length;
   const totalAtivas = groupedPromos.filter((g) => g.hasActiveCampaign).length;
   const totalElegiveis = groupedPromos.filter((g) => !g.hasActiveCampaign).length;
 
-  const resolvedRows = useMemo(() => {
-    return groupedPromos.map((group) => {
-      const rowKey = `${group.contaId}::${group.itemId}`;
-      const chosenKey = selectedOptionByRowKey[rowKey];
-      const activeOption =
-        group.opcoesCampanha.find((opt) => getCampaignOptionKey(opt) === chosenKey) ||
-        group.campanhaPrincipal;
-      return {
-        rowKey,
-        group,
-        activeOption,
-      };
-    });
-  }, [groupedPromos, selectedOptionByRowKey]);
+  const getActiveOptionForGroup = (group: MlGroupedPromotionItem) => {
+    const rowKey = `${group.contaId}::${group.itemId}`;
+    const chosenKey = selectedOptionByRowKey[rowKey];
+    return (
+      group.opcoesCampanha.find((opt) => getCampaignOptionKey(opt) === chosenKey) ||
+      group.campanhaPrincipal
+    );
+  };
 
-  const totalLucroPos = resolvedRows.filter(
-    ({ activeOption }) =>
-      activeOption.classificacao === 'lucrativa' && !activeOption.em_prejuizo
-  ).length;
-  const totalPrejuizo = resolvedRows.filter(
-    ({ activeOption }) =>
-      Boolean(activeOption.em_prejuizo) || activeOption.classificacao === 'prejuizo'
-  ).length;
-  const totalSemCusto = resolvedRows.filter(
-    ({ activeOption }) => activeOption.status_custo === 'Sem Custo'
-  ).length;
+  const totalLucroPos = groupedPromos.filter((g) => {
+    const activeOption = getActiveOptionForGroup(g);
+    return activeOption.classificacao === 'lucrativa' && !activeOption.em_prejuizo;
+  }).length;
+  const totalPrejuizo = groupedPromos.filter((g) => {
+    const activeOption = getActiveOptionForGroup(g);
+    return Boolean(activeOption.em_prejuizo) || activeOption.classificacao === 'prejuizo';
+  }).length;
+  const totalSemCusto = groupedPromos.filter((g) => {
+    const activeOption = getActiveOptionForGroup(g);
+    return activeOption.status_custo === 'Sem Custo';
+  }).length;
 
   const qPromo = promoSearch.trim().toLowerCase();
-  const visibleRows = useMemo(() => {
-    return resolvedRows.filter(({ group, activeOption }) => {
-      const isPrejuizoOuAbaixo =
-        Boolean(activeOption.em_prejuizo) || activeOption.classificacao === 'prejuizo';
-      if (
-        promoStatusFilter === 'lucrativa' &&
-        (activeOption.classificacao !== 'lucrativa' || activeOption.em_prejuizo)
-      ) {
-        return false;
-      }
-      if (promoStatusFilter === 'prejuizo' && !isPrejuizoOuAbaixo) return false;
-      if (promoStatusFilter === 'ativas' && !group.hasActiveCampaign) return false;
-      if (promoStatusFilter === 'elegiveis' && group.hasActiveCampaign) return false;
-      if (promoStatusFilter === 'sem_custo' && activeOption.status_custo !== 'Sem Custo') {
-        return false;
-      }
-      if (!qPromo) return true;
-      const searchableTitle = String(
-        activeOption.title || activeOption.titulo || group.title || group.titulo || ''
-      ).toLowerCase();
-      const searchableSku = String(
+
+  const matchesGroupFilter = (group: MlGroupedPromotionItem): boolean => {
+    const activeOption = getActiveOptionForGroup(group);
+    const isPrejuizoOuAbaixo =
+      Boolean(activeOption.em_prejuizo) || activeOption.classificacao === 'prejuizo';
+    if (
+      promoStatusFilter === 'lucrativa' &&
+      (activeOption.classificacao !== 'lucrativa' || activeOption.em_prejuizo)
+    ) {
+      return false;
+    }
+    if (promoStatusFilter === 'prejuizo' && !isPrejuizoOuAbaixo) return false;
+    if (promoStatusFilter === 'ativas' && !group.hasActiveCampaign) return false;
+    if (promoStatusFilter === 'elegiveis' && group.hasActiveCampaign) return false;
+    if (promoStatusFilter === 'sem_custo' && activeOption.status_custo !== 'Sem Custo') {
+      return false;
+    }
+    if (!qPromo) return true;
+    const searchableTitle = String(
+      activeOption.title || activeOption.titulo || group.title || group.titulo || ''
+    ).toLowerCase();
+    const searchableSku = String(
+      activeOption.mappedSku ||
         activeOption.SELLER_SKU ||
-          activeOption.sellerSku ||
-          group.SELLER_SKU ||
-          group.sellerSku ||
-          ''
-      ).toLowerCase();
-      return (
-        searchableTitle.includes(qPromo) ||
-        searchableSku.includes(qPromo) ||
-        group.itemId.toLowerCase().includes(qPromo) ||
-        group.opcoesCampanha.some((c) =>
-          c.promocaoNome.toLowerCase().includes(qPromo)
-        )
-      );
-    });
-  }, [resolvedRows, promoStatusFilter, qPromo]);
+        activeOption.sellerSku ||
+        group.mappedSku ||
+        group.SELLER_SKU ||
+        group.sellerSku ||
+        ''
+    ).toLowerCase();
+    return (
+      searchableTitle.includes(qPromo) ||
+      searchableSku.includes(qPromo) ||
+      group.itemId.toLowerCase().includes(qPromo) ||
+      group.opcoesCampanha.some((c) => c.promocaoNome.toLowerCase().includes(qPromo))
+    );
+  };
+
+  const visibleRows = useMemo(() => {
+    return modalityCards
+      .map((card) => {
+        const matchingVariants = card.variants.filter((v) => matchesGroupFilter(v.data));
+        if (matchingVariants.length === 0) return null;
+        const selectedId = selectedVariantByCardKey[card.groupKey];
+        const activeVariant =
+          matchingVariants.find((v) => v.itemId === selectedId) ||
+          card.variants.find((v) => v.itemId === selectedId && matchesGroupFilter(v.data)) ||
+          matchingVariants[0];
+        const group = activeVariant.data;
+        const rowKey = `${group.contaId}::${group.itemId}`;
+        const activeOption = getActiveOptionForGroup(group);
+        return {
+          card,
+          activeVariant,
+          rowKey,
+          group,
+          activeOption,
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => Boolean(row));
+  }, [modalityCards, selectedVariantByCardKey, selectedOptionByRowKey, promoStatusFilter, qPromo]);
 
   return (
     <div className="space-y-4" data-testid="promocoes-reais-panel">
@@ -206,7 +237,7 @@ export function PromotionsView({
               />
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
-              1 linha por anúncio (campanhas agrupadas por MLB_ID) com título real, SKU, permalink oficial e lucro líquido por faixa de desconto
+              Agrupamento inteligente de Clássico &amp; Premium por SKU/Catálogo ({totalProdutosAgrupados} {totalProdutosAgrupados === 1 ? 'produto' : 'produtos'} · {totalAnuncios} {totalAnuncios === 1 ? 'anúncio' : 'anúncios'}) com tarifa oficial ML e lucro líquido real
               {typeof promosData?.gastosMensaisTotais === 'number' &&
               promosData.gastosMensaisTotais > 0
                 ? ` (${formatBrl(promosData.gastosMensaisTotais)}/mês em gastos)`
@@ -247,9 +278,10 @@ export function PromotionsView({
           <>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               <div className="rounded-xl border border-[#334155] bg-slate-900/75 p-3">
-                <div className="text-[11px] text-slate-400">Anúncios em Promoção</div>
+                <div className="text-[11px] text-slate-400">Produtos / Anúncios</div>
                 <div className="font-tabular mt-1 text-lg font-bold text-slate-100">
-                  {totalAnuncios}
+                  {totalProdutosAgrupados}{' '}
+                  <span className="text-xs font-normal text-slate-400">({totalAnuncios})</span>
                 </div>
               </div>
               <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3">
@@ -386,44 +418,52 @@ export function PromotionsView({
                   </tr>
                 </thead>
                 <tbody className="font-tabular divide-y divide-[#334155]/60 text-slate-200">
-                  {visibleRows.map(({ rowKey, group, activeOption }) => {
+                  {visibleRows.map(({ card, activeVariant, rowKey, group, activeOption }) => {
                     const literalPermalink = String(
                       activeOption.permalink || group.permalink || ''
                     ).trim();
                     const thumbSrc = String(
-                      activeOption.thumbnail || group.thumbnail || ''
+                      activeOption.thumbnail || group.thumbnail || card.thumbnail || ''
                     ).trim();
                     const displayTitle = resolveRealListingDisplayTitle({
                       titulo:
                         activeOption.title ||
                         activeOption.titulo ||
                         group.title ||
-                        group.titulo,
+                        group.titulo ||
+                        card.productTitle,
                       itemId: group.itemId,
                       sellerSku:
                         activeOption.SELLER_SKU ||
                         activeOption.sellerSku ||
                         group.SELLER_SKU ||
-                        group.sellerSku,
+                        group.sellerSku ||
+                        card.mappedSku,
                       permalink: literalPermalink || group.url,
                     });
                     const displaySku = String(
-                      activeOption.SELLER_SKU ||
+                      activeOption.mappedSku ||
+                        activeOption.SELLER_SKU ||
                         activeOption.sellerSku ||
+                        group.mappedSku ||
                         group.SELLER_SKU ||
                         group.sellerSku ||
+                        card.mappedSku ||
                         ''
                     ).trim();
+                    const modalityInfo = getMlListingTypeBadgeInfo(
+                      activeOption.listingTypeId || group.listingTypeId
+                    );
                     const isStarted = activeOption.status === 'started';
                     const activeKey = getCampaignOptionKey(activeOption);
 
                     return (
                       <tr
-                        key={rowKey}
+                        key={card.groupKey}
                         data-testid={`grouped-promo-row-${group.itemId}`}
                         className="align-top transition hover:bg-slate-800/35"
                       >
-                        <td className="min-w-[340px] max-w-lg py-3.5 pl-4 pr-3 font-sans">
+                        <td className="min-w-[360px] max-w-lg py-3.5 pl-4 pr-3 font-sans">
                           <div className="flex items-start gap-3">
                             <PromoThumbnail
                               key={`${group.itemId}::${thumbSrc || 'none'}`}
@@ -450,7 +490,57 @@ export function PromotionsView({
                                 </div>
                               )}
 
+                              {card.variants.length > 1 && (
+                                <div
+                                  role="tablist"
+                                  aria-label="Alternar modalidade Clássico ou Premium"
+                                  className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                                  data-testid={`promo-modality-tabs-${card.groupKey}`}
+                                >
+                                  {card.variants.map((variant) => {
+                                    const isActiveTab = variant.itemId === activeVariant.itemId;
+                                    const isPremium = variant.modality === 'premium';
+                                    return (
+                                      <button
+                                        key={variant.itemId}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={isActiveTab}
+                                        onClick={() =>
+                                          setSelectedVariantByCardKey((prev) => ({
+                                            ...prev,
+                                            [card.groupKey]: variant.itemId,
+                                          }))
+                                        }
+                                        data-testid={`promo-modality-tab-${variant.itemId}`}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                          isActiveTab
+                                            ? isPremium
+                                              ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                                              : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                                            : 'border-white/10 bg-slate-900/70 text-slate-400 hover:border-white/25 hover:text-slate-200'
+                                        }`}
+                                      >
+                                        <span>{variant.modalityLabel}</span>
+                                        <span className="font-mono text-[10px] opacity-80">
+                                          ({variant.itemId})
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
                               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-400">
+                                <span
+                                  className={`inline-flex items-center rounded border px-1.5 py-0.2 text-[10px] font-semibold ${
+                                    modalityInfo.isPremium
+                                      ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                                      : 'border-slate-500/40 bg-slate-800/80 text-slate-200'
+                                  }`}
+                                >
+                                  {modalityInfo.badgeText}
+                                </span>
                                 <span className="font-mono text-slate-300">
                                   {group.itemId}
                                 </span>
@@ -546,7 +636,20 @@ export function PromotionsView({
                         </td>
 
                         <td className="px-3 py-3.5 text-right whitespace-nowrap text-slate-300">
-                          <div>Tarifa: {formatBrl(activeOption.tarifa_ml)}</div>
+                          <div className="font-medium text-slate-200">
+                            Tarifa: {formatBrl(activeOption.tarifa_ml)}
+                          </div>
+                          {typeof activeOption.comissaoPct === 'number' &&
+                            activeOption.comissaoPct > 0 && (
+                              <div className="text-[10px] text-slate-400">
+                                {activeOption.tarifaFonte === 'listing_prices' ? 'Oficial ' : ''}
+                                {activeOption.comissaoPct.toFixed(1)}%
+                                {typeof activeOption.taxaFixa === 'number' &&
+                                activeOption.taxaFixa > 0
+                                  ? ` + ${formatBrl(activeOption.taxaFixa)}`
+                                  : ''}
+                              </div>
+                            )}
                           <div className="text-[11px] text-slate-400">
                             Frete: {formatBrl(activeOption.frete)} · Imp:{' '}
                             {formatBrl(activeOption.imposto_valor)}

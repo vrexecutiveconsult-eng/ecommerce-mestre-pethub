@@ -65,6 +65,11 @@ export interface MlItemRealMetrics {
   diasCobertura?: number | null;
   alertaCobertura?: StockCoverageStatus;
   sugestaoRecompra30d?: number;
+  tarifa_ml?: number;
+  comissaoPct?: number;
+  taxaFixa?: number;
+  tarifaFonte?: 'listing_prices' | 'fallback';
+  mappedSku?: string;
   origemDados: 'leitura_direta';
   seloOrigem: '🟢 Leitura Direta';
 }
@@ -245,6 +250,14 @@ export interface MlPromocaoRealItem {
   atinge_meta?: boolean;
   em_prejuizo?: boolean;
   meta_lucro_label?: string | null;
+  listingTypeId?: string;
+  listingTypeLabel?: string;
+  categoryId?: string;
+  catalogProductId?: string;
+  mappedSku?: string;
+  comissaoPct?: number;
+  taxaFixa?: number;
+  tarifaFonte?: 'listing_prices' | 'fallback';
   fonte_promocao?: 'seller_promotions' | 'vitrine_original_price';
   status_custo: 'Com Custo' | 'Sem Custo';
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
@@ -262,6 +275,11 @@ export interface MlGroupedPromotionItem {
   url: string;
   permalink: string;
   thumbnail: string;
+  listingTypeId?: string;
+  listingTypeLabel?: string;
+  categoryId?: string;
+  catalogProductId?: string;
+  mappedSku?: string;
   statusPrincipal: 'started' | 'candidate' | 'pending';
   statusPrincipalLabel: '✅ Você já ativou' | '🔥 Promoção Válida - Ativar';
   hasActiveCampaign: boolean;
@@ -270,6 +288,27 @@ export interface MlGroupedPromotionItem {
   opcoesCampanha: MlPromocaoRealItem[];
   totalCampanhas: number;
   melhorLucroLiquido: number | null;
+}
+
+export type MlListingModalityKey = 'classic' | 'premium' | 'other';
+
+export interface MlModalityVariantEntry<T> {
+  modality: MlListingModalityKey;
+  modalityLabel: string;
+  itemId: string;
+  listingTypeId: string;
+  data: T;
+}
+
+export interface MlProductModalityGroup<T> {
+  groupKey: string;
+  productTitle: string;
+  thumbnail: string;
+  mappedSku: string;
+  catalogProductId: string;
+  contaId: string;
+  nomeConta: string;
+  variants: MlModalityVariantEntry<T>[];
 }
 
 export interface MlPromocoesResponse {

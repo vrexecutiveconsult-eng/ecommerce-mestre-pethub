@@ -6,7 +6,10 @@ import {
   type MlAdsRoiRealBreakdown,
   type MlGroupedPromotionItem,
   type MlItemRealMetrics,
+  type MlListingModalityKey,
   type MlMetricsPeriodWindowAlias,
+  type MlModalityVariantEntry,
+  type MlProductModalityGroup,
   type MlPromocaoRealItem,
 } from '../types/mlMetrics';
 
@@ -135,6 +138,12 @@ export interface MonitoredListing {
   status_custo?: 'Com Custo' | 'Sem Custo';
   acos_ideal?: number | null;
   roas_objetivo?: number | null;
+  listingTypeId?: string;
+  categoryId?: string;
+  catalogProductId?: string;
+  thumbnail?: string;
+  mappedSku?: string;
+  tarifaFonte?: 'listing_prices' | 'fallback';
 }
 
 export interface PricingDefaults {
@@ -11018,6 +11027,7 @@ export interface ResolvedRealCostEconomics {
   impostoPct: number;
   comissaoPct: number;
   taxaFixa: number;
+  tarifaMl: number;
   freteEstimado: number;
   matchedSku?: string;
 }
@@ -11033,6 +11043,7 @@ export function resolveListingRealCostEconomics(params: {
   comissaoPctOverride?: number;
   impostoPctOverride?: number;
   taxaFixaOverride?: number;
+  tarifaMlOverride?: number;
   freteOverride?: number;
   directCostOverride?: number;
   inventoryItems: InventoryCostItem[];
@@ -11189,6 +11200,11 @@ export function resolveListingRealCostEconomics(params: {
         ? 18.5
         : 0;
 
+  const tarifaMl =
+    params.tarifaMlOverride !== undefined && params.tarifaMlOverride >= 0
+      ? Number(params.tarifaMlOverride.toFixed(2))
+      : Number((preco * (comissaoPct / 100) + taxaFixa).toFixed(2));
+
   if (custoCandidate <= 0) {
     return {
       custo_real: null,
@@ -11200,6 +11216,7 @@ export function resolveListingRealCostEconomics(params: {
       impostoPct,
       comissaoPct,
       taxaFixa,
+      tarifaMl,
       freteEstimado,
       matchedSku: matchedInv?.sku || params.sellerSku || undefined,
     };
@@ -11214,8 +11231,15 @@ export function resolveListingRealCostEconomics(params: {
     freteEstimado,
   });
 
-  const margemReal = Number(breakdown.margemPct.toFixed(2));
-  const lucroLiquido = Number(breakdown.lucroLiquido.toFixed(2));
+  const lucroLiquidoRaw =
+    params.tarifaMlOverride !== undefined && params.tarifaMlOverride >= 0
+      ? preco - custoCandidate - breakdown.impostoRs - tarifaMl - freteEstimado
+      : breakdown.lucroLiquido;
+  const lucroLiquido = Number(lucroLiquidoRaw.toFixed(2));
+  const margemReal =
+    preco > 0
+      ? Number(((lucroLiquidoRaw / preco) * 100).toFixed(2))
+      : Number(breakdown.margemPct.toFixed(2));
   const roasObjetivo =
     margemReal > 0 ? Number((1 / (margemReal / 100)).toFixed(2)) : null;
   const acosIdeal =
@@ -11231,6 +11255,7 @@ export function resolveListingRealCostEconomics(params: {
     impostoPct,
     comissaoPct,
     taxaFixa,
+    tarifaMl,
     freteEstimado,
     matchedSku: matchedInv?.sku || params.sellerSku || undefined,
   };
@@ -14899,6 +14924,7 @@ export interface ExtractedMlItemApiMetadata {
   preco: number;
   originalPrice: number;
   listingTypeId: string;
+  categoryId: string;
   catalogo: boolean;
   catalogProductId: string;
   status: string;
@@ -14939,6 +14965,7 @@ export function extractMlItemMetadataFromApiBody(
       ? Number(body.original_price) || 0
       : preco;
   const listingTypeId = String(body.listing_type_id || '').trim();
+  const categoryId = String(body.category_id || '').trim();
   const catalogo = Boolean(body.catalog_listing);
   const catalogProductId = String(body.catalog_product_id || '').trim();
   const status = String(body.status || 'active').trim().toLowerCase();
@@ -14952,9 +14979,255 @@ export function extractMlItemMetadataFromApiBody(
     preco: Number(preco.toFixed(2)),
     originalPrice: Number(originalPrice.toFixed(2)),
     listingTypeId,
+    categoryId,
     catalogo,
     catalogProductId,
     status,
+  };
+}
+
+export interface MlListingTypeBadgeInfo {
+  modality: MlListingModalityKey;
+  badgeText: string;
+  shortLabel: string;
+  listingTypeId: string;
+  isPremium: boolean;
+  isClassic: boolean;
+}
+
+export function getMlListingTypeBadgeInfo(
+  listingTypeId?: string | null,
+  tipoAnuncioFallback?: string | null
+): MlListingTypeBadgeInfo {
+  const raw = String(listingTypeId || '').trim().toLowerCase();
+  const fb = String(tipoAnuncioFallback || '').trim().toLowerCase();
+  if (raw === 'gold_pro' || (!raw && fb === 'premium')) {
+    return {
+      modality: 'premium',
+      badgeText: '💎 Premium',
+      shortLabel: 'Premium',
+      listingTypeId: raw || 'gold_pro',
+      isPremium: true,
+      isClassic: false,
+    };
+  }
+  if (raw === 'gold_special' || (!raw && (fb === 'clássico' || fb === 'classico'))) {
+    return {
+      modality: 'classic',
+      badgeText: '🏷️ Clássico',
+      shortLabel: 'Clássico',
+      listingTypeId: raw || 'gold_special',
+      isPremium: false,
+      isClassic: true,
+    };
+  }
+  return {
+    modality: 'other',
+    badgeText: raw ? `🏷️ ${raw}` : '🏷️ Anúncio',
+    shortLabel: raw || 'Padrão',
+    listingTypeId: raw,
+    isPremium: false,
+    isClassic: false,
+  };
+}
+
+export interface ParsedMlListingPriceFee {
+  source: 'listing_prices' | 'fallback';
+  saleFeeAmount: number;
+  comissaoPct: number;
+  taxaFixa: number;
+  listingTypeId: string;
+}
+
+export function parseMlListingPriceFee(params: {
+  apiJson: unknown;
+  price: number;
+  listingTypeId?: string;
+  catalogListing?: boolean;
+}): ParsedMlListingPriceFee {
+  const price = Math.max(0, Number(params.price) || 0);
+  const targetType = String(params.listingTypeId || '').trim().toLowerCase();
+  const rawList = Array.isArray(params.apiJson)
+    ? (params.apiJson as Array<Record<string, unknown>>)
+    : params.apiJson && typeof params.apiJson === 'object'
+      ? [params.apiJson as Record<string, unknown>]
+      : [];
+
+  const matchedEntry =
+    (targetType
+      ? rawList.find(
+          (e) => String(e?.listing_type_id || '').trim().toLowerCase() === targetType
+        )
+      : undefined) || rawList[0];
+
+  if (matchedEntry && typeof matchedEntry === 'object') {
+    const details =
+      matchedEntry.sale_fee_details && typeof matchedEntry.sale_fee_details === 'object'
+        ? (matchedEntry.sale_fee_details as Record<string, unknown>)
+        : {};
+    const rawSaleFee = Number(matchedEntry.sale_fee_amount);
+    const rawGross = Number(details.gross_amount);
+    const rawPct = Number(details.percentage_fee);
+    const rawFixed = Number(details.fixed_fee);
+
+    const hasOfficialSaleFee = Number.isFinite(rawSaleFee) && rawSaleFee > 0;
+    const hasOfficialPct = Number.isFinite(rawPct) && rawPct > 0;
+
+    if (hasOfficialSaleFee || hasOfficialPct) {
+      const taxaFixa =
+        Number.isFinite(rawFixed) && rawFixed >= 0 ? Number(rawFixed.toFixed(2)) : 0;
+      const saleFeeFromParts =
+        hasOfficialPct && price > 0
+          ? Number((price * (rawPct / 100) + taxaFixa).toFixed(2))
+          : 0;
+      const saleFeeAmount = hasOfficialSaleFee
+        ? Number(rawSaleFee.toFixed(2))
+        : Number.isFinite(rawGross) && rawGross > 0
+          ? Number(rawGross.toFixed(2))
+          : saleFeeFromParts;
+      const comissaoPct = hasOfficialPct
+        ? Number(rawPct.toFixed(2))
+        : price > 0
+          ? Number((Math.max(0, saleFeeAmount - taxaFixa) / price * 100).toFixed(2))
+          : 0;
+
+      return {
+        source: 'listing_prices',
+        saleFeeAmount,
+        comissaoPct,
+        taxaFixa,
+        listingTypeId:
+          String(matchedEntry.listing_type_id || targetType || '').trim(),
+      };
+    }
+  }
+
+  const isPremium = targetType === 'gold_pro';
+  const fallbackPct = isPremium ? 17 : params.catalogListing ? 14 : 12;
+  const fallbackFixed = price > 0 && price < 79 ? 6 : 0;
+  return {
+    source: 'fallback',
+    saleFeeAmount: Number((price * (fallbackPct / 100) + fallbackFixed).toFixed(2)),
+    comissaoPct: fallbackPct,
+    taxaFixa: fallbackFixed,
+    listingTypeId: targetType || (isPremium ? 'gold_pro' : 'gold_special'),
+  };
+}
+
+export interface ParsedStrictOfficialMlPromotion {
+  status: 'started' | 'candidate';
+  statusLabel: 'Ativa' | 'Elegível';
+  promocaoId: string;
+  promocaoNome: string;
+  promocaoTipo: string;
+  originalPrice: number;
+  dealPrice: number;
+  descontoPct: number;
+  dedupeCampaignKey: string;
+}
+
+export function parseStrictOfficialMlPromotionEntry(params: {
+  rawPromo: Record<string, unknown> | null | undefined;
+  itemId: string;
+  campaignNameById?: Map<string, string>;
+  fallbackPrice?: number;
+  fallbackOriginalPrice?: number;
+}): ParsedStrictOfficialMlPromotion | null {
+  const rawPromo = params.rawPromo;
+  if (!rawPromo || typeof rawPromo !== 'object') return null;
+
+  const normStatus = normalizeMlPromotionStatus(rawPromo.status);
+  // Exclui estritamente 'pending', 'finished' ou status desconhecido
+  if (normStatus !== 'started' && normStatus !== 'candidate') {
+    return null;
+  }
+
+  const itemUpper = (normalizeMlAdId(params.itemId) || params.itemId || '').toUpperCase();
+  const campaignObj =
+    rawPromo.campaign && typeof rawPromo.campaign === 'object'
+      ? (rawPromo.campaign as Record<string, unknown>)
+      : {};
+
+  const rawIdCandidate =
+    rawPromo.id && String(rawPromo.id).trim().toUpperCase() !== itemUpper
+      ? String(rawPromo.id).trim()
+      : '';
+  const promocaoId = String(
+    rawIdCandidate ||
+      campaignObj.id ||
+      rawPromo.campaign_id ||
+      rawPromo.__campaignId ||
+      ''
+  ).trim();
+
+  if (/^VITRINE_/i.test(promocaoId)) return null;
+
+  const promocaoTipo = String(
+    rawPromo.type || campaignObj.type || rawPromo.__campaignType || ''
+  ).trim();
+  const explicitCampaignName = String(
+    rawPromo.name ||
+      campaignObj.name ||
+      rawPromo.__campaignName ||
+      (promocaoId && params.campaignNameById?.get(promocaoId)) ||
+      ''
+  ).trim();
+
+  // Exige nome ou identificador real de campanha vindo da API
+  if (!explicitCampaignName && !promocaoId) {
+    return null;
+  }
+
+  const promocaoNome =
+    explicitCampaignName ||
+    (promocaoTipo ? `${promocaoTipo} (${promocaoId})` : `Campanha ${promocaoId}`);
+
+  const offersArr = Array.isArray(rawPromo.offers)
+    ? (rawPromo.offers as Array<Record<string, unknown>>)
+    : [];
+  const firstOffer = offersArr[0] || {};
+
+  const hasExplicitDealPrice =
+    Number(rawPromo.price) > 0 ||
+    Number(rawPromo.new_price) > 0 ||
+    Number(firstOffer.new_price) > 0 ||
+    Number(firstOffer.price) > 0 ||
+    Number(rawPromo.suggested_discounted_price) > 0 ||
+    Number(rawPromo.min_discounted_price) > 0 ||
+    Number(rawPromo.deal_price) > 0;
+  const hasExplicitDiscountPct =
+    Number(rawPromo.discount_percentage) > 0 ||
+    Number(firstOffer.discount_percentage) > 0;
+
+  if (!hasExplicitDealPrice && !hasExplicitDiscountPct) {
+    return null;
+  }
+
+  const priced = extractMlPromotionPriceAndDiscount({
+    rawPromo,
+    fallbackPrice: Number(params.fallbackPrice) || 0,
+    fallbackOriginalPrice: Number(params.fallbackOriginalPrice) || 0,
+  });
+
+  if (priced.dealPrice <= 0) {
+    return null;
+  }
+  if (priced.originalPrice > 0 && priced.dealPrice > priced.originalPrice) {
+    return null;
+  }
+
+  const dedupeCampaignKey = (promocaoId || explicitCampaignName).toLowerCase();
+
+  return {
+    status: normStatus,
+    statusLabel: normStatus === 'started' ? 'Ativa' : 'Elegível',
+    promocaoId,
+    promocaoNome,
+    promocaoTipo,
+    originalPrice: priced.originalPrice,
+    dealPrice: priced.dealPrice,
+    descontoPct: priced.descontoPct,
+    dedupeCampaignKey,
   };
 }
 
@@ -14967,6 +15240,9 @@ export interface CatalogoLojaPromoFallback {
   preco: number;
   originalPrice: number;
   catalogo: boolean;
+  listingTypeId?: string;
+  categoryId?: string;
+  catalogProductId?: string;
 }
 
 export function shouldEmitPromotionsPermissionWarning(params: {
@@ -14993,6 +15269,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     preco?: number;
     originalPrice?: number;
     listingTypeId?: string;
+    categoryId?: string;
     catalogo?: boolean;
     catalogProductId?: string;
     status?: string;
@@ -15010,6 +15287,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
   preco: number;
   originalPrice: number;
   listingTypeId: string;
+  categoryId: string;
   catalogo: boolean;
   catalogProductId: string;
   status: string;
@@ -15087,9 +15365,10 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     thumbnail,
     preco,
     originalPrice,
-    listingTypeId: String(api.listingTypeId || prev.listingTypeId || '').trim(),
+    listingTypeId: String(api.listingTypeId || prev.listingTypeId || cat?.listingTypeId || '').trim(),
+    categoryId: String(api.categoryId || prev.categoryId || cat?.categoryId || '').trim(),
     catalogo: Boolean(api.catalogo ?? prev.catalogo ?? cat?.catalogo ?? false),
-    catalogProductId: String(api.catalogProductId || prev.catalogProductId || '').trim(),
+    catalogProductId: String(api.catalogProductId || prev.catalogProductId || cat?.catalogProductId || '').trim(),
     status: String(api.status || prev.status || 'active').trim().toLowerCase(),
     faturamento30d: Math.max(0, Number(prev.faturamento30d) || 0),
     unidades30d: Math.max(0, Number(prev.unidades30d) || 0),
@@ -15112,6 +15391,11 @@ export function groupPromotionsByMlbId(
       permalink: string;
       url: string;
       thumbnail: string;
+      listingTypeId: string;
+      listingTypeLabel: string;
+      categoryId: string;
+      catalogProductId: string;
+      mappedSku: string;
       rawEntries: MlPromocaoRealItem[];
     }
   >();
@@ -15136,6 +15420,13 @@ export function groupPromotionsByMlbId(
     const candidateThumb = String(promo.thumbnail || '')
       .trim()
       .replace(/^http:\/\//i, 'https://');
+    const candidateListingTypeId = String(promo.listingTypeId || '').trim();
+    const candidateListingTypeLabel =
+      String(promo.listingTypeLabel || '').trim() ||
+      getMlListingTypeBadgeInfo(candidateListingTypeId).badgeText;
+    const candidateCategoryId = String(promo.categoryId || '').trim();
+    const candidateCatalogProductId = String(promo.catalogProductId || '').trim();
+    const candidateMappedSku = String(promo.mappedSku || candidateSku || '').trim();
 
     const normalizedEntry: MlPromocaoRealItem = {
       ...promo,
@@ -15147,6 +15438,11 @@ export function groupPromotionsByMlbId(
       permalink: candidatePermalink || candidateUrl,
       url: candidateUrl || candidatePermalink,
       thumbnail: candidateThumb,
+      listingTypeId: candidateListingTypeId || promo.listingTypeId,
+      listingTypeLabel: candidateListingTypeLabel,
+      categoryId: candidateCategoryId || promo.categoryId,
+      catalogProductId: candidateCatalogProductId || promo.catalogProductId,
+      mappedSku: candidateMappedSku || promo.mappedSku,
     };
 
     const existing = groupsMap.get(groupKey);
@@ -15161,6 +15457,11 @@ export function groupPromotionsByMlbId(
         permalink: candidatePermalink || candidateUrl,
         url: candidateUrl || candidatePermalink,
         thumbnail: candidateThumb,
+        listingTypeId: candidateListingTypeId,
+        listingTypeLabel: candidateListingTypeLabel,
+        categoryId: candidateCategoryId,
+        catalogProductId: candidateCatalogProductId,
+        mappedSku: candidateMappedSku,
         rawEntries: [normalizedEntry],
       });
     } else {
@@ -15176,6 +15477,19 @@ export function groupPromotionsByMlbId(
       }
       if (!existing.thumbnail && candidateThumb) {
         existing.thumbnail = candidateThumb;
+      }
+      if (!existing.listingTypeId && candidateListingTypeId) {
+        existing.listingTypeId = candidateListingTypeId;
+        existing.listingTypeLabel = candidateListingTypeLabel;
+      }
+      if (!existing.categoryId && candidateCategoryId) {
+        existing.categoryId = candidateCategoryId;
+      }
+      if (!existing.catalogProductId && candidateCatalogProductId) {
+        existing.catalogProductId = candidateCatalogProductId;
+      }
+      if (!existing.mappedSku && candidateMappedSku) {
+        existing.mappedSku = candidateMappedSku;
       }
       if (candidatePermalink && (!existing.permalink || isSyntheticMlItemUrl(existing.permalink))) {
         existing.permalink = candidatePermalink;
@@ -15199,6 +15513,11 @@ export function groupPromotionsByMlbId(
         permalink: g.permalink || raw.permalink,
         url: g.url || g.permalink || raw.url,
         thumbnail: g.thumbnail || raw.thumbnail,
+        listingTypeId: g.listingTypeId || raw.listingTypeId,
+        listingTypeLabel: g.listingTypeLabel || raw.listingTypeLabel,
+        categoryId: g.categoryId || raw.categoryId,
+        catalogProductId: g.catalogProductId || raw.catalogProductId,
+        mappedSku: g.mappedSku || raw.mappedSku,
       };
       const cKey =
         String(enriched.promocaoId || '').trim().toLowerCase() ||
@@ -15250,6 +15569,11 @@ export function groupPromotionsByMlbId(
       url: g.url,
       permalink: g.permalink,
       thumbnail: g.thumbnail,
+      listingTypeId: g.listingTypeId || undefined,
+      listingTypeLabel: g.listingTypeLabel || undefined,
+      categoryId: g.categoryId || undefined,
+      catalogProductId: g.catalogProductId || undefined,
+      mappedSku: g.mappedSku || undefined,
       statusPrincipal,
       statusPrincipalLabel,
       hasActiveCampaign,
@@ -15287,5 +15611,161 @@ export function groupPromotionsByMlbId(
     return (b.campanhaPrincipal.original_price || 0) - (a.campanhaPrincipal.original_price || 0);
   });
 }
+
+function groupModalityItemsGeneric<T>(
+  items: T[],
+  extract: (item: T) => {
+    itemId: string;
+    contaId: string;
+    nomeConta: string;
+    mappedSku: string;
+    catalogProductId: string;
+    listingTypeId: string;
+    tipoAnuncioFallback?: string;
+    title: string;
+    thumbnail: string;
+    allowMerge: boolean;
+  }
+): Array<MlProductModalityGroup<T>> {
+  const groups: Array<MlProductModalityGroup<T>> = [];
+  const bySkuKey = new Map<string, MlProductModalityGroup<T>>();
+  const byCatalogKey = new Map<string, MlProductModalityGroup<T>>();
+  const bySingleKey = new Map<string, MlProductModalityGroup<T>>();
+
+  for (const item of items) {
+    const meta = extract(item);
+    const contaKey = String(meta.contaId || '').trim().toLowerCase() || 'default';
+    const cleanSku = normalizeSkuKey(meta.mappedSku || '');
+    const cleanCatalog = String(meta.catalogProductId || '').trim().toUpperCase();
+    const skuMapKey = meta.allowMerge && cleanSku ? `${contaKey}::sku::${cleanSku}` : '';
+    const catMapKey =
+      meta.allowMerge && cleanCatalog ? `${contaKey}::cat::${cleanCatalog}` : '';
+    const singleMapKey = `${contaKey}::item::${meta.itemId || String(groups.length)}`;
+
+    let target =
+      (skuMapKey ? bySkuKey.get(skuMapKey) : undefined) ||
+      (catMapKey ? byCatalogKey.get(catMapKey) : undefined) ||
+      (!skuMapKey && !catMapKey ? bySingleKey.get(singleMapKey) : undefined);
+
+    if (!target) {
+      const groupKey = skuMapKey || catMapKey || singleMapKey;
+      target = {
+        groupKey,
+        productTitle: meta.title,
+        thumbnail: meta.thumbnail,
+        mappedSku: String(meta.mappedSku || '').trim(),
+        catalogProductId: cleanCatalog,
+        contaId: meta.contaId,
+        nomeConta: meta.nomeConta,
+        variants: [],
+      };
+      groups.push(target);
+      if (skuMapKey) bySkuKey.set(skuMapKey, target);
+      if (catMapKey) byCatalogKey.set(catMapKey, target);
+      if (!skuMapKey && !catMapKey) bySingleKey.set(singleMapKey, target);
+    } else {
+      if (skuMapKey && !bySkuKey.has(skuMapKey)) bySkuKey.set(skuMapKey, target);
+      if (catMapKey && !byCatalogKey.has(catMapKey)) byCatalogKey.set(catMapKey, target);
+      if (!target.thumbnail && meta.thumbnail) target.thumbnail = meta.thumbnail;
+      if (!target.mappedSku && meta.mappedSku) target.mappedSku = String(meta.mappedSku).trim();
+      if (!target.catalogProductId && cleanCatalog) target.catalogProductId = cleanCatalog;
+      if (
+        meta.title &&
+        !isFallbackOrPlaceholderPromoTitle(meta.title) &&
+        isFallbackOrPlaceholderPromoTitle(target.productTitle)
+      ) {
+        target.productTitle = meta.title;
+      }
+    }
+
+    const badgeInfo = getMlListingTypeBadgeInfo(
+      meta.listingTypeId,
+      meta.tipoAnuncioFallback
+    );
+    const variantEntry: MlModalityVariantEntry<T> = {
+      modality: badgeInfo.modality,
+      modalityLabel: badgeInfo.badgeText,
+      itemId: meta.itemId,
+      listingTypeId: badgeInfo.listingTypeId,
+      data: item,
+    };
+    const existingIdx = target.variants.findIndex(
+      (v) => v.itemId.toUpperCase() === meta.itemId.toUpperCase()
+    );
+    if (existingIdx >= 0) {
+      target.variants[existingIdx] = variantEntry;
+    } else {
+      target.variants.push(variantEntry);
+    }
+  }
+
+  const orderWeight: Record<MlListingModalityKey, number> = {
+    classic: 0,
+    premium: 1,
+    other: 2,
+  };
+  for (const g of groups) {
+    g.variants.sort((a, b) => orderWeight[a.modality] - orderWeight[b.modality]);
+  }
+  return groups;
+}
+
+export function groupPromotionsByModality(
+  groupedPromos: MlGroupedPromotionItem[]
+): Array<MlProductModalityGroup<MlGroupedPromotionItem>> {
+  return groupModalityItemsGeneric(groupedPromos || [], (g) => ({
+    itemId: normalizeMlAdId(g.itemId) || g.itemId.toUpperCase(),
+    contaId: String(g.contaId || ''),
+    nomeConta: String(g.nomeConta || ''),
+    mappedSku: String(g.mappedSku || g.SELLER_SKU || g.sellerSku || '').trim(),
+    catalogProductId: String(g.catalogProductId || '').trim(),
+    listingTypeId: String(
+      g.listingTypeId || g.campanhaPrincipal?.listingTypeId || ''
+    ).trim(),
+    title: String(g.title || g.titulo || g.itemId),
+    thumbnail: String(g.thumbnail || g.campanhaPrincipal?.thumbnail || '').trim(),
+    allowMerge: true,
+  }));
+}
+
+export function groupMonitoredListingsByModality<
+  T extends MonitoredListing & {
+    realMetrics?: MlItemRealMetrics | null;
+  },
+>(listings: T[]): Array<MlProductModalityGroup<T>> {
+  return groupModalityItemsGeneric(listings || [], (item) => {
+    const mlb =
+      item.realMetrics?.itemId ||
+      extractMlbItemIdFromUrl(item.url) ||
+      normalizeMlAdId(item.id) ||
+      item.id;
+    const isOwn = item.tipo === 'Meu Anuncio';
+    return {
+      itemId: normalizeMlAdId(mlb) || String(mlb || item.id).toUpperCase(),
+      contaId: String(item.contaId || item.realMetrics?.contaId || ''),
+      nomeConta: String(item.vendedor || item.realMetrics?.nomeConta || ''),
+      mappedSku: isOwn
+        ? String(
+            item.mappedSku ||
+              item.realMetrics?.mappedSku ||
+              item.sellerSku ||
+              item.realMetrics?.sellerSku ||
+              ''
+          ).trim()
+        : '',
+      catalogProductId: isOwn
+        ? String(item.catalogProductId || item.realMetrics?.catalogProductId || '').trim()
+        : '',
+      listingTypeId: String(
+        item.listingTypeId || item.realMetrics?.listingTypeId || ''
+      ).trim(),
+      tipoAnuncioFallback: item.tipoAnuncio || item.realMetrics?.tipoAnuncio,
+      title: String(item.titulo || item.grupoProduto || item.id),
+      thumbnail: String(item.thumbnail || item.realMetrics?.thumbnail || '').trim(),
+      allowMerge: isOwn,
+    };
+  });
+}
+
 
 

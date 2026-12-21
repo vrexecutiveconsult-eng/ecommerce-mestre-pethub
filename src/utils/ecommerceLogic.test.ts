@@ -18,8 +18,13 @@ import {
   extractJsonBlockFromText,
   extractMlbItemIdFromUrl,
   generateSeoTitles,
+  getMlListingTypeBadgeInfo,
+  groupMonitoredListingsByModality,
+  groupPromotionsByModality,
   normalizeRadarSentimentPayload,
   parseMlAdvertiserIdFromResponse,
+  parseMlListingPriceFee,
+  parseStrictOfficialMlPromotionEntry,
   selectWinningListing,
   type MonitoredListing,
   type PriceBandRule,
@@ -4686,6 +4691,7 @@ test('evaluateRealProfitWithOperationalExpenses deduz gastos rateados e marca em
       comissaoPct: 12,
       impostoPct: 6,
       taxaFixa: 0,
+      tarifaMl: 12,
       freteEstimado: 14,
       lucro_liquido: 18,
       margem_real: 18,
@@ -4712,6 +4718,7 @@ test('evaluateRealProfitWithOperationalExpenses deduz gastos rateados e marca em
       comissaoPct: 12,
       impostoPct: 6,
       taxaFixa: 0,
+      tarifaMl: 12,
       freteEstimado: 14,
       lucro_liquido: 18,
       margem_real: 18,
@@ -5955,5 +5962,237 @@ test('shouldEmitPromotionsPermissionWarning só exibe aviso de reconexão quando
     true
   );
 });
+
+test('getMlListingTypeBadgeInfo identifica gold_pro como Premium e gold_special como Clássico', () => {
+  const premium = getMlListingTypeBadgeInfo('gold_pro');
+  assert.equal(premium.modality, 'premium');
+  assert.equal(premium.badgeText, '💎 Premium');
+  assert.equal(premium.isPremium, true);
+
+  const classic = getMlListingTypeBadgeInfo('gold_special');
+  assert.equal(classic.modality, 'classic');
+  assert.equal(classic.badgeText, '🏷️ Clássico');
+  assert.equal(classic.isClassic, true);
+});
+
+test('parseMlListingPriceFee extrai tarifa oficial exata de /sites/MLB/listing_prices e faz fallback seguro', () => {
+  const officialObj = parseMlListingPriceFee({
+    apiJson: {
+      listing_type_id: 'gold_pro',
+      sale_fee_amount: 16.5,
+      sale_fee_details: {
+        percentage_fee: 17.5,
+        fixed_fee: 6.25,
+        gross_amount: 16.5,
+      },
+    },
+    price: 58.57,
+    listingTypeId: 'gold_pro',
+  });
+  assert.equal(officialObj.source, 'listing_prices');
+  assert.equal(officialObj.saleFeeAmount, 16.5);
+  assert.equal(officialObj.comissaoPct, 17.5);
+  assert.equal(officialObj.taxaFixa, 6.25);
+
+  const officialArr = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 21.6,
+        sale_fee_details: { percentage_fee: 12, fixed_fee: 0 },
+      },
+      {
+        listing_type_id: 'gold_pro',
+        sale_fee_amount: 30.6,
+        sale_fee_details: { percentage_fee: 17, fixed_fee: 0 },
+      },
+    ],
+    price: 180,
+    listingTypeId: 'gold_special',
+  });
+  assert.equal(officialArr.source, 'listing_prices');
+  assert.equal(officialArr.saleFeeAmount, 21.6);
+  assert.equal(officialArr.comissaoPct, 12);
+
+  const fallbackFee = parseMlListingPriceFee({
+    apiJson: null,
+    price: 60,
+    listingTypeId: 'gold_pro',
+  });
+  assert.equal(fallbackFee.source, 'fallback');
+  assert.equal(fallbackFee.comissaoPct, 17);
+  assert.equal(fallbackFee.taxaFixa, 6);
+});
+
+test('parseStrictOfficialMlPromotionEntry filtra estritamente started/candidate com campanha real e rejeita pending/sintéticas', () => {
+  const validStarted = parseStrictOfficialMlPromotionEntry({
+    rawPromo: {
+      id: 'P-MLB991',
+      name: 'Natal Pet 2026',
+      type: 'DEAL',
+      status: 'started',
+      original_price: 120,
+      price: 96,
+      variation_id: 112233,
+    },
+    itemId: 'MLB5649528745',
+    fallbackPrice: 120,
+  });
+  assert.ok(validStarted);
+  assert.equal(validStarted.status, 'started');
+  assert.equal(validStarted.promocaoNome, 'Natal Pet 2026');
+  assert.equal(validStarted.dealPrice, 96);
+  assert.equal(validStarted.dedupeCampaignKey, 'p-mlb991');
+
+  const validCandidateWithNestedCampaign = parseStrictOfficialMlPromotionEntry({
+    rawPromo: {
+      status: 'candidate',
+      campaign: { id: 'CAMP-ANITTACO', name: 'Anittaço' },
+      offers: [{ original_price: 100, new_price: 85, discount_percentage: 15 }],
+    },
+    itemId: 'MLB5649528745',
+    fallbackPrice: 100,
+  });
+  assert.ok(validCandidateWithNestedCampaign);
+  assert.equal(validCandidateWithNestedCampaign.status, 'candidate');
+  assert.equal(validCandidateWithNestedCampaign.promocaoNome, 'Anittaço');
+  assert.equal(validCandidateWithNestedCampaign.dealPrice, 85);
+
+  const rejectedPending = parseStrictOfficialMlPromotionEntry({
+    rawPromo: {
+      id: 'P-PEND',
+      name: 'Campanha Pendente',
+      status: 'pending',
+      original_price: 100,
+      price: 80,
+    },
+    itemId: 'MLB5649528745',
+  });
+  assert.equal(rejectedPending, null);
+
+  const rejectedNoCampaignNameOrId = parseStrictOfficialMlPromotionEntry({
+    rawPromo: {
+      id: 'MLB5649528745',
+      type: 'PRICE_DISCOUNT',
+      status: 'started',
+      original_price: 100,
+      price: 80,
+    },
+    itemId: 'MLB5649528745',
+  });
+  assert.equal(rejectedNoCampaignNameOrId, null);
+
+  const rejectedVitrine = parseStrictOfficialMlPromotionEntry({
+    rawPromo: {
+      id: 'VITRINE_MLB5649528745',
+      name: 'Promoção Ativa na Vitrine',
+      status: 'started',
+      original_price: 100,
+      price: 80,
+    },
+    itemId: 'MLB5649528745',
+  });
+  assert.equal(rejectedVitrine, null);
+
+  const rejectedNoLiteralPrice = parseStrictOfficialMlPromotionEntry({
+    rawPromo: {
+      id: 'P-EMPTY',
+      name: 'Sem Preço Real',
+      status: 'candidate',
+    },
+    itemId: 'MLB5649528745',
+    fallbackPrice: 100,
+  });
+  assert.equal(rejectedNoLiteralPrice, null);
+});
+
+test('groupPromotionsByModality e groupMonitoredListingsByModality agrupam Clássico e Premium pelo mesmo SKU ou catalog_product_id', () => {
+  const mkPromo = (
+    itemId: string,
+    listingTypeId: string,
+    mappedSku: string,
+    catalogProductId: string,
+    dealPrice: number
+  ) => ({
+    contaId: 'loja-1',
+    nomeConta: 'Pet Prime',
+    sellerId: '123',
+    itemId,
+    titulo: 'Ração Golden Gatos 10kg',
+    title: 'Ração Golden Gatos 10kg',
+    sellerSku: mappedSku,
+    SELLER_SKU: mappedSku,
+    mappedSku,
+    catalogProductId,
+    listingTypeId,
+    listingTypeLabel: listingTypeId === 'gold_pro' ? '💎 Premium' : '🏷️ Clássico',
+    url: `https://produto.mercadolivre.com.br/${itemId}-racao`,
+    permalink: `https://produto.mercadolivre.com.br/${itemId}-racao`,
+    thumbnail: 'https://http2.mlstatic.com/D_NQ_NP_123-I.jpg',
+    promocaoId: 'CAMP-1',
+    promocaoNome: 'Natal',
+    promocaoTipo: 'DEAL',
+    status: 'started' as const,
+    statusLabel: 'Ativa' as const,
+    original_price: 160,
+    deal_price: dealPrice,
+    desconto_pct: 10,
+    preco_atual: 160,
+    tarifa_ml: 20,
+    frete: 18,
+    imposto_valor: 8,
+    custo_real: 90,
+    lucro_liquido: 10,
+    margem_real: 7,
+    lucro_preco_atual: 18,
+    margem_preco_atual: 11,
+    status_custo: 'Com Custo' as const,
+    classificacao: 'lucrativa' as const,
+  });
+
+  const groupedByMlb = groupPromotionsByMlbId([
+    mkPromo('MLB200', 'gold_pro', 'SKU-GOLD-10', 'MLBU123', 148),
+    mkPromo('MLB100', 'gold_special', 'SKU-GOLD-10', 'MLBU123', 140),
+    mkPromo('MLB300', 'gold_special', '', '', 95),
+  ]);
+
+  const cardGroups = groupPromotionsByModality(groupedByMlb);
+  assert.equal(cardGroups.length, 2);
+  const sharedCard = cardGroups.find((c) => c.variants.length === 2);
+  assert.ok(sharedCard);
+  assert.equal(sharedCard.variants[0].modality, 'classic');
+  assert.equal(sharedCard.variants[0].itemId, 'MLB100');
+  assert.equal(sharedCard.variants[1].modality, 'premium');
+  assert.equal(sharedCard.variants[1].itemId, 'MLB200');
+
+  const baseListing = INITIAL_LISTINGS[0];
+  const listingCards = groupMonitoredListingsByModality([
+    {
+      ...baseListing,
+      id: 'MLB500',
+      contaId: 'loja-1',
+      url: 'https://produto.mercadolivre.com.br/MLB-500-tapete',
+      sellerSku: '',
+      catalogProductId: 'MLBU999',
+      listingTypeId: 'gold_pro',
+      tipoAnuncio: 'Premium',
+    },
+    {
+      ...baseListing,
+      id: 'MLB400',
+      contaId: 'loja-1',
+      url: 'https://produto.mercadolivre.com.br/MLB-400-tapete',
+      sellerSku: '',
+      catalogProductId: 'MLBU999',
+      listingTypeId: 'gold_special',
+      tipoAnuncio: 'Clássico',
+    },
+  ]);
+  assert.equal(listingCards.length, 1);
+  assert.equal(listingCards[0].variants.length, 2);
+  assert.equal(listingCards[0].variants[0].modalityLabel, '🏷️ Clássico');
+  assert.equal(listingCards[0].variants[1].modalityLabel, '💎 Premium');
+});
+
 
 

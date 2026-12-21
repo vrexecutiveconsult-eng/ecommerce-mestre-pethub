@@ -33,6 +33,8 @@ import {
   evaluateBuyBoxMatchProfitability,
   formatBrl,
   generateListingSuggestions,
+  getMlListingTypeBadgeInfo,
+  groupMonitoredListingsByModality,
   isAllowedBrazilMarketplaceUrl,
   parseNumeroBR,
   safeFetchJson,
@@ -195,6 +197,9 @@ export function ListingsManagerView({
   const [promoStatusFilter, setPromoStatusFilter] =
     useState<PromoStatusFilter>('todas');
   const [promoSearch, setPromoSearch] = useState('');
+  const [selectedVariantByGroupKey, setSelectedVariantByGroupKey] = useState<
+    Record<string, string>
+  >({});
 
   // Modal de Diagnóstico Acionável por IA Real (POST /api/ml/diagnostico-lucro)
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
@@ -819,11 +824,27 @@ export function ListingsManagerView({
         matchingInv && matchingInv.impostoPct >= 0
           ? matchingInv.impostoPct
           : item.impostoPct;
-      const comissao = item.comissaoPct > 0 ? item.comissaoPct : 12;
-      const taxaFixa = item.taxaFixa ?? (item.preco > 0 && item.preco < 79 ? 6 : 0);
+      const hasOfficialFee =
+        realMatch?.tarifaFonte === 'listing_prices' &&
+        typeof realMatch.comissaoPct === 'number' &&
+        realMatch.comissaoPct > 0;
+      const modalityInfo = getMlListingTypeBadgeInfo(
+        item.listingTypeId || realMatch?.listingTypeId,
+        item.tipoAnuncio || realMatch?.tipoAnuncio
+      );
+      const comissao = hasOfficialFee
+        ? realMatch!.comissaoPct!
+        : item.comissaoPct > 0
+          ? item.comissaoPct
+          : modalityInfo.isPremium
+            ? 17
+            : 12;
+      const taxaFixa = hasOfficialFee
+        ? realMatch!.taxaFixa ?? 0
+        : item.taxaFixa ?? (item.preco > 0 && item.preco < 79 ? 6 : 0);
       const frete = item.freteEstimado ?? (item.preco >= 79 ? 18.5 : 0);
 
-      const currentBreakdown = calculatePricingBreakdown({
+      const baseBreakdown = calculatePricingBreakdown({
         precoVenda: item.preco,
         meuCusto: custo,
         impostoPct: imposto,
@@ -831,6 +852,30 @@ export function ListingsManagerView({
         taxaFixa,
         freteEstimado: frete,
       });
+      const officialTarifaMl =
+        hasOfficialFee && typeof realMatch?.tarifa_ml === 'number' && realMatch.tarifa_ml > 0
+          ? realMatch.tarifa_ml
+          : Number((baseBreakdown.comissaoRs + taxaFixa).toFixed(2));
+      const adjustedProfit =
+        hasOfficialFee && typeof realMatch?.tarifa_ml === 'number' && realMatch.tarifa_ml > 0
+          ? Number(
+              (
+                item.preco -
+                custo -
+                baseBreakdown.impostoRs -
+                officialTarifaMl -
+                frete
+              ).toFixed(2)
+            )
+          : baseBreakdown.lucroLiquido;
+      const currentBreakdown = {
+        ...baseBreakdown,
+        lucroLiquido: adjustedProfit,
+        margemPct:
+          item.preco > 0
+            ? Number(((adjustedProfit / item.preco) * 100).toFixed(2))
+            : baseBreakdown.margemPct,
+      };
 
       const promoPrice =
         item.precoPromocional && Number(item.precoPromocional) > 0
@@ -917,6 +962,26 @@ export function ListingsManagerView({
 
       return {
         ...item,
+        thumbnail: String(item.thumbnail || realMatch?.thumbnail || '').trim(),
+        listingTypeId: String(item.listingTypeId || realMatch?.listingTypeId || '').trim(),
+        catalogProductId: String(
+          item.catalogProductId || realMatch?.catalogProductId || ''
+        ).trim(),
+        mappedSku: String(
+          item.mappedSku ||
+            realMatch?.mappedSku ||
+            matchingInv?.sku ||
+            item.sellerSku ||
+            realMatch?.sellerSku ||
+            ''
+        ).trim(),
+        modalityInfo,
+        tarifaMlDisplay: officialTarifaMl,
+        tarifaComissaoPct: comissao,
+        tarifaFixaDisplay: taxaFixa,
+        tarifaFonteDisplay: (realMatch?.tarifaFonte || item.tarifaFonte || 'fallback') as
+          | 'listing_prices'
+          | 'fallback',
         resolvedCusto: custo,
         matchedCostFromUpSeller: Boolean(matchingInv && matchingInv.custoCompra > 0),
         currentBreakdown,
@@ -981,6 +1046,11 @@ export function ListingsManagerView({
     }
     return result;
   }, [listingsWithPromoAnalysis, promoFilter, buyBoxFilter, onlyWithoutCost]);
+
+  const groupedListingCards = useMemo(
+    () => groupMonitoredListingsByModality(finalFilteredListings),
+    [finalFilteredListings]
+  );
 
   const allVisibleSelected =
     finalFilteredListings.length > 0 &&
@@ -2135,7 +2205,12 @@ export function ListingsManagerView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#334155]/60 text-slate-200">
-                    {finalFilteredListings.map((item) => {
+                    {groupedListingCards.map((card) => {
+                      const selectedVarId = selectedVariantByGroupKey[card.groupKey];
+                      const activeVariant =
+                        card.variants.find((v) => v.itemId === selectedVarId) ||
+                        card.variants[0];
+                      const item = activeVariant.data;
                       const breakdown = item.currentBreakdown;
                       const promoBreakdown = item.promoBreakdown;
                       const isConfirmingDelete = confirmDeleteId === item.id;
@@ -2148,7 +2223,7 @@ export function ListingsManagerView({
 
                       return (
                         <tr
-                          key={item.id}
+                          key={card.groupKey}
                           data-testid={`managed-listing-row-${item.id}`}
                           className={`transition-colors ${
                             isSelected
@@ -2169,7 +2244,7 @@ export function ListingsManagerView({
                           </td>
                           <td className="py-3 pr-3 font-tabular align-top">
                             <span className="inline-block rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-300">
-                              {item.sellerSku || item.grupoProduto || item.id}
+                              {item.mappedSku || item.sellerSku || item.grupoProduto || item.id}
                             </span>
                             {item.matchedCostFromUpSeller && (
                               <div className="mt-1 text-[10px] text-emerald-400/90">
@@ -2177,15 +2252,13 @@ export function ListingsManagerView({
                               </div>
                             )}
                           </td>
-                          <td className="max-w-xs px-3 py-3 align-top">
+                          <td className="max-w-sm px-3 py-3 align-top">
                             <div className="flex items-start gap-2.5">
-                              {item.realMetrics?.thumbnail && (
-                                <ListingThumbnail
-                                  src={item.realMetrics.thumbnail}
-                                  alt={item.titulo || item.grupoProduto}
-                                  sizeClass="h-10 w-10"
-                                />
-                              )}
+                              <ListingThumbnail
+                                src={item.thumbnail || card.thumbnail}
+                                alt={item.titulo || item.grupoProduto}
+                                sizeClass="h-11 w-11"
+                              />
                               <div className="min-w-0 flex-1">
                                 <div
                                   className="truncate font-semibold text-slate-100"
@@ -2193,7 +2266,56 @@ export function ListingsManagerView({
                                 >
                                   {item.titulo || item.grupoProduto}
                                 </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                {card.variants.length > 1 && (
+                                  <div
+                                    role="tablist"
+                                    aria-label="Alternar modalidade Clássico ou Premium"
+                                    className="mt-1 flex flex-wrap items-center gap-1"
+                                    data-testid={`listing-modality-tabs-${card.groupKey}`}
+                                  >
+                                    {card.variants.map((variant) => {
+                                      const isTabActive = variant.itemId === activeVariant.itemId;
+                                      const isPremium = variant.modality === 'premium';
+                                      return (
+                                        <button
+                                          key={variant.itemId}
+                                          type="button"
+                                          role="tab"
+                                          aria-selected={isTabActive}
+                                          onClick={() =>
+                                            setSelectedVariantByGroupKey((prev) => ({
+                                              ...prev,
+                                              [card.groupKey]: variant.itemId,
+                                            }))
+                                          }
+                                          data-testid={`listing-modality-tab-${variant.itemId}`}
+                                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                                            isTabActive
+                                              ? isPremium
+                                                ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                                                : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                                              : 'border-white/10 bg-slate-900/75 text-slate-400 hover:border-white/25 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          <span>{variant.modalityLabel}</span>
+                                          <span className="font-mono opacity-80">
+                                            ({variant.itemId})
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                  <span
+                                    className={`inline-flex items-center rounded border px-1.5 py-0.2 text-[10px] font-semibold ${
+                                      item.modalityInfo.isPremium
+                                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                                        : 'border-slate-500/40 bg-slate-800/80 text-slate-200'
+                                    }`}
+                                  >
+                                    {item.modalityInfo.badgeText}
+                                  </span>
                                   <span className="text-sky-300 font-medium">{item.marketplace}</span>
                                   <span>·</span>
                                   <span>{item.full ? 'Full' : 'Normal'}</span>
@@ -2208,10 +2330,10 @@ export function ListingsManagerView({
                                       href={item.url}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="ml-1 inline-flex items-center text-slate-400 hover:text-sky-300"
-                                      title="Abrir anúncio original"
+                                      className="ml-1 inline-flex items-center gap-0.5 text-sky-300 hover:underline"
+                                      title="Abrir anúncio oficial no Mercado Livre"
                                     >
-                                      <ExternalLink className="h-3 w-3" />
+                                      <span>Abrir Anúncio ↗</span>
                                     </a>
                                   )}
                                 </div>
@@ -2467,6 +2589,11 @@ export function ListingsManagerView({
                                 >
                                   Atual: {formatBrl(breakdown.lucroLiquido)} ({breakdown.margemPct.toFixed(1)}%)
                                 </div>
+                                <div className="text-[10px] text-slate-400">
+                                  Tarifa ML{item.tarifaFonteDisplay === 'listing_prices' ? ' (Oficial)' : ''}:{' '}
+                                  {formatBrl(item.tarifaMlDisplay)} ({item.tarifaComissaoPct.toFixed(1)}%
+                                  {item.tarifaFixaDisplay > 0 ? ` + ${formatBrl(item.tarifaFixaDisplay)}` : ''})
+                                </div>
                                 {item.realMetrics &&
                                   typeof item.realMetrics.gastos === 'number' &&
                                   item.realMetrics.gastos > 0 && (
@@ -2668,7 +2795,12 @@ export function ListingsManagerView({
           ) : (
             /* Visualização em Cards */
             <div className="space-y-3">
-              {finalFilteredListings.map((item) => {
+              {groupedListingCards.map((card) => {
+                const selectedVarId = selectedVariantByGroupKey[card.groupKey];
+                const activeVariant =
+                  card.variants.find((v) => v.itemId === selectedVarId) ||
+                  card.variants[0];
+                const item = activeVariant.data;
                 const breakdown = item.currentBreakdown;
                 const promoBreakdown = item.promoBreakdown;
                 const isConfirmingDelete = confirmDeleteId === item.id;
@@ -2677,7 +2809,7 @@ export function ListingsManagerView({
 
                 return (
                   <article
-                    key={item.id}
+                    key={card.groupKey}
                     data-testid={`managed-listing-${item.id}`}
                     className={`glass-card listing-card-interactive rounded-2xl p-4 ${
                       isSelected
@@ -2708,11 +2840,20 @@ export function ListingsManagerView({
                               ? 'Meu Anúncio'
                               : 'Concorrente'}
                           </span>
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                              item.modalityInfo.isPremium
+                                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                                : 'border-slate-500/40 bg-slate-800/80 text-slate-200'
+                            }`}
+                          >
+                            {item.modalityInfo.badgeText}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span className="text-sky-300 font-medium">{item.marketplace}</span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono text-sky-300 font-semibold">
-                            SKU: {item.sellerSku || item.grupoProduto || item.id}
+                            SKU: {item.mappedSku || item.sellerSku || item.grupoProduto || item.id}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{item.full ? 'Full' : 'Envio Normal'}</span>
@@ -2739,9 +2880,58 @@ export function ListingsManagerView({
                           )}
                         </div>
 
-                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-100">
-                          {item.titulo || item.grupoProduto}
-                        </h3>
+                        <div className="mt-2 flex items-start gap-3">
+                          <ListingThumbnail
+                            src={item.thumbnail || card.thumbnail}
+                            alt={item.titulo || item.grupoProduto}
+                            sizeClass="h-14 w-14"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <h3 className="truncate text-sm font-bold text-slate-100">
+                              {item.titulo || item.grupoProduto}
+                            </h3>
+                            {card.variants.length > 1 && (
+                              <div
+                                role="tablist"
+                                aria-label="Alternar modalidade Clássico ou Premium"
+                                className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                                data-testid={`listing-card-modality-tabs-${card.groupKey}`}
+                              >
+                                {card.variants.map((variant) => {
+                                  const isTabActive = variant.itemId === activeVariant.itemId;
+                                  const isPremium = variant.modality === 'premium';
+                                  return (
+                                    <button
+                                      key={variant.itemId}
+                                      type="button"
+                                      role="tab"
+                                      aria-selected={isTabActive}
+                                      onClick={() =>
+                                        setSelectedVariantByGroupKey((prev) => ({
+                                          ...prev,
+                                          [card.groupKey]: variant.itemId,
+                                        }))
+                                      }
+                                      data-testid={`listing-card-modality-tab-${variant.itemId}`}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                        isTabActive
+                                          ? isPremium
+                                            ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                                            : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                                          : 'border-white/10 bg-slate-900/75 text-slate-400 hover:border-white/25 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      <span>{variant.modalityLabel}</span>
+                                      <span className="font-mono text-[10px] opacity-80">
+                                        ({variant.itemId})
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
 
                         <div className="font-tabular mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
                           <span>
@@ -2832,6 +3022,16 @@ export function ListingsManagerView({
                                   </div>
                                 )}
                               </div>
+                              <span>
+                                Tarifa ML{item.tarifaFonteDisplay === 'listing_prices' ? ' (Oficial)' : ''}:{' '}
+                                <strong className="text-slate-200">
+                                  {formatBrl(item.tarifaMlDisplay)}
+                                </strong>{' '}
+                                <span className="text-slate-400">
+                                  ({item.tarifaComissaoPct.toFixed(1)}%
+                                  {item.tarifaFixaDisplay > 0 ? ` + ${formatBrl(item.tarifaFixaDisplay)}` : ''})
+                                </span>
+                              </span>
                               <span>
                                 Lucro Atual:{' '}
                                 <strong
@@ -3074,10 +3274,10 @@ export function ListingsManagerView({
                               href={item.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex max-w-full items-center gap-1 truncate text-[11px] text-slate-400 hover:text-sky-300"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300 transition hover:bg-sky-500/20"
                             >
                               <ExternalLink className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{item.url}</span>
+                              <span>Abrir Anúncio ↗</span>
                             </a>
                           </div>
                         )}
