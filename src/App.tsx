@@ -68,6 +68,7 @@ import {
   type UpsellerSkuMapRow,
 } from './utils/ecommerceLogic';
 import { LoginView, type AuthUserSession } from './components/LoginView';
+import { StockMappingView } from './components/StockMappingView';
 import { DataOriginBadge } from './components/DataOriginBadge';
 import { MyStoreStatsBar, type CustomDateRange } from './components/MyStoreStatsBar';
 import {
@@ -183,6 +184,13 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         subtitle:
           'Importação/exportação de estoque, Lucro Real e recomendação individual de Ads',
         icon: Boxes,
+      },
+      {
+        id: 'mapeamento_estoque',
+        label: 'Mapeamento de Estoque',
+        subtitle:
+          'Vínculo entre SKUs/KIT SKUs do UpSeller e anúncios do Mercado Livre em SKU_Map_Relationship',
+        icon: Link2,
       },
       {
         id: 'relatorios_loja',
@@ -375,6 +383,11 @@ export default function App() {
     useState<FactoryPrefillPayload | null>(null);
   const [pricePrefill, setPricePrefill] =
     useState<InventoryToPricePrefill | null>(null);
+  const [stockMappingCounts, setStockMappingCounts] = useState<{
+    mapped: number;
+    pending: number;
+  } | null>(null);
+  const [stockMappingImportNotice, setStockMappingImportNotice] = useState('');
 
   // Estados de preferências de alertas de preço
   const [priceBandRules, setPriceBandRules] = useState<
@@ -424,6 +437,7 @@ export default function App() {
   const [mlResumoPeriodo, setMlResumoPeriodo] =
     useState<MlResumoPeriodoResponse | null>(null);
   const [mlResumoLoading, setMlResumoLoading] = useState(false);
+  const [mlResumoError, setMlResumoError] = useState('');
   const [mlApiError, setMlApiError] = useState('');
 
   // Estado do formulário do modal de novo anúncio / importação de catálogo
@@ -886,14 +900,19 @@ export default function App() {
           setMlRealMetrics(res.data);
           setMlApiError('');
         } else {
+          const httpTag = res.status > 0 ? `HTTP ${res.status}: ` : '';
           setMlApiError(
-            res.error ||
+            `${httpTag}${
+              res.error ||
               'Não foi possível atualizar as métricas oficiais do Mercado Livre.'
+            }`
           );
         }
-      } catch {
+      } catch (err) {
         setMlApiError(
-          'Erro de comunicação ao consultar métricas oficiais do Mercado Livre.'
+          `Erro de comunicação ao consultar métricas oficiais do Mercado Livre${
+            err instanceof Error && err.message ? `: ${err.message}` : '.'
+          }`
         );
       } finally {
         setMlRealMetricsLoading(false);
@@ -951,17 +970,25 @@ export default function App() {
         }
         if (res.ok && res.data?.ok) {
           setMlResumoPeriodo(res.data);
+          setMlResumoError('');
           setMlApiError('');
         } else {
-          setMlApiError(
+          const httpTag = res.status > 0 ? `HTTP ${res.status}: ` : '';
+          const realMsg = `${httpTag}${
             res.error ||
-              'Não foi possível carregar o resumo financeiro do período no Mercado Livre.'
-          );
+            'Não foi possível carregar o resumo financeiro do período no Mercado Livre.'
+          }`;
+          setMlResumoPeriodo(null);
+          setMlResumoError(realMsg);
+          setMlApiError(realMsg);
         }
-      } catch {
-        setMlApiError(
-          'Erro de comunicação ao consultar o resumo do período no Mercado Livre.'
-        );
+      } catch (err) {
+        const realMsg = `Erro de comunicação ao consultar GET /orders/search no Mercado Livre${
+          err instanceof Error && err.message ? `: ${err.message}` : '.'
+        }`;
+        setMlResumoPeriodo(null);
+        setMlResumoError(realMsg);
+        setMlApiError(realMsg);
       } finally {
         setMlResumoLoading(false);
       }
@@ -1020,6 +1047,59 @@ export default function App() {
     fetchMlRealMetrics,
     fetchMlResumoPeriodo,
   ]);
+
+  // Contador em tempo real de Mapeados (🟢) vs. Pendentes (🟡) na sub-aba Mapeamento de Estoque
+  useEffect(() => {
+    if (!authSession) {
+      setStockMappingCounts(null);
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams();
+    if (selectedAccountId && selectedAccountId !== 'all') {
+      params.set('contaId', selectedAccountId);
+    }
+    void safeFetchJson<{
+      ok?: boolean;
+      resumo?: { totalVinculados?: number; baseUpSellerTotal?: number };
+      itens?: Array<{ skuUpSellerVinculado?: string | null }>;
+      baseUpSeller?: Array<{ sku: string }>;
+      relacoesManuais?: Array<{ skuUpSeller: string }>;
+    }>(`/api/custos/mapeamento?${params.toString()}`, {
+      headers: {
+        Authorization: `Bearer ${authSession.token}`,
+        'Accept-Language': 'pt-BR,pt;q=0.9',
+      },
+    })
+      .then((res) => {
+        if (cancelled || !res.ok || !res.data?.ok) return;
+        const base = Array.isArray(res.data.baseUpSeller) ? res.data.baseUpSeller : [];
+        const itens = Array.isArray(res.data.itens) ? res.data.itens : [];
+        const rels = Array.isArray(res.data.relacoesManuais) ? res.data.relacoesManuais : [];
+        const mappedSkuSet = new Set<string>();
+        for (const r of rels) {
+          const k = String(r.skuUpSeller || '').trim().toUpperCase();
+          if (k) mappedSkuSet.add(k);
+        }
+        for (const it of itens) {
+          const k = String(it.skuUpSellerVinculado || '').trim().toUpperCase();
+          if (k) mappedSkuSet.add(k);
+        }
+        let mapped = 0;
+        for (const b of base) {
+          const k = String(b.sku || '').trim().toUpperCase();
+          if (k && mappedSkuSet.has(k)) mapped += 1;
+        }
+        setStockMappingCounts({
+          mapped,
+          pending: Math.max(0, base.length - mapped),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authSession, selectedAccountId, inventoryItems.length]);
 
   // Atualização automática a cada 5 minutos (300.000 ms) quando conectado ao Mercado Livre
   useEffect(() => {
@@ -2386,6 +2466,7 @@ export default function App() {
             realConversion30dPct={mlRealMetrics?.resumo?.d30.taxaConversaoPct}
             mlRealMetrics={mlRealMetrics}
             mlResumoPeriodo={mlResumoPeriodo}
+            mlResumoError={mlResumoError}
             dashboardPeriod={mlDashboardPeriod}
             customDateRange={mlCustomDateRange}
             onChangeDashboardPeriod={handleChangeDashboardPeriod}
@@ -2423,6 +2504,20 @@ export default function App() {
                         }`}
                       />
                       <span>{tab.label}</span>
+                      {tab.id === 'mapeamento_estoque' && stockMappingCounts && (
+                        <span
+                          data-testid="subtab-mapeamento-counts"
+                          className="font-tabular inline-flex items-center gap-1 rounded-md border border-[#334155] bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-bold"
+                        >
+                          <span className="text-emerald-300">
+                            🟢 {stockMappingCounts.mapped}
+                          </span>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-amber-300">
+                            🟡 {stockMappingCounts.pending}
+                          </span>
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -2479,6 +2574,7 @@ export default function App() {
                 selectedAccountId={selectedAccountId}
                 mlResumoPeriodo={mlResumoPeriodo}
                 mlResumoLoading={mlResumoLoading}
+                mlResumoError={mlResumoError}
                 dashboardPeriod={mlDashboardPeriod}
                 onChangeDashboardPeriod={handleChangeDashboardPeriod}
                 mlRealMetrics={mlRealMetrics}
@@ -2713,6 +2809,28 @@ export default function App() {
                 onSendToFactory={(payload) => {
                   setFactoryPrefill(payload);
                   setActiveModule('fabrica');
+                }}
+                mappingCounts={stockMappingCounts}
+                onOpenStockMapping={(notice) => {
+                  if (notice) setStockMappingImportNotice(notice);
+                  setActiveModule('mapeamento_estoque');
+                }}
+              />
+            )}
+            {activeModule === 'mapeamento_estoque' && (
+              <StockMappingView
+                authToken={authSession.token}
+                usuario={authSession.user.usuario}
+                selectedAccountId={selectedAccountId}
+                hasConnectedOAuth={hasConnectedOAuth}
+                inventoryItems={scopedInventoryItems}
+                importedNotice={stockMappingImportNotice}
+                onDismissImportedNotice={() => setStockMappingImportNotice('')}
+                onCountsChange={setStockMappingCounts}
+                onMappingChanged={() => {
+                  void loadWorkspace(authSession, false);
+                  void fetchMlRealMetrics(authSession, { force: true });
+                  void fetchMlResumoPeriodo(authSession, { force: true });
                 }}
               />
             )}

@@ -4933,3 +4933,106 @@ test('isMlMetricsCacheFresh e sanitizeBrasiliaTimestampLabel bloqueiam epoch 0 (
     '2026-12-20 14:35:00'
   );
 });
+
+test('rankMlSuggestionsForUpSellerItem prioriza SKU exato e semelhança de título, peso e quantidade (Top 3)', async () => {
+  const { rankMlSuggestionsForUpSellerItem } = await import('./ecommerceLogic.js');
+
+  const suggestions = rankMlSuggestionsForUpSellerItem({
+    upSellerSku: 'KIT-WHISKAS-P54',
+    upSellerTitle: 'catalog: Kit 54 Sachês Whiskas Gatos Carne Molho 85g',
+    mlListings: [
+      {
+        mlbId: 'MLB1001',
+        contaId: 'c1',
+        titulo: 'Ração Golden Cães Adultos 15kg',
+        sellerSku: 'GOLDEN-15',
+        preco: 159.9,
+      },
+      {
+        mlbId: 'MLB1002',
+        contaId: 'c1',
+        titulo: 'Kit 54 Sachês Whiskas Carne ao Molho 85g Gatos Adultos',
+        sellerSku: 'WHISKAS-OUTRO',
+        preco: 119.9,
+      },
+      {
+        mlbId: 'MLB1003',
+        contaId: 'c1',
+        titulo: 'Sachê Whiskas Frango Molho 85g',
+        sellerSku: 'WHISKAS-FR',
+        preco: 29.9,
+      },
+      {
+        mlbId: 'MLB1004',
+        contaId: 'c1',
+        titulo: 'Kit Whiskas Carne',
+        sellerSku: 'KIT-WHISKAS-P54',
+        preco: 118.0,
+      },
+    ],
+    limit: 3,
+  });
+
+  assert.equal(suggestions.length, 3);
+  assert.equal(suggestions[0].mlbId, 'MLB1004');
+  assert.equal(suggestions[0].score, 99);
+  assert.equal(suggestions[1].mlbId, 'MLB1002');
+  assert.ok(suggestions[1].score > suggestions[2].score);
+});
+
+test('buildStrictDailyOrderSeries mantém zero estrito em dias sem pedidos reais e soma literal sem estimativas', async () => {
+  const { buildStrictDailyOrderSeries } = await import('./ecommerceLogic');
+  const map = new Map([
+    [
+      '2026-12-19',
+      { dateKeyBr: '2026-12-19', faturamento: 250.5, unidades: 3, pedidos: 2 },
+    ],
+    [
+      '2026-12-20',
+      { dateKeyBr: '2026-12-20', faturamento: 149.5, unidades: 1, pedidos: 1 },
+    ],
+  ]);
+
+  const result = buildStrictDailyOrderSeries({
+    dateSlots: [
+      { dateKeyBr: '2026-12-18', dataBr: '18/12' },
+      { dateKeyBr: '2026-12-19', dataBr: '19/12' },
+      { dateKeyBr: '2026-12-20', dataBr: '20/12' },
+      { dateKeyBr: '2026-12-21', dataBr: '21/12' },
+    ],
+    dailyTotalsByDate: map,
+  });
+
+  // Dias sem pedidos (18/12 e 21/12) devem ser estritamente 0
+  assert.deepEqual(result.rows[0], {
+    dateKeyBr: '2026-12-18',
+    dataBr: '18/12',
+    faturamento: 0,
+    unidades: 0,
+    pedidos: 0,
+  });
+  assert.deepEqual(result.rows[3], {
+    dateKeyBr: '2026-12-21',
+    dataBr: '21/12',
+    faturamento: 0,
+    unidades: 0,
+    pedidos: 0,
+  });
+
+  // Soma literal exata e ticket médio por pedidos pagos
+  assert.equal(result.totals.faturamento, 400);
+  assert.equal(result.totals.unidades, 4);
+  assert.equal(result.totals.pedidos, 3);
+  assert.equal(result.totals.ticketMedio, 133.33);
+
+  // Período totalmente vazio deve ter ticketMedio = 0
+  const emptyResult = buildStrictDailyOrderSeries({
+    dateSlots: [{ dateKeyBr: '2026-12-21', dataBr: '21/12' }],
+    dailyTotalsByDate: new Map(),
+  });
+  assert.equal(emptyResult.totals.faturamento, 0);
+  assert.equal(emptyResult.totals.unidades, 0);
+  assert.equal(emptyResult.totals.pedidos, 0);
+  assert.equal(emptyResult.totals.ticketMedio, 0);
+});
+

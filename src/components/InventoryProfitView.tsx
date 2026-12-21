@@ -92,6 +92,8 @@ interface InventoryProfitViewProps {
   hasConnectedOAuth?: boolean;
   mlRealMetrics?: MlRealMetricsResponse | null;
   onRefreshMlMetrics?: () => void;
+  mappingCounts?: { mapped: number; pending: number } | null;
+  onOpenStockMapping?: (notice?: string) => void;
 }
 
 function getChannelBadgeClasses(canal: AdsBoostChannel): string {
@@ -164,6 +166,8 @@ export function InventoryProfitView({
   hasConnectedOAuth,
   mlRealMetrics,
   onRefreshMlMetrics,
+  mappingCounts = null,
+  onOpenStockMapping,
 }: InventoryProfitViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1044,6 +1048,11 @@ export function InventoryProfitView({
         type: 'ok',
         text: `${sourceLabel} sincronizado com Estoque_Custos: ${data.importedCount ?? 0} novo(s) e ${data.updatedCount ?? 0} atualizado(s) (${parsedItems.length} lido(s)).`,
       });
+      if (onOpenStockMapping && parsedItems.length > 0) {
+        onOpenStockMapping(
+          `Planilha "${sourceLabel}" importada (${data.importedCount ?? 0} novo(s), ${data.updatedCount ?? 0} atualizado(s)). Confirme o mapeamento abaixo ou clique em ⚡ Mapear Automático por SKU.`
+        );
+      }
     } catch {
       setFeedback({
         type: 'error',
@@ -1758,6 +1767,25 @@ export function InventoryProfitView({
             >
               Colar Planilha
             </button>
+
+            {onOpenStockMapping && (
+              <button
+                type="button"
+                onClick={() => onOpenStockMapping()}
+                data-testid="open-stock-mapping-tab-btn"
+                className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/12 px-3.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-500/20 whitespace-nowrap"
+              >
+                <Link2 className="h-3.5 w-3.5 text-amber-300" />
+                <span>Mapeamento de Estoque</span>
+                {mappingCounts && (
+                  <span className="font-tabular rounded-md border border-[#334155] bg-slate-950/80 px-1.5 py-0.5 text-[10px]">
+                    <span className="text-emerald-300">🟢 {mappingCounts.mapped}</span>
+                    {' · '}
+                    <span className="text-amber-300">🟡 {mappingCounts.pending}</span>
+                  </span>
+                )}
+              </button>
+            )}
 
             <button
               type="button"

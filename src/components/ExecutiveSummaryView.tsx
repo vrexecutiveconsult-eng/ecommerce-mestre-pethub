@@ -74,6 +74,7 @@ interface ExecutiveSummaryViewProps {
   selectedAccountId?: string;
   mlResumoPeriodo?: MlResumoPeriodoResponse | null;
   mlResumoLoading?: boolean;
+  mlResumoError?: string;
   dashboardPeriod?: MlDashboardPeriodKey;
   onChangeDashboardPeriod?: (p: MlDashboardPeriodKey) => void;
   mlRealMetrics?: MlRealMetricsResponse | null;
@@ -123,9 +124,11 @@ function ProductThumbnail({
 function RealPeriodSalesVisitsChart({
   series,
   loading,
+  errorMessage,
 }: {
   series: MlPeriodDailySeriesPoint[];
   loading: boolean;
+  errorMessage?: string;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [metricView, setMetricView] = useState<'ambos' | 'faturamento' | 'unidades'>('ambos');
@@ -135,6 +138,17 @@ function RealPeriodSalesVisitsChart({
       <div className="flex h-64 items-center justify-center gap-2 rounded-xl border border-[#334155] bg-slate-900/40 text-xs text-slate-300">
         <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
         Carregando série diária real de vendas e visitas...
+      </div>
+    );
+  }
+
+  if (errorMessage && series.length === 0) {
+    return (
+      <div
+        data-testid="painel-chart-error-empty"
+        className="flex h-64 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/10 p-6 text-center text-xs text-rose-200"
+      >
+        Falha ao carregar pedidos reais em GET /orders/search: {errorMessage}
       </div>
     );
   }
@@ -299,7 +313,8 @@ function RealPeriodSalesVisitsChart({
           const primaryVal = metricView === 'unidades' ? d.unidades : d.faturamento;
           const barTop =
             metricView === 'unidades' ? getUnitsY(primaryVal) : getRevY(primaryVal);
-          const barH = Math.max(primaryVal > 0 ? 4 : 1.5, padT + innerH - barTop);
+          const barH =
+            primaryVal > 0 ? Math.max(2, padT + innerH - barTop) : 0;
           const isHov = hoveredIdx === i;
           return (
             <g
@@ -316,14 +331,16 @@ function RealPeriodSalesVisitsChart({
                 fill={isHov ? 'rgba(56, 189, 248, 0.08)' : 'transparent'}
                 rx={4}
               />
-              <rect
-                x={cx - barW / 2}
-                y={barTop}
-                width={barW}
-                height={barH}
-                rx={4}
-                fill={primaryVal > 0 ? (isHov ? '#34D399' : '#10B981') : '#1E293B'}
-              />
+              {barH > 0 && (
+                <rect
+                  x={cx - barW / 2}
+                  y={barTop}
+                  width={barW}
+                  height={barH}
+                  rx={4}
+                  fill={isHov ? '#34D399' : '#10B981'}
+                />
+              )}
               {(series.length <= 8 ||
                 i === 0 ||
                 i === series.length - 1 ||
@@ -621,6 +638,7 @@ export function ExecutiveSummaryView({
   selectedAccountId = '',
   mlResumoPeriodo = null,
   mlResumoLoading = false,
+  mlResumoError = '',
   dashboardPeriod = '30d',
   onChangeDashboardPeriod,
   mlRealMetrics = null,
@@ -682,38 +700,38 @@ export function ExecutiveSummaryView({
   );
 
   const directResumoWindow =
-    hasConnectedOAuth && dashboardPeriod !== 'custom'
+    hasConnectedOAuth && !mlResumoError && dashboardPeriod !== 'custom'
       ? mlRealMetrics?.resumo?.[resumoWindowKey] ?? null
       : null;
 
-  const periodTotais = resumoMatchesPeriod
-    ? mlResumoPeriodo!.totais
-    : directResumoWindow
-      ? {
-          faturamento: directResumoWindow.faturamento,
-          pedidosPagos: directResumoWindow.pedidos,
-          unidadesVendidas: directResumoWindow.unidades,
-          ticketMedio:
-            directResumoWindow.pedidos > 0
-              ? Number((directResumoWindow.faturamento / directResumoWindow.pedidos).toFixed(2))
-              : directResumoWindow.unidades > 0
-                ? Number((directResumoWindow.faturamento / directResumoWindow.unidades).toFixed(2))
+  const periodTotais = mlResumoError
+    ? undefined
+    : resumoMatchesPeriod
+      ? mlResumoPeriodo!.totais
+      : directResumoWindow
+        ? {
+            faturamento: directResumoWindow.faturamento,
+            pedidosPagos: directResumoWindow.pedidos,
+            unidadesVendidas: directResumoWindow.unidades,
+            ticketMedio:
+              directResumoWindow.pedidos > 0
+                ? Number((directResumoWindow.faturamento / directResumoWindow.pedidos).toFixed(2))
                 : 0,
-          visitas: directResumoWindow.visitas,
-          cliques: directResumoWindow.visitas,
-          taxaConversaoPct: directResumoWindow.taxaConversaoPct,
-          lucroLiquidoReal: null,
-          faturamentoComCusto: 0,
-          itensComCusto: 0,
-          totalItensComVenda: directResumoWindow.unidades > 0 ? 1 : 0,
-          anunciosAtivos: mlRealMetrics?.resumo?.totalAnuncios ?? 0,
-          pctFull: 0,
-          pctCatalogo: 0,
-        }
-      : mlResumoPeriodo?.totais;
+            visitas: directResumoWindow.visitas,
+            cliques: directResumoWindow.visitas,
+            taxaConversaoPct: directResumoWindow.taxaConversaoPct,
+            lucroLiquidoReal: null,
+            faturamentoComCusto: 0,
+            itensComCusto: 0,
+            totalItensComVenda: directResumoWindow.unidades > 0 ? 1 : 0,
+            anunciosAtivos: mlRealMetrics?.resumo?.totalAnuncios ?? 0,
+            pctFull: 0,
+            pctCatalogo: 0,
+          }
+        : undefined;
 
   const fallbackWinningFromRealMetrics = useMemo<MlPeriodWinningListing | null>(() => {
-    if (!hasConnectedOAuth || dashboardPeriod === 'custom') return null;
+    if (!hasConnectedOAuth || Boolean(mlResumoError) || dashboardPeriod === 'custom') return null;
     const candidates = (mlRealMetrics?.items || [])
       .filter((it) => (it.janelas[resumoWindowKey]?.unidades || 0) > 0)
       .sort(
@@ -750,11 +768,13 @@ export function ExecutiveSummaryView({
       origemDados: 'leitura_direta',
       seloOrigem: '🟢 Leitura Direta',
     };
-  }, [hasConnectedOAuth, dashboardPeriod, mlRealMetrics?.items, resumoWindowKey]);
+  }, [hasConnectedOAuth, mlResumoError, dashboardPeriod, mlRealMetrics?.items, resumoWindowKey]);
 
-  const strictWinningListing = resumoMatchesPeriod
-    ? mlResumoPeriodo!.anuncioVencedorReal || fallbackWinningFromRealMetrics
-    : fallbackWinningFromRealMetrics;
+  const strictWinningListing = mlResumoError
+    ? null
+    : resumoMatchesPeriod
+      ? mlResumoPeriodo!.anuncioVencedorReal || fallbackWinningFromRealMetrics
+      : fallbackWinningFromRealMetrics;
 
   const displayedUpdatedBr =
     sanitizeBrasiliaTimestampLabel(mlResumoPeriodo?.atualizadoEmBr) ||
@@ -951,8 +971,25 @@ export function ExecutiveSummaryView({
               </div>
             </div>
 
+            {/* Erro real de /orders/search */}
+            {hasConnectedOAuth && mlResumoError && (
+              <div
+                role="alert"
+                data-testid="painel-orders-error"
+                className="mb-4 flex items-start gap-2.5 rounded-xl border border-rose-500/45 bg-rose-500/10 p-3.5 text-xs text-rose-200"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div>
+                  <strong className="font-bold text-rose-100">
+                    Erro real na consulta de pedidos (GET /orders/search):
+                  </strong>{' '}
+                  {mlResumoError}
+                </div>
+              </div>
+            )}
+
             {/* KPIs do Período */}
-            {hasConnectedOAuth && periodTotais && (
+            {hasConnectedOAuth && !mlResumoError && periodTotais && (
               <div
                 onAnimationEnd={() => setFadeActive(false)}
                 className={`font-tabular mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 transition-opacity duration-200 ${
@@ -1030,8 +1067,9 @@ export function ExecutiveSummaryView({
             )}
 
             <RealPeriodSalesVisitsChart
-              series={mlResumoPeriodo?.serieDiaria || []}
+              series={mlResumoError ? [] : mlResumoPeriodo?.serieDiaria || []}
               loading={mlResumoLoading}
+              errorMessage={mlResumoError}
             />
           </section>
 

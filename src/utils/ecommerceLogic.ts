@@ -20,6 +20,7 @@ export type ModuleId =
   | 'resgate'
   | 'ranking'
   | 'estoque_lucro'
+  | 'mapeamento_estoque'
   | 'precificar'
   | 'tendencias'
   | 'consultor'
@@ -12404,6 +12405,167 @@ export function rankUpSellerSuggestionsForMlListing(params: {
   return scored.slice(0, limit);
 }
 
+export interface MlListingTitleSimilaritySuggestion {
+  mlbId: string;
+  contaId: string;
+  titulo: string;
+  sellerSku: string;
+  thumbnail: string;
+  url: string;
+  preco: number;
+  estoqueMl: number;
+  score: number;
+  motivosMatch: string[];
+}
+
+export function rankMlSuggestionsForUpSellerItem<
+  T extends {
+    mlbId: string;
+    contaId: string;
+    titulo: string;
+    sellerSku?: string;
+    thumbnail?: string;
+    url?: string;
+    preco?: number;
+    estoqueMl?: number;
+  },
+>(params: {
+  upSellerSku: string;
+  upSellerTitle: string;
+  mlListings: T[];
+  limit?: number;
+}): MlListingTitleSimilaritySuggestion[] {
+  const limit = Math.max(1, Math.min(10, params.limit ?? 3));
+  const cleanUpTitle = stripCatalogPrefixFromTitle(
+    params.upSellerTitle || params.upSellerSku
+  );
+  const upSignals = extractTitleSimilaritySignals(
+    cleanUpTitle,
+    params.upSellerSku || ''
+  );
+  const upSkuNorm = normalizeSkuKey(params.upSellerSku || '');
+
+  const scored: MlListingTitleSimilaritySuggestion[] = [];
+
+  for (const ml of params.mlListings || []) {
+    const mlCleanTitle = stripCatalogPrefixFromTitle(ml.titulo || ml.mlbId);
+    const mlSignals = extractTitleSimilaritySignals(
+      mlCleanTitle,
+      ml.sellerSku || ''
+    );
+    const mlSkuNorm = normalizeSkuKey(ml.sellerSku || '');
+
+    const exactSkuMatch = Boolean(upSkuNorm && mlSkuNorm && upSkuNorm === mlSkuNorm);
+    const matchedTokens: string[] = [];
+    for (const tk of upSignals.tokens) {
+      if (mlSignals.tokenSet.has(tk)) {
+        matchedTokens.push(tk);
+      } else if (
+        tk.length >= 4 &&
+        mlSignals.tokens.some((mt) => mt.startsWith(tk) || tk.startsWith(mt))
+      ) {
+        matchedTokens.push(tk);
+      }
+    }
+
+    const nonNumericMatched = matchedTokens.filter((t) => !/^\d+$/.test(t));
+    const upRecall =
+      upSignals.tokens.length > 0
+        ? matchedTokens.length / upSignals.tokens.length
+        : 0;
+    const unionSize = new Set([...mlSignals.tokens, ...upSignals.tokens]).size;
+    const jaccard = unionSize > 0 ? matchedTokens.length / unionSize : 0;
+
+    let score = exactSkuMatch ? 99 : upRecall * 44 + jaccard * 18;
+    const motivosMatch: string[] = [];
+    if (exactSkuMatch) {
+      motivosMatch.push('SKU exato');
+    }
+
+    let matchedQty: number | null = null;
+    for (const q of upSignals.quantities) {
+      if (mlSignals.quantities.has(q)) {
+        matchedQty = q;
+        break;
+      }
+    }
+    if (matchedQty !== null) {
+      if (!exactSkuMatch) score += 28;
+      motivosMatch.push(`${matchedQty} unid./sachês`);
+    } else if (
+      !exactSkuMatch &&
+      upSignals.quantities.size > 0 &&
+      mlSignals.quantities.size > 0
+    ) {
+      score -= 16;
+    }
+
+    let matchedWeight: string | null = null;
+    for (const w of upSignals.weightsCanonical) {
+      if (mlSignals.weightsCanonical.has(w)) {
+        matchedWeight = w;
+        break;
+      }
+    }
+    if (matchedWeight) {
+      if (!exactSkuMatch) score += 18;
+      motivosMatch.push(matchedWeight);
+    } else if (
+      !exactSkuMatch &&
+      upSignals.weightsCanonical.size > 0 &&
+      mlSignals.weightsCanonical.size > 0
+    ) {
+      score -= 10;
+    }
+
+    let bigramHits = 0;
+    for (const bg of upSignals.bigrams) {
+      if (mlSignals.bigrams.has(bg)) {
+        bigramHits += 1;
+      }
+    }
+    if (!exactSkuMatch && bigramHits > 0) {
+      score += Math.min(16, bigramHits * 8);
+    }
+
+    if (nonNumericMatched.length > 0) {
+      motivosMatch.push(`Palavras: ${nonNumericMatched.slice(0, 4).join(', ')}`);
+    }
+
+    if (
+      !exactSkuMatch &&
+      nonNumericMatched.length === 0 &&
+      matchedQty === null &&
+      matchedWeight === null
+    ) {
+      continue;
+    }
+
+    const boundedScore = Math.max(0, Math.min(99, Math.round(score)));
+    if (boundedScore <= 8) continue;
+
+    scored.push({
+      mlbId: ml.mlbId,
+      contaId: ml.contaId,
+      titulo: mlCleanTitle,
+      sellerSku: ml.sellerSku || '',
+      thumbnail: ml.thumbnail || '',
+      url: ml.url || '',
+      preco: Number(ml.preco || 0),
+      estoqueMl: Number(ml.estoqueMl || 0),
+      score: boundedScore,
+      motivosMatch,
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.titulo.length - b.titulo.length;
+  });
+
+  return scored.slice(0, limit);
+}
+
 export function matchMlListingWithUpSellerAndMap(params: {
   contaId: string;
   itemId: string;
@@ -13608,3 +13770,74 @@ export function sanitizeBrasiliaTimestampLabel(value: unknown): string {
   return text;
 }
 
+export interface StrictDailyOrderBucket {
+  dateKeyBr: string;
+  faturamento: number;
+  unidades: number;
+  pedidos: number;
+}
+
+export interface StrictDailyOrdersSummary {
+  faturamento: number;
+  unidades: number;
+  pedidos: number;
+  ticketMedio: number;
+}
+
+/**
+ * Soma literal e deduplicada de pedidos reais do Mercado Livre (GET /orders/search)
+ * agrupados exclusivamente pela data exata de criação em America/Sao_Paulo (-03:00).
+ * Dias sem pedidos retornam estritamente 0 (sem curvas simuladas nem estimativas).
+ */
+export function buildStrictDailyOrderSeries(params: {
+  dateSlots: Array<{ dateKeyBr: string; dataBr: string }>;
+  dailyTotalsByDate: ReadonlyMap<string, StrictDailyOrderBucket>;
+}): {
+  rows: Array<{
+    dateKeyBr: string;
+    dataBr: string;
+    faturamento: number;
+    unidades: number;
+    pedidos: number;
+  }>;
+  totals: StrictDailyOrdersSummary;
+} {
+  let totalFaturamento = 0;
+  let totalUnidades = 0;
+  let totalPedidos = 0;
+
+  const rows = params.dateSlots.map((slot) => {
+    const bucket = params.dailyTotalsByDate.get(slot.dateKeyBr);
+    const faturamento = bucket
+      ? Number(Math.max(0, Number(bucket.faturamento) || 0).toFixed(2))
+      : 0;
+    const unidades = bucket ? Math.max(0, Math.round(Number(bucket.unidades) || 0)) : 0;
+    const pedidos = bucket ? Math.max(0, Math.round(Number(bucket.pedidos) || 0)) : 0;
+
+    totalFaturamento += faturamento;
+    totalUnidades += unidades;
+    totalPedidos += pedidos;
+
+    return {
+      dateKeyBr: slot.dateKeyBr,
+      dataBr: slot.dataBr,
+      faturamento,
+      unidades,
+      pedidos,
+    };
+  });
+
+  const roundedFat = Number(totalFaturamento.toFixed(2));
+  const ticketMedio =
+    totalPedidos > 0 ? Number((roundedFat / totalPedidos).toFixed(2)) : 0;
+
+  return {
+    rows,
+    totals: {
+      faturamento: roundedFat,
+      unidades: totalUnidades,
+      pedidos: totalPedidos,
+      ticketMedio,
+    },
+  };
+}

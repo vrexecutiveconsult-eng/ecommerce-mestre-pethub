@@ -30,6 +30,7 @@ interface MyStoreStatsBarProps {
   realConversion30dPct?: number;
   mlRealMetrics?: MlRealMetricsResponse | null;
   mlResumoPeriodo?: MlResumoPeriodoResponse | null;
+  mlResumoError?: string;
   dashboardPeriod?: MlDashboardPeriodKey;
   customDateRange?: CustomDateRange;
   onChangeDashboardPeriod?: (
@@ -308,6 +309,7 @@ export function MyStoreStatsBar({
   realConversion30dPct,
   mlRealMetrics = null,
   mlResumoPeriodo,
+  mlResumoError = '',
   dashboardPeriod = '30d',
   customDateRange,
   onChangeDashboardPeriod,
@@ -323,7 +325,7 @@ export function MyStoreStatsBar({
   );
   const useStrictMlTotals = resumoMatchesPeriod;
   const directResumoWindow =
-    hasConnectedOAuth && dashboardPeriod !== 'custom' && mlRealMetrics?.resumo
+    hasConnectedOAuth && !mlResumoError && dashboardPeriod !== 'custom' && mlRealMetrics?.resumo
       ? dashboardPeriod === 'hoje'
         ? mlRealMetrics.resumo.h24
         : dashboardPeriod === '7d'
@@ -437,27 +439,40 @@ export function MyStoreStatsBar({
   const visitasPeriodo = useStrictMlTotals
     ? mlResumoPeriodo!.totais.visitas
     : directResumoWindow?.visitas ?? realVisits24h;
-  const vendasPeriodo = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.unidadesVendidas
-    : directResumoWindow?.unidades ?? stats.vendasHoje;
-  const conversaoPeriodo = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.taxaConversaoPct
-    : directResumoWindow?.taxaConversaoPct ?? realConversion30dPct;
-  const faturamentoBruto = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.faturamento
-    : directResumoWindow?.faturamento ?? stats.faturamentoBruto;
-  const lucroLiquidoReal = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.lucroLiquidoReal
-    : stats.lucroLiquidoReal;
+  const hasOrdersError = hasConnectedOAuth && Boolean(mlResumoError);
+  const vendasPeriodo = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.unidadesVendidas
+      : directResumoWindow?.unidades ?? (hasConnectedOAuth ? 0 : stats.vendasHoje);
+  const conversaoPeriodo = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.taxaConversaoPct
+      : directResumoWindow?.taxaConversaoPct ?? realConversion30dPct;
+  const faturamentoBruto = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.faturamento
+      : directResumoWindow?.faturamento ?? (hasConnectedOAuth ? 0 : stats.faturamentoBruto);
+  const lucroLiquidoReal = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.lucroLiquidoReal
+      : hasConnectedOAuth
+        ? null
+        : stats.lucroLiquidoReal;
   const directTicketMedio =
     directResumoWindow && directResumoWindow.pedidos > 0
       ? Number((directResumoWindow.faturamento / directResumoWindow.pedidos).toFixed(2))
-      : directResumoWindow && directResumoWindow.unidades > 0
-        ? Number((directResumoWindow.faturamento / directResumoWindow.unidades).toFixed(2))
+      : directResumoWindow
+        ? 0
         : null;
-  const ticketMedio = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.ticketMedio
-    : directTicketMedio ?? stats.ticketMedio;
+  const ticketMedio = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.ticketMedio
+      : directTicketMedio ?? (hasConnectedOAuth ? 0 : stats.ticketMedio);
   const pctFull = useStrictMlTotals
     ? mlResumoPeriodo!.totais.pctFull
     : stats.pctFull;
@@ -465,15 +480,27 @@ export function MyStoreStatsBar({
     ? mlResumoPeriodo!.totais.pctCatalogo
     : stats.pctCatalogo;
 
-  const custosTotais = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.custosTotais
-    : stats.custosTotais;
-  const taxasMarketplaceTotais = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.taxasMarketplaceTotais
-    : stats.taxasMarketplaceTotais;
-  const faturamentoComCusto = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.faturamentoComCusto
-    : stats.faturamentoComCusto;
+  const custosTotais = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.custosTotais
+      : hasConnectedOAuth
+        ? null
+        : stats.custosTotais;
+  const taxasMarketplaceTotais = hasOrdersError
+    ? null
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.taxasMarketplaceTotais
+      : hasConnectedOAuth
+        ? null
+        : stats.taxasMarketplaceTotais;
+  const faturamentoComCusto = hasOrdersError
+    ? 0
+    : useStrictMlTotals
+      ? mlResumoPeriodo!.totais.faturamentoComCusto
+      : hasConnectedOAuth
+        ? 0
+        : stats.faturamentoComCusto;
 
   const revenueDistribution = useMemo(
     () =>
@@ -673,11 +700,15 @@ export function MyStoreStatsBar({
               <span className="text-slate-400">
                 Vendas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'}):
               </span>
-              <strong data-testid="store-stat-vendas" className="text-emerald-300">
-                <AnimatedMetricNumber
-                  value={vendasPeriodo}
-                  format={(n) => `${Math.round(n)} un.`}
-                />
+              <strong data-testid="store-stat-vendas" className={vendasPeriodo === null ? 'text-rose-400' : 'text-emerald-300'}>
+                {vendasPeriodo === null ? (
+                  'Erro API'
+                ) : (
+                  <AnimatedMetricNumber
+                    value={vendasPeriodo}
+                    format={(n) => `${Math.round(n)} un.`}
+                  />
+                )}
               </strong>
             </div>
 
@@ -702,19 +733,25 @@ export function MyStoreStatsBar({
               <span className="text-slate-400">Faturamento ({periodLabel}):</span>
               <strong
                 data-testid="store-stat-faturamento"
-                className="text-slate-100"
+                className={faturamentoBruto === null ? 'text-rose-400' : 'text-slate-100'}
               >
-                <AnimatedMetricNumber
-                  value={faturamentoBruto}
-                  format={formatBrl}
-                />
+                {faturamentoBruto === null ? (
+                  'Erro API'
+                ) : (
+                  <AnimatedMetricNumber
+                    value={faturamentoBruto}
+                    format={formatBrl}
+                  />
+                )}
               </strong>
             </div>
 
             <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
               <span className="text-slate-400">Lucro Líquido Real:</span>
-              <strong data-testid="store-stat-lucro" className={profitClass}>
-                {lucroLiquidoReal === null ? (
+              <strong data-testid="store-stat-lucro" className={hasOrdersError ? 'text-rose-400' : profitClass}>
+                {hasOrdersError ? (
+                  'Erro API'
+                ) : lucroLiquidoReal === null ? (
                   'Cadastrar Custos'
                 ) : (
                   <AnimatedMetricNumber
@@ -727,8 +764,12 @@ export function MyStoreStatsBar({
 
             <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
               <span className="text-slate-400">Ticket Médio:</span>
-              <strong data-testid="store-stat-ticket" className="text-slate-100">
-                <AnimatedMetricNumber value={ticketMedio} format={formatBrl} />
+              <strong data-testid="store-stat-ticket" className={ticketMedio === null ? 'text-rose-400' : 'text-slate-100'}>
+                {ticketMedio === null ? (
+                  'Erro API'
+                ) : (
+                  <AnimatedMetricNumber value={ticketMedio} format={formatBrl} />
+                )}
               </strong>
             </div>
 
