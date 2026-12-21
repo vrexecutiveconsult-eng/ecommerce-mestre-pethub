@@ -48,6 +48,7 @@ interface StockMappingModalProps {
   upSellerItem: InventoryCostItem | null;
   mlListings: SyncedMlMappingListing[];
   currentlyLinkedMlbId?: string | null;
+  linkedMlbIdsForCurrentSku?: string[];
   saving?: boolean;
   error?: string;
   onClose: () => void;
@@ -94,6 +95,7 @@ export function StockMappingModal({
   upSellerItem,
   mlListings,
   currentlyLinkedMlbId = null,
+  linkedMlbIdsForCurrentSku,
   saving = false,
   error = '',
   onClose,
@@ -171,9 +173,23 @@ export function StockMappingModal({
     );
   }, [mlListings, searchTerm]);
 
-  const linkedMlListing = currentlyLinkedMlbId
-    ? mlById.get(currentlyLinkedMlbId.toUpperCase()) ?? null
-    : null;
+  const currentSkuLinkedMlbSet = useMemo(() => {
+    const set = new Set<string>();
+    if (currentlyLinkedMlbId) {
+      set.add(currentlyLinkedMlbId.toUpperCase());
+    }
+    if (Array.isArray(linkedMlbIdsForCurrentSku)) {
+      for (const m of linkedMlbIdsForCurrentSku) {
+        if (m) set.add(m.toUpperCase());
+      }
+    }
+    return set;
+  }, [currentlyLinkedMlbId, linkedMlbIdsForCurrentSku]);
+
+  const currentSkuLinkedMlbList = useMemo(
+    () => Array.from(currentSkuLinkedMlbSet),
+    [currentSkuLinkedMlbSet]
+  );
 
   const selectedCandidate = selectedCandidateMlbId
     ? mlById.get(selectedCandidateMlbId.toUpperCase()) ?? null
@@ -182,6 +198,9 @@ export function StockMappingModal({
   const selectedCandidateCompat = selectedCandidate
     ? compatByMlbId.get(selectedCandidate.mlbId.toUpperCase()) ?? null
     : null;
+
+  const formatLinkCountLabel = (count: number) =>
+    count === 1 ? '1 anúncio' : `${count} anúncios`;
 
   if (!open || !upSellerItem) return null;
 
@@ -231,30 +250,50 @@ export function StockMappingModal({
                 <span className="font-mono rounded-md border border-sky-400/40 bg-slate-900 px-2 py-0.5 text-xs font-bold text-sky-300">
                   SKU: {upSellerItem.sku}
                 </span>
-                {linkedMlListing && (
+                {currentSkuLinkedMlbList.length > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                     <CheckCircle2 className="h-3 w-3" />
-                    Vinculado a {linkedMlListing.mlbId}
+                    Vinculado a {formatLinkCountLabel(currentSkuLinkedMlbList.length)}
                   </span>
                 )}
               </div>
-              {currentlyLinkedMlbId && onUnlink && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() =>
-                    onUnlink(
-                      currentlyLinkedMlbId,
-                      linkedMlListing?.contaId || upSellerItem.contaId || '',
-                      upSellerItem.sku
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
-                >
-                  ❌ Desvincular
-                </button>
-              )}
+              <span className="text-[10px] font-medium text-slate-400">
+                N:1 ativo — adicionar outro anúncio mantém os atuais
+              </span>
             </div>
+
+            {currentSkuLinkedMlbList.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {currentSkuLinkedMlbList.map((mlbUpper) => {
+                  const mlObj = mlById.get(mlbUpper);
+                  return (
+                    <span
+                      key={mlbUpper}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-slate-900/80 px-2 py-1 text-[11px] text-emerald-200"
+                    >
+                      <span className="font-mono font-semibold">{mlbUpper}</span>
+                      {onUnlink && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            onUnlink(
+                              mlbUpper,
+                              mlObj?.contaId || upSellerItem.contaId || '',
+                              upSellerItem.sku
+                            )
+                          }
+                          title={`Desvincular apenas ${mlbUpper}`}
+                          className="rounded px-1 text-[10px] font-bold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
 
             <h3 className="mt-2 text-sm font-bold text-slate-100">
               {cleanUpTitle}
@@ -317,10 +356,17 @@ export function StockMappingModal({
                 {topSuggestions.map((sug, idx) => {
                   const fullMl = mlById.get(sug.mlbId.toUpperCase());
                   if (!fullMl) return null;
-                  const isCurrentLink =
-                    currentlyLinkedMlbId?.toUpperCase() === fullMl.mlbId.toUpperCase();
+                  const isCurrentLink = currentSkuLinkedMlbSet.has(
+                    fullMl.mlbId.toUpperCase()
+                  );
                   const isCandidate =
                     selectedCandidate?.mlbId.toUpperCase() === fullMl.mlbId.toUpperCase();
+                  const linkedOtherSku =
+                    !isCurrentLink &&
+                    fullMl.skuUpSellerVinculado &&
+                    normalizeSkuKey(fullMl.skuUpSellerVinculado) !== upSellerSkuNorm
+                      ? fullMl.skuUpSellerVinculado
+                      : null;
                   return (
                     <div
                       key={`${sug.contaId}-${sug.mlbId}`}
@@ -350,7 +396,12 @@ export function StockMappingModal({
                             )}
                             {isCurrentLink && (
                               <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                                Vínculo atual
+                                Vinculado a este SKU
+                              </span>
+                            )}
+                            {linkedOtherSku && (
+                              <span className="rounded border border-slate-500/40 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                Ligado a {linkedOtherSku}
                               </span>
                             )}
                           </div>
@@ -418,10 +469,17 @@ export function StockMappingModal({
                 </div>
               ) : (
                 filteredMlListings.map((ml) => {
-                  const isCurrentLink =
-                    currentlyLinkedMlbId?.toUpperCase() === ml.mlbId.toUpperCase();
+                  const isCurrentLink = currentSkuLinkedMlbSet.has(
+                    ml.mlbId.toUpperCase()
+                  );
                   const isCandidate =
                     selectedCandidate?.mlbId.toUpperCase() === ml.mlbId.toUpperCase();
+                  const linkedOtherSku =
+                    !isCurrentLink &&
+                    ml.skuUpSellerVinculado &&
+                    normalizeSkuKey(ml.skuUpSellerVinculado) !== upSellerSkuNorm
+                      ? ml.skuUpSellerVinculado
+                      : null;
                   const compat = compatByMlbId.get(ml.mlbId.toUpperCase());
                   const hasConflict = Boolean(compat && !compat.compatible);
                   return (
@@ -456,7 +514,12 @@ export function StockMappingModal({
                             </span>
                             {isCurrentLink && (
                               <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                                Vínculo atual
+                                Vinculado a este SKU
+                              </span>
+                            )}
+                            {linkedOtherSku && (
+                              <span className="rounded border border-slate-500/40 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                Ligado a {linkedOtherSku}
                               </span>
                             )}
                             {ml.url && (

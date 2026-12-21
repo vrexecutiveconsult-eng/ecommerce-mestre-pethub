@@ -120,7 +120,7 @@ export function StockMappingView({
   const [baseUpSeller, setBaseUpSeller] = useState<InventoryCostItem[]>(inventoryItems);
   const [relacoes, setRelacoes] = useState<SkuMapRelationshipRecord[]>([]);
 
-  const [viewMode, setViewMode] = useState<'upseller' | 'ml_sem_custo'>('upseller');
+  const [viewMode, setViewMode] = useState<'upseller' | 'ml_sem_custo'>('ml_sem_custo');
   const [statusFilter, setStatusFilter] = useState<'todos' | 'pendentes' | 'mapeados'>('todos');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -187,7 +187,7 @@ export function StockMappingView({
     void fetchMappingData(false);
   }, [fetchMappingData]);
 
-  // Vincula cada item do UpSeller ao anúncio ML correspondente respeitando prioridade manual e trava estrita
+  // Índice N:1: cada SKU_UpSeller pode ter 1, 2, 3+ anúncios do Mercado Livre vinculados simultaneamente
   const upSellerRows = useMemo(() => {
     const mlByMlb = new Map<string, SyncedMlMappingListing>();
     const mlBySku = new Map<string, SyncedMlMappingListing[]>();
@@ -201,16 +201,17 @@ export function StockMappingView({
       }
     }
 
-    const relBySku = new Map<string, SkuMapRelationshipRecord>();
+    const relsBySku = new Map<string, SkuMapRelationshipRecord[]>();
     const relByMlb = new Map<string, SkuMapRelationshipRecord>();
     for (const rel of relacoes) {
       const sNorm = normalizeSkuKey(rel.skuUpSeller);
       const mUpper = rel.mlbId.toUpperCase();
-      const prevSkuRel = sNorm ? relBySku.get(sNorm) : undefined;
       const isRelManual =
         rel.tipoVinculo === 'manual' || rel.tipoVinculo === 'troca_manual';
-      if (sNorm && (!prevSkuRel || isRelManual)) {
-        relBySku.set(sNorm, rel);
+      if (sNorm) {
+        const list = relsBySku.get(sNorm) || [];
+        list.push(rel);
+        relsBySku.set(sNorm, list);
       }
       const prevMlbRel = mUpper ? relByMlb.get(mUpper) : undefined;
       if (mUpper && (!prevMlbRel || isRelManual)) {
@@ -221,18 +222,26 @@ export function StockMappingView({
     return baseUpSeller.map((inv) => {
       const cleanTitle = stripCatalogPrefixFromTitle(inv.titulo || inv.sku);
       const sNorm = normalizeSkuKey(inv.sku);
-      const savedRel = sNorm ? relBySku.get(sNorm) : undefined;
-      const relType = String(savedRel?.tipoVinculo || '').trim().toLowerCase();
-      const isSavedManual = relType === 'manual' || relType === 'troca_manual';
+      const savedRels = sNorm ? relsBySku.get(sNorm) || [] : [];
 
-      let linkedMl: SyncedMlMappingListing | null = null;
-      let effectiveRel: SkuMapRelationshipRecord | null = savedRel || null;
+      const linkedMlbSet = new Set<string>();
+      const linkedMls: SyncedMlMappingListing[] = [];
+      const validRels: SkuMapRelationshipRecord[] = [];
       let blockedConflicts: string[] = [];
 
-      if (savedRel) {
-        const candidateMl = mlByMlb.get(savedRel.mlbId.toUpperCase()) || null;
+      // 1) Relações explícitas salvas em SKU_Map_Relationship (N:1!)
+      for (const savedRel of savedRels) {
+        const mUpper = savedRel.mlbId.toUpperCase();
+        const relType = String(savedRel.tipoVinculo || '').trim().toLowerCase();
+        const isSavedManual = relType === 'manual' || relType === 'troca_manual';
+        const candidateMl = mlByMlb.get(mUpper) || null;
+
         if (isSavedManual) {
-          linkedMl = candidateMl;
+          validRels.push(savedRel);
+          if (!linkedMlbSet.has(mUpper)) {
+            linkedMlbSet.add(mUpper);
+            if (candidateMl) linkedMls.push(candidateMl);
+          }
         } else if (candidateMl) {
           const compat = evaluateCriticalTitleCompatibility({
             upSellerTitle: cleanTitle,
@@ -241,19 +250,35 @@ export function StockMappingView({
             mlSku: candidateMl.sellerSku || '',
           });
           if (compat.compatible) {
-            linkedMl = candidateMl;
-          } else {
-            effectiveRel = null;
+            validRels.push(savedRel);
+            if (!linkedMlbSet.has(mUpper)) {
+              linkedMlbSet.add(mUpper);
+              linkedMls.push(candidateMl);
+            }
+          } else if (blockedConflicts.length === 0) {
             blockedConflicts = compat.conflictReasons;
           }
         }
       }
 
-      if (!linkedMl && !effectiveRel && sNorm) {
+      // 2) Anúncios já vinculados no retorno do servidor (ex.: mapa_upseller ou sku_exato compatível)
+      for (const ml of mlListings) {
+        if (!ml.vinculado || !ml.skuUpSellerVinculado) continue;
+        if (normalizeSkuKey(ml.skuUpSellerVinculado) !== sNorm) continue;
+        const mUpper = ml.mlbId.toUpperCase();
+        if (!linkedMlbSet.has(mUpper)) {
+          linkedMlbSet.add(mUpper);
+          linkedMls.push(ml);
+        }
+      }
+
+      // 3) Matches adicionais por SELLER_SKU exato compatível que ainda não apontam para outro SKU
+      if (sNorm) {
         const exactCandidates = mlBySku.get(sNorm) || [];
         for (const cand of exactCandidates) {
-          // Não rouba anúncio que já foi vinculado manualmente a outro SKU
-          const boundToOther = relByMlb.get(cand.mlbId.toUpperCase());
+          const mUpper = cand.mlbId.toUpperCase();
+          if (linkedMlbSet.has(mUpper)) continue;
+          const boundToOther = relByMlb.get(mUpper);
           if (
             boundToOther &&
             normalizeSkuKey(boundToOther.skuUpSeller) !== sNorm
@@ -267,16 +292,23 @@ export function StockMappingView({
             mlSku: cand.sellerSku || '',
           });
           if (compat.compatible) {
-            linkedMl = cand;
-            break;
-          }
-          if (blockedConflicts.length === 0) {
+            linkedMlbSet.add(mUpper);
+            linkedMls.push(cand);
+          } else if (blockedConflicts.length === 0) {
             blockedConflicts = compat.conflictReasons;
           }
         }
       }
 
-      const mapped = Boolean(linkedMl || effectiveRel);
+      const linkedMl = linkedMls[0] || null;
+      const effectiveRel =
+        validRels.find((r) => {
+          const t = String(r.tipoVinculo || '').trim().toLowerCase();
+          return t === 'manual' || t === 'troca_manual';
+        }) ||
+        validRels[0] ||
+        null;
+      const mapped = linkedMlbSet.size > 0;
       const tipoVinculo = mapped
         ? effectiveRel?.tipoVinculo || linkedMl?.tipoVinculo || 'sku_exato'
         : 'pendente';
@@ -285,6 +317,9 @@ export function StockMappingView({
         skuNorm: sNorm,
         item: { ...inv, titulo: cleanTitle },
         linkedMl,
+        linkedMls,
+        linkedMlbIds: Array.from(linkedMlbSet),
+        linkedCount: linkedMlbSet.size,
         manualRel: effectiveRel,
         mapped,
         tipoVinculo,
@@ -292,6 +327,19 @@ export function StockMappingView({
       };
     });
   }, [baseUpSeller, mlListings, relacoes]);
+
+  const upSellerRowBySkuNorm = useMemo(() => {
+    const map = new Map<string, (typeof upSellerRows)[number]>();
+    for (const row of upSellerRows) {
+      if (row.skuNorm) map.set(row.skuNorm, row);
+    }
+    return map;
+  }, [upSellerRows]);
+
+  const modalLinkedMlbIds = useMemo(() => {
+    if (!modalTargetSkuNorm) return [];
+    return upSellerRowBySkuNorm.get(modalTargetSkuNorm)?.linkedMlbIds || [];
+  }, [modalTargetSkuNorm, upSellerRowBySkuNorm]);
 
   // Resolve o objeto exato da linha clicada pelo SKU normalizado
   const modalUpSellerItem = useMemo(() => {
@@ -310,29 +358,40 @@ export function StockMappingView({
   const counts = useMemo(() => {
     const mapped = upSellerRows.filter((r) => r.mapped).length;
     const pending = upSellerRows.length - mapped;
+    const sharedSkus = upSellerRows.filter((r) => r.linkedCount >= 2).length;
     const autoRelCount = relacoes.filter((r) => {
       const t = String(r.tipoVinculo || '').trim().toLowerCase();
       return t !== 'manual' && t !== 'troca_manual';
     }).length;
+    const mlVinculados = mlListings.filter((m) => m.vinculado).length;
+    const mlPendentes = mlListings.length - mlVinculados;
     const mlSemCusto = mlListings.filter((m) => m.status_custo === 'Sem Custo').length;
     const pctCoverage =
-      upSellerRows.length > 0
-        ? Math.round((mapped / upSellerRows.length) * 100)
-        : 0;
+      mlListings.length > 0
+        ? Math.round((mlVinculados / mlListings.length) * 100)
+        : upSellerRows.length > 0
+          ? Math.round((mapped / upSellerRows.length) * 100)
+          : 0;
     return {
       totalUpSeller: upSellerRows.length,
       mapped,
       pending,
+      sharedSkus,
       autoRelCount,
       totalMl: mlListings.length,
+      mlVinculados,
+      mlPendentes,
       mlSemCusto,
       pctCoverage,
     };
   }, [upSellerRows, relacoes, mlListings]);
 
   useEffect(() => {
-    onCountsChange?.({ mapped: counts.mapped, pending: counts.pending });
-  }, [counts.mapped, counts.pending, onCountsChange]);
+    onCountsChange?.({
+      mapped: counts.totalMl > 0 ? counts.mlVinculados : counts.mapped,
+      pending: counts.totalMl > 0 ? counts.mlPendentes : counts.pending,
+    });
+  }, [counts.totalMl, counts.mlVinculados, counts.mlPendentes, counts.mapped, counts.pending, onCountsChange]);
 
   const filteredUpSellerRows = useMemo(() => {
     const q = searchQuery.trim();
@@ -340,8 +399,11 @@ export function StockMappingView({
       if (statusFilter === 'mapeados' && !row.mapped) return false;
       if (statusFilter === 'pendentes' && row.mapped) return false;
       if (!q) return true;
+      const linkedText = row.linkedMls
+        .map((m) => `${m.mlbId} ${m.titulo} ${m.sellerSku}`)
+        .join(' ');
       return matchesMultiWordNormalizedSearch(
-        `${row.item.sku} ${row.item.titulo} ${row.linkedMl?.mlbId || ''} ${row.linkedMl?.titulo || ''} ${row.linkedMl?.sellerSku || ''}`,
+        `${row.item.sku} ${row.item.titulo} ${linkedText}`,
         q
       );
     });
@@ -350,8 +412,8 @@ export function StockMappingView({
   const filteredMlSemCusto = useMemo(() => {
     const q = searchQuery.trim();
     return mlListings.filter((m) => {
-      if (m.status_custo === 'Com Custo' && statusFilter === 'pendentes') return false;
-      if (m.status_custo !== 'Com Custo' && statusFilter === 'mapeados') return false;
+      if (m.vinculado && statusFilter === 'pendentes') return false;
+      if (!m.vinculado && statusFilter === 'mapeados') return false;
       if (!q) return true;
       return matchesMultiWordNormalizedSearch(
         `${m.mlbId} ${m.titulo} ${m.sellerSku} ${m.skuUpSellerVinculado || ''}`,
@@ -737,14 +799,6 @@ export function StockMappingView({
   };
 
   const handleQuickMapFromMl = (ml: SyncedMlMappingListing) => {
-    const linkedSkuNorm = normalizeSkuKey(ml.skuUpSellerVinculado || '');
-    if (linkedSkuNorm) {
-      const existingRow = upSellerRows.find((r) => r.skuNorm === linkedSkuNorm);
-      if (existingRow) {
-        openModalForUpSellerItem(existingRow.item, ml.mlbId);
-        return;
-      }
-    }
     if (baseUpSeller.length === 0) {
       setFeedback({
         type: 'error',
@@ -752,7 +806,8 @@ export function StockMappingView({
       });
       return;
     }
-    // Sem SKU vinculado -> abre seletor explícito para o usuário escolher o SKU exato daquele anúncio ML
+    // Sempre abre o seletor de SKU focado neste MLB_ID específico (suporte N:1 sem afetar outros anúncios ligados ao mesmo SKU)
+    setModalError('');
     setMlQuickMapSearch('');
     setMlQuickMapTarget(ml);
   };
@@ -796,7 +851,7 @@ export function StockMappingView({
               />
             </div>
             <p className="text-xs text-slate-400">
-              Trava estrita ativa: só vincula automaticamente se <strong className="text-slate-200">gramatura/peso, quantidade e sabor</strong> coincidirem. Vínculos confirmados são gravados em <strong className="text-slate-200">SKU_Map_Relationship</strong>.
+              Vínculo <strong className="text-emerald-300">N:1 ativo</strong>: vários anúncios do Mercado Livre podem compartilhar o mesmo SKU do UpSeller herdando custo médio e estoque físico. Trava estrita ativa para auto-vínculo.
             </p>
           </div>
 
@@ -873,9 +928,9 @@ export function StockMappingView({
         {/* KPIs Mapeados vs Pendentes */}
         <div className="font-tabular mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <div className="stat-card-interactive rounded-xl border border-[#334155] bg-slate-900/70 p-3">
-            <div className="font-sans text-[11px] text-slate-400">Itens UpSeller</div>
-            <div className="mt-1 text-lg font-bold text-slate-100">
-              {counts.totalUpSeller}
+            <div className="font-sans text-[11px] text-slate-400">Anúncios ML</div>
+            <div className="mt-1 text-lg font-bold text-sky-300">
+              {counts.totalMl}
             </div>
           </div>
           <div className="stat-card-interactive rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3">
@@ -884,7 +939,7 @@ export function StockMappingView({
               data-testid="mapping-count-mapped"
               className="mt-1 text-lg font-bold text-emerald-300"
             >
-              {counts.mapped}
+              {viewMode === 'ml_sem_custo' ? counts.mlVinculados : counts.mapped}
             </div>
           </div>
           <div className="stat-card-interactive rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
@@ -893,19 +948,23 @@ export function StockMappingView({
               data-testid="mapping-count-pending"
               className="mt-1 text-lg font-bold text-amber-300"
             >
-              {counts.pending}
+              {viewMode === 'ml_sem_custo' ? counts.mlPendentes : counts.pending}
             </div>
           </div>
           <div className="stat-card-interactive rounded-xl border border-[#334155] bg-slate-900/70 p-3">
-            <div className="font-sans text-[11px] text-slate-400">Anúncios ML</div>
-            <div className="mt-1 text-lg font-bold text-sky-300">
-              {counts.totalMl}
-            </div>
-          </div>
-          <div className="stat-card-interactive rounded-xl border border-[#334155] bg-slate-900/70 p-3">
-            <div className="font-sans text-[11px] text-slate-400">Cobertura</div>
+            <div className="font-sans text-[11px] text-slate-400">SKUs UpSeller</div>
             <div className="mt-1 text-lg font-bold text-slate-100">
-              {counts.pctCoverage}%
+              {counts.totalUpSeller}
+            </div>
+          </div>
+          <div className="stat-card-interactive rounded-xl border border-[#334155] bg-slate-900/70 p-3">
+            <div className="font-sans text-[11px] text-slate-400">
+              {counts.sharedSkus > 0 ? 'SKUs N:1 · Cobertura' : 'Cobertura'}
+            </div>
+            <div className="mt-1 text-lg font-bold text-slate-100">
+              {counts.sharedSkus > 0
+                ? `${counts.sharedSkus} · ${counts.pctCoverage}%`
+                : `${counts.pctCoverage}%`}
             </div>
           </div>
         </div>
@@ -983,17 +1042,6 @@ export function StockMappingView({
           <div className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/80 p-1">
             <button
               type="button"
-              onClick={() => setViewMode('upseller')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
-                viewMode === 'upseller'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              Itens UpSeller ({counts.totalUpSeller})
-            </button>
-            <button
-              type="button"
               onClick={() => setViewMode('ml_sem_custo')}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
                 viewMode === 'ml_sem_custo'
@@ -1003,15 +1051,31 @@ export function StockMappingView({
             >
               Anúncios ML ({counts.totalMl})
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('upseller')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+                viewMode === 'upseller'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Itens UpSeller ({counts.totalUpSeller})
+            </button>
           </div>
 
           <div className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/80 p-1">
-            {(
-              [
-                { id: 'todos', label: 'Todos' },
-                { id: 'pendentes', label: `🟡 Pendentes (${counts.pending})` },
-                { id: 'mapeados', label: `🟢 Mapeados (${counts.mapped})` },
-              ] as const
+            {(viewMode === 'ml_sem_custo'
+              ? ([
+                  { id: 'todos', label: `Todos os Anúncios (${counts.totalMl})` },
+                  { id: 'pendentes', label: `🟡 Sem Vínculo (${counts.mlPendentes})` },
+                  { id: 'mapeados', label: `🟢 Mapeados (${counts.mlVinculados})` },
+                ] as const)
+              : ([
+                  { id: 'todos', label: `Todos (${counts.totalUpSeller})` },
+                  { id: 'pendentes', label: `🟡 Pendentes (${counts.pending})` },
+                  { id: 'mapeados', label: `🟢 Mapeados (${counts.mapped})` },
+                ] as const)
             ).map((f) => (
               <button
                 key={f.id}
@@ -1081,6 +1145,11 @@ export function StockMappingView({
                     <span className="font-mono rounded border border-[#334155] bg-slate-950 px-2 py-0.5 text-[11px] font-bold text-sky-300">
                       {row.item.sku}
                     </span>
+                    {row.linkedCount > 0 && (
+                      <span className="inline-flex items-center rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        Vinculado a {row.linkedCount} {row.linkedCount === 1 ? 'anúncio' : 'anúncios'}
+                      </span>
+                    )}
                     {row.tipoVinculo === 'sku_exato' && (
                       <span className="text-[10px] font-semibold text-emerald-300">
                         SKU exato compatível
@@ -1131,47 +1200,69 @@ export function StockMappingView({
                     </div>
                   )}
 
-                  {row.linkedMl && (
-                    <div className="mt-2 flex items-center gap-2.5 rounded-xl border border-[#334155]/80 bg-slate-950/70 p-2">
-                      <SmallMlThumb
-                        src={row.linkedMl.thumbnail}
-                        alt={row.linkedMl.titulo}
-                      />
-                      <div className="min-w-0 flex-1 text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-semibold text-sky-300">
-                            {row.linkedMl.mlbId}
-                          </span>
-                          <span className="font-tabular text-slate-300">
-                            {formatBrl(row.linkedMl.preco)}
-                          </span>
-                          {row.linkedMl.margem_real !== null && (
-                            <span
-                              className={`font-tabular font-semibold ${
-                                row.linkedMl.margem_real >= 0
-                                  ? 'text-emerald-300'
-                                  : 'text-rose-400'
-                              }`}
-                            >
-                              Margem: {row.linkedMl.margem_real.toFixed(1)}%
-                            </span>
-                          )}
-                          {row.linkedMl.url && (
-                            <a
-                              href={row.linkedMl.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-slate-400 hover:text-sky-300"
-                              title="Abrir no Mercado Livre"
-                            >
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          )}
+                  {row.linkedMls.length > 0 && (
+                    <div className="mt-2 space-y-1.5">
+                      {row.linkedMls.map((linkedItem) => (
+                        <div
+                          key={`${linkedItem.contaId}-${linkedItem.mlbId}`}
+                          className="flex items-center gap-2.5 rounded-xl border border-[#334155]/80 bg-slate-950/70 p-2"
+                        >
+                          <SmallMlThumb
+                            src={linkedItem.thumbnail}
+                            alt={linkedItem.titulo}
+                          />
+                          <div className="min-w-0 flex-1 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-sky-300">
+                                {linkedItem.mlbId}
+                              </span>
+                              <span className="font-tabular text-slate-300">
+                                {formatBrl(linkedItem.preco)}
+                              </span>
+                              {linkedItem.margem_real !== null && (
+                                <span
+                                  className={`font-tabular font-semibold ${
+                                    linkedItem.margem_real >= 0
+                                      ? 'text-emerald-300'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  Margem: {linkedItem.margem_real.toFixed(1)}%
+                                </span>
+                              )}
+                              {linkedItem.url && (
+                                <a
+                                  href={linkedItem.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-slate-400 hover:text-sky-300"
+                                  title="Abrir no Mercado Livre"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                            <p className="truncate text-slate-200">
+                              {stripCatalogPrefixFromTitle(linkedItem.titulo)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingLink}
+                            onClick={() =>
+                              void handleUnlink(
+                                linkedItem.mlbId,
+                                linkedItem.contaId,
+                                row.item.sku
+                              )
+                            }
+                            title={`Desvincular apenas ${linkedItem.mlbId}`}
+                            className="inline-flex shrink-0 items-center rounded-lg border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50"
+                          >
+                            ×
+                          </button>
                         </div>
-                        <p className="truncate text-slate-200">
-                          {stripCatalogPrefixFromTitle(row.linkedMl.titulo)}
-                        </p>
-                      </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1193,25 +1284,8 @@ export function StockMappingView({
                     }`}
                   >
                     <Link2 className="h-3.5 w-3.5" />
-                    🔗 {row.mapped ? 'Trocar Anúncio' : 'Mapear / Selecionar Anúncio'}
+                    🔗 {row.mapped ? 'Vincular + Anúncio' : 'Mapear / Selecionar Anúncio'}
                   </button>
-                  {row.mapped && (row.linkedMl || row.manualRel) && (
-                    <button
-                      type="button"
-                      disabled={savingLink}
-                      data-testid={`unlink-row-btn-${row.item.sku}`}
-                      onClick={() =>
-                        void handleUnlink(
-                          row.linkedMl?.mlbId || row.manualRel!.mlbId,
-                          row.linkedMl?.contaId || row.manualRel!.contaId,
-                          row.item.sku
-                        )
-                      }
-                      className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/12 px-3 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      ❌ Desvincular
-                    </button>
-                  )}
                 </div>
               </article>
             ))
@@ -1225,12 +1299,18 @@ export function StockMappingView({
               Nenhum anúncio do Mercado Livre encontrado para os filtros selecionados.
             </div>
           ) : (
-            filteredMlSemCusto.map((ml) => (
+            filteredMlSemCusto.map((ml) => {
+              const linkedSkuNorm = normalizeSkuKey(ml.skuUpSellerVinculado || '');
+              const linkedUpRow = linkedSkuNorm
+                ? upSellerRowBySkuNorm.get(linkedSkuNorm)
+                : undefined;
+              const sharedCount = linkedUpRow?.linkedCount || 0;
+              return (
               <article
                 key={`${ml.contaId}-${ml.mlbId}`}
                 data-mlb={ml.mlbId}
                 className={`listing-card-interactive flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
-                  ml.status_custo === 'Com Custo'
+                  ml.vinculado
                     ? 'border-emerald-500/35 bg-slate-900/75'
                     : 'border-amber-500/35 bg-slate-900/75'
                 }`}
@@ -1241,14 +1321,12 @@ export function StockMappingView({
                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
                       <span
                         className={`rounded border px-1.5 py-0.5 font-bold ${
-                          ml.status_custo === 'Com Custo'
+                          ml.vinculado
                             ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                             : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
                         }`}
                       >
-                        {ml.status_custo === 'Com Custo'
-                          ? '🟢 Com Custo'
-                          : '🟡 Sem Custo'}
+                        {ml.vinculado ? '🟢 Mapeado' : '🟡 Sem Vínculo'}
                       </span>
                       <span className="font-mono font-semibold text-sky-300">
                         {ml.mlbId}
@@ -1259,8 +1337,13 @@ export function StockMappingView({
                         </span>
                       )}
                       {ml.skuUpSellerVinculado && (
-                        <span className="font-mono text-emerald-300">
+                        <span className="font-mono rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
                           ↔ {ml.skuUpSellerVinculado}
+                        </span>
+                      )}
+                      {sharedCount >= 2 && (
+                        <span className="rounded border border-slate-500/40 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                          Vinculado a {sharedCount} anúncios
                         </span>
                       )}
                     </div>
@@ -1293,6 +1376,14 @@ export function StockMappingView({
                             : 'Sem Custo'}
                         </strong>
                       </span>
+                      {linkedUpRow && (
+                        <span>
+                          Estoque UpSeller:{' '}
+                          <strong className="text-slate-100">
+                            {linkedUpRow.item.estoqueAtual.toLocaleString('pt-BR')} un.
+                          </strong>
+                        </span>
+                      )}
                       {ml.margem_real !== null && (
                         <span
                           className={
@@ -1335,22 +1426,24 @@ export function StockMappingView({
                   )}
                 </div>
               </article>
-            ))
+              );
+            })
           )}
         </div>
       )}
 
-      {/* Modal de mapeamento UpSeller -> ML (com confirmação explícita do par exato) */}
+      {/* Modal de mapeamento UpSeller -> ML (N:1: adiciona novos MLB_IDs sem remover os existentes) */}
       <StockMappingModal
         open={Boolean(modalUpSellerItem)}
         upSellerItem={modalUpSellerItem}
         mlListings={mlListings}
         currentlyLinkedMlbId={modalLinkedMlbId}
+        linkedMlbIdsForCurrentSku={modalLinkedMlbIds}
         saving={savingLink}
         error={modalError}
         onClose={closeModal}
         onSelectMlListing={(ml, targetSku) =>
-          void handleConfirmLinkPair(ml, targetSku, modalLinkedMlbId)
+          void handleConfirmLinkPair(ml, targetSku, null)
         }
         onUnlink={(mlbId, contaId, skuUpSeller) =>
           void handleUnlink(mlbId, contaId, skuUpSeller)
@@ -1387,6 +1480,9 @@ export function StockMappingView({
                   </div>
                   <p className="mt-0.5 text-xs text-slate-300">
                     {stripCatalogPrefixFromTitle(mlQuickMapTarget.titulo)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Vínculo N:1 ativo — você pode selecionar um SKU já vinculado a outros anúncios.
                   </p>
                 </div>
               </div>
@@ -1444,7 +1540,15 @@ export function StockMappingView({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {mlQuickMapTopSuggestions.map((sug, idx) => (
+                      {mlQuickMapTopSuggestions.map((sug, idx) => {
+                        const sugSkuNorm = normalizeSkuKey(sug.sku);
+                        const sugLinkedCount =
+                          upSellerRowBySkuNorm.get(sugSkuNorm)?.linkedCount || 0;
+                        const isSameCurrentLink =
+                          Boolean(mlQuickMapTarget.skuUpSellerVinculado) &&
+                          normalizeSkuKey(mlQuickMapTarget.skuUpSellerVinculado || '') ===
+                            sugSkuNorm;
+                        return (
                         <div
                           key={`sug-${sug.sku}`}
                           data-testid={`ml-quick-map-suggestion-${idx}`}
@@ -1458,6 +1562,17 @@ export function StockMappingView({
                               <span className="font-mono font-bold text-sky-300">
                                 {sug.sku}
                               </span>
+                              {sugLinkedCount > 0 && (
+                                <span className="rounded border border-slate-500/40 bg-slate-800/85 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                  Vinculado a {sugLinkedCount}{' '}
+                                  {sugLinkedCount === 1 ? 'anúncio' : 'anúncios'}
+                                </span>
+                              )}
+                              {isSameCurrentLink && (
+                                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                  Vínculo atual
+                                </span>
+                              )}
                               <span className="font-tabular text-slate-300">
                                 Custo:{' '}
                                 <strong
@@ -1508,7 +1623,8 @@ export function StockMappingView({
                             Confirmar Vínculo
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1546,14 +1662,20 @@ export function StockMappingView({
                         mlTitle: stripCatalogPrefixFromTitle(mlQuickMapTarget.titulo),
                         mlSku: mlQuickMapTarget.sellerSku || '',
                       });
+                      const isSameCurrentLink =
+                        Boolean(mlQuickMapTarget.skuUpSellerVinculado) &&
+                        normalizeSkuKey(mlQuickMapTarget.skuUpSellerVinculado || '') ===
+                          r.skuNorm;
                       return (
                         <div
                           key={`${r.item.contaId || 'all'}::${r.skuNorm}`}
                           data-testid={`ml-quick-map-row-${r.item.sku}`}
                           className={`flex flex-col gap-2 rounded-xl border p-3 transition sm:flex-row sm:items-center sm:justify-between ${
-                            compat.compatible
-                              ? 'border-[#334155] bg-slate-900/70 hover:border-sky-400/50'
-                              : 'border-amber-500/35 bg-slate-900/50 hover:border-amber-400/55'
+                            isSameCurrentLink
+                              ? 'border-emerald-500/50 bg-emerald-500/10'
+                              : compat.compatible
+                                ? 'border-[#334155] bg-slate-900/70 hover:border-sky-400/50'
+                                : 'border-amber-500/35 bg-slate-900/50 hover:border-amber-400/55'
                           }`}
                         >
                           <div className="min-w-0 flex-1 space-y-1">
@@ -1561,6 +1683,17 @@ export function StockMappingView({
                               <span className="font-mono font-bold text-sky-300">
                                 {r.item.sku}
                               </span>
+                              {r.linkedCount > 0 && (
+                                <span className="rounded border border-slate-500/40 bg-slate-800/85 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                  Vinculado a {r.linkedCount}{' '}
+                                  {r.linkedCount === 1 ? 'anúncio' : 'anúncios'}
+                                </span>
+                              )}
+                              {isSameCurrentLink && (
+                                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                  Vínculo atual
+                                </span>
+                              )}
                               <span className="font-tabular text-slate-300">
                                 Custo:{' '}
                                 <strong

@@ -5418,6 +5418,112 @@ test('dailyMessages possui 40+ frases curadas e rotaciona por America/Sao_Paulo 
   assert.equal(d1.id, wrapped.id);
 });
 
+test('N:1 stock mapping: múltiplos MLB_IDs compartilham um único SKU_UpSeller e desvinculação remove apenas o alvo', () => {
+  const sharedSku: InventoryCostItem = {
+    id: 'inv-shared',
+    usuario: 'PlacePet',
+    contaId: 'conta-ml-1',
+    sku: 'MANTA-SOFT-AZ',
+    titulo: 'Manta Soft Azul Pet 90x70',
+    categoria: 'Acessório / Coleira',
+    marketplace: 'Mercado Livre',
+    estoqueAtual: 42,
+    custoCompra: 18.5,
+    statusCusto: 'Com Custo',
+    pesoKg: 0.4,
+    impostoPct: 6,
+    precoVendaAtual: 0,
+    url: '',
+    imagem: '',
+    atualizadoEmBr: '21/12/2026 08:00',
+  };
 
+  const rels: SkuMapRelationshipRecord[] = [
+    {
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      mlbId: 'MLB1001',
+      skuUpSeller: 'MANTA-SOFT-AZ',
+      tituloMl: 'Manta Cobertor Soft Azul Cães',
+      tituloUpSeller: sharedSku.titulo,
+      tipoVinculo: 'manual',
+      atualizadoEmBr: '21/12/2026 08:01',
+    },
+    {
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      mlbId: 'MLB1002',
+      skuUpSeller: 'MANTA-SOFT-AZ',
+      tituloMl: 'Cobertor Pet Soft Azul 90x70 Promo',
+      tituloUpSeller: sharedSku.titulo,
+      tipoVinculo: 'manual',
+      atualizadoEmBr: '21/12/2026 08:02',
+    },
+    {
+      usuario: 'PlacePet',
+      contaId: 'conta-ml-1',
+      mlbId: 'MLB1003',
+      skuUpSeller: 'MANTA-SOFT-AZ',
+      tituloMl: 'Manta Quentinha Azul Gatos e Cães',
+      tituloUpSeller: sharedSku.titulo,
+      tipoVinculo: 'troca_manual',
+      atualizadoEmBr: '21/12/2026 08:03',
+    },
+  ];
 
+  // Todos os 3 MLB_IDs herdam exatamente o mesmo custo e estoque físico
+  for (const mlbId of ['MLB1001', 'MLB1002', 'MLB1003']) {
+    const match = matchMlListingWithUpSellerAndMap({
+      contaId: 'conta-ml-1',
+      itemId: mlbId,
+      sellerSku: '',
+      mlTitle: `Anúncio ${mlbId}`,
+      upSellerItems: [sharedSku],
+      skuMapRelationships: rels,
+    });
+    assert.equal(match.vinculado, true);
+    assert.equal(match.custoVinculado?.sku, 'MANTA-SOFT-AZ');
+    assert.equal(match.custoVinculado?.estoqueAtual, 42);
+
+    const econ = resolveListingRealCostEconomics({
+      precoVenda: 49.9,
+      sellerSku: '',
+      itemId: mlbId,
+      contaId: 'conta-ml-1',
+      titulo: `Anúncio ${mlbId}`,
+      inventoryItems: [sharedSku],
+      skuMapRelationships: rels,
+    });
+    assert.equal(econ.custo_real, 18.5);
+    assert.equal(econ.status_custo, 'Com Custo');
+  }
+
+  // Simula desvincular apenas MLB1002 (chave única Usuario, Conta_ID, MLB_ID)
+  const afterUnlink = rels.filter((r) => !(r.contaId === 'conta-ml-1' && r.mlbId === 'MLB1002'));
+  assert.equal(afterUnlink.length, 2);
+
+  const removedCheck = matchMlListingWithUpSellerAndMap({
+    contaId: 'conta-ml-1',
+    itemId: 'MLB1002',
+    sellerSku: '',
+    mlTitle: 'Cobertor Pet Soft Azul 90x70 Promo',
+    upSellerItems: [sharedSku],
+    skuMapRelationships: afterUnlink,
+  });
+  assert.equal(removedCheck.vinculado, false);
+
+  for (const survivingMlb of ['MLB1001', 'MLB1003']) {
+    const alive = matchMlListingWithUpSellerAndMap({
+      contaId: 'conta-ml-1',
+      itemId: survivingMlb,
+      sellerSku: '',
+      mlTitle: `Anúncio ${survivingMlb}`,
+      upSellerItems: [sharedSku],
+      skuMapRelationships: afterUnlink,
+    });
+    assert.equal(alive.vinculado, true);
+    assert.equal(alive.custoVinculado?.sku, 'MANTA-SOFT-AZ');
+    assert.equal(alive.custoVinculado?.custoCompra, 18.5);
+  }
+});
 

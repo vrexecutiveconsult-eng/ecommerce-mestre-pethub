@@ -12025,6 +12025,38 @@ async function handleGetCustosMapeamento(
       };
     });
 
+    const scopedRelacoes = filterByConta
+      ? skuMapRelationships.filter(
+          (rel) =>
+            !rel.contaId || rel.contaId.trim().toLowerCase() === cleanContaNorm
+        )
+      : skuMapRelationships;
+
+    // Contagem N:1 de anúncios ML únicos vinculados a cada SKU_UpSeller
+    const linkedMlbsBySkuNorm = new Map<string, Set<string>>();
+    const registerSkuLink = (rawSku: string | null | undefined, rawMlb: string) => {
+      const sNorm = normalizeSkuKey(rawSku || '');
+      const mUpper = normalizeMlAdId(rawMlb) || rawMlb.trim().toUpperCase();
+      if (!sNorm || !mUpper) return;
+      const set = linkedMlbsBySkuNorm.get(sNorm) || new Set<string>();
+      set.add(mUpper);
+      linkedMlbsBySkuNorm.set(sNorm, set);
+    };
+    for (const item of itens) {
+      if (item.vinculado && item.skuUpSellerVinculado) {
+        registerSkuLink(item.skuUpSellerVinculado, item.mlbId);
+      }
+    }
+    for (const rel of scopedRelacoes) {
+      registerSkuLink(rel.skuUpSeller, rel.mlbId);
+    }
+    const vinculosPorSku: Record<string, number> = {};
+    let skusCompartilhados = 0;
+    for (const [sNorm, mlbSet] of linkedMlbsBySkuNorm.entries()) {
+      vinculosPorSku[sNorm] = mlbSet.size;
+      if (mlbSet.size >= 2) skusCompartilhados += 1;
+    }
+
     const resumo = {
       totalAnunciosMl: itens.length,
       totalVinculados: itens.filter((i) => i.vinculado).length,
@@ -12033,19 +12065,18 @@ async function handleGetCustosMapeamento(
       totalSemCusto: itens.filter((i) => i.status_custo === 'Sem Custo').length,
       vinculosExatos: itens.filter((i) => i.tipoVinculo === 'sku_exato').length,
       vinculosManuais: itens.filter((i) => i.tipoVinculo === 'vinculo_manual').length,
+      skusCompartilhados,
       baseUpSellerTotal: inventoryItems.length,
     };
 
-    const cleanBaseUpSeller = inventoryItems.map((it) => ({
-      ...it,
-      titulo: stripCatalogPrefixFromTitle(it.titulo || it.sku),
-    }));
-    const scopedRelacoes = filterByConta
-      ? skuMapRelationships.filter(
-          (rel) =>
-            !rel.contaId || rel.contaId.trim().toLowerCase() === cleanContaNorm
-        )
-      : skuMapRelationships;
+    const cleanBaseUpSeller = inventoryItems.map((it) => {
+      const sNorm = normalizeSkuKey(it.sku);
+      return {
+        ...it,
+        titulo: stripCatalogPrefixFromTitle(it.titulo || it.sku),
+        anunciosVinculadosCount: vinculosPorSku[sNorm] || 0,
+      };
+    });
 
     res.status(200).json({
       ok: true,
@@ -12053,6 +12084,7 @@ async function handleGetCustosMapeamento(
       origemDados: 'leitura_direta',
       seloOrigem: '🟢 Leitura Direta',
       resumo,
+      vinculosPorSku,
       itens,
       baseUpSeller: cleanBaseUpSeller,
       relacoesManuais: scopedRelacoes,
@@ -12459,9 +12491,9 @@ async function handleLinkCustoMl(
       ]);
     }
 
-    // Se o usuário trocou o anúncio vinculado a este SKU específico, remove o vínculo antigo daquele SKU
+    // N:1 garantido: chave única é (Usuario, Conta_ID, MLB_ID). Só remove mlbIdAnterior em troca explícita.
     let previousMlbIdRemoved: string | null = null;
-    if (mlbIdAnterior && mlbIdAnterior !== mlbId) {
+    if (explicitTroca && mlbIdAnterior && mlbIdAnterior !== mlbId) {
       const oldRowsForSku = skuMapRelRows
         .filter((r) => {
           if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
@@ -12523,6 +12555,17 @@ async function handleLinkCustoMl(
           (!contaNorm || !rel.contaId || rel.contaId.toLowerCase() === contaNorm)
       ) || null;
 
+    const vinculosDoSkuCount = new Set(
+      skuMapRelationships
+        .filter(
+          (rel) =>
+            normalizeSkuKey(rel.skuUpSeller) === skuTargetNorm &&
+            (!contaNorm || !rel.contaId || rel.contaId.toLowerCase() === contaNorm)
+        )
+        .map((rel) => normalizeMlAdId(rel.mlbId) || rel.mlbId.trim().toUpperCase())
+        .filter(Boolean)
+    ).size;
+
     res.status(200).json({
       ok: true,
       savedPair: {
@@ -12532,12 +12575,13 @@ async function handleLinkCustoMl(
       },
       previousMlbIdRemoved,
       relacao: savedRel,
+      vinculosDoSkuCount,
       custoVinculado: { ...custoVinculado, titulo: cleanUpTitle },
       margem_real: syncedEcon.margem_real,
       lucro_liquido: syncedEcon.lucro_liquido,
       custo_real: syncedEcon.custo_real,
       skuMapRelationships,
-      message: `Vínculo confirmado: ${custoVinculado.sku} ↔ ${mlbId} (${custoVinculado.statusCusto || (custoVinculado.custoCompra > 0 ? 'Com Custo' : 'Sem Custo')})${syncedEcon.margem_real !== null ? ` · Margem ${syncedEcon.margem_real.toFixed(1)}%` : ''}.`,
+      message: `Vínculo confirmado: ${custoVinculado.sku} ↔ ${mlbId} (${custoVinculado.statusCusto || (custoVinculado.custoCompra > 0 ? 'Com Custo' : 'Sem Custo')})${vinculosDoSkuCount > 1 ? ` · Compartilhado por ${vinculosDoSkuCount} anúncios` : ''}${syncedEcon.margem_real !== null ? ` · Margem ${syncedEcon.margem_real.toFixed(1)}%` : ''}.`,
     });
   } catch (err) {
     res.status(503).json({
