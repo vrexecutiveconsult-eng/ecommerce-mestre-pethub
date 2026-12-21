@@ -14900,7 +14900,15 @@ export interface ExtractedMlItemApiMetadata {
   originalPrice: number;
   listingTypeId: string;
   catalogo: boolean;
+  catalogProductId: string;
   status: string;
+}
+
+function forceHttpsThumbnailUrl(raw: unknown): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('//')) return `https:${clean}`;
+  return clean.replace(/^http:\/\//i, 'https://');
 }
 
 export function extractMlItemMetadataFromApiBody(
@@ -14914,14 +14922,15 @@ export function extractMlItemMetadataFromApiBody(
   const pics = Array.isArray(body.pictures)
     ? (body.pictures as Array<Record<string, unknown>>)
     : [];
+  const thumbId = String(body.thumbnail_id || '').trim();
   const rawThumb = String(
     pics[0]?.secure_url ||
       body.secure_thumbnail ||
       body.thumbnail ||
       pics[0]?.url ||
-      ''
+      (thumbId ? `https://http2.mlstatic.com/D_${thumbId}-I.jpg` : '')
   ).trim();
-  const thumbnail = rawThumb.replace(/^http:\/\//i, 'https://');
+  const thumbnail = forceHttpsThumbnailUrl(rawThumb);
   const sellerSku = extractMlSellerSkuFromItemBody(body);
   const permalink = String(body.permalink || '').trim();
   const preco = Number(body.price) || 0;
@@ -14931,6 +14940,7 @@ export function extractMlItemMetadataFromApiBody(
       : preco;
   const listingTypeId = String(body.listing_type_id || '').trim();
   const catalogo = Boolean(body.catalog_listing);
+  const catalogProductId = String(body.catalog_product_id || '').trim();
   const status = String(body.status || 'active').trim().toLowerCase();
 
   return {
@@ -14943,6 +14953,7 @@ export function extractMlItemMetadataFromApiBody(
     originalPrice: Number(originalPrice.toFixed(2)),
     listingTypeId,
     catalogo,
+    catalogProductId,
     status,
   };
 }
@@ -14958,6 +14969,18 @@ export interface CatalogoLojaPromoFallback {
   catalogo: boolean;
 }
 
+export function shouldEmitPromotionsPermissionWarning(params: {
+  totalPromocoes: number;
+  totalAgrupadas: number;
+  mainQueryPermissionDenied: boolean;
+}): boolean {
+  const hasAnyPromotions =
+    Math.max(0, Number(params.totalPromocoes) || 0) > 0 ||
+    Math.max(0, Number(params.totalAgrupadas) || 0) > 0;
+  if (hasAnyPromotions) return false;
+  return Boolean(params.mainQueryPermissionDenied);
+}
+
 export function mergeMlPromoMetadataWithCatalogFallback(params: {
   itemId: string;
   apiMeta?: Partial<ExtractedMlItemApiMetadata> | null;
@@ -14971,6 +14994,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     originalPrice?: number;
     listingTypeId?: string;
     catalogo?: boolean;
+    catalogProductId?: string;
     status?: string;
     faturamento30d?: number;
     unidades30d?: number;
@@ -14987,6 +15011,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
   originalPrice: number;
   listingTypeId: string;
   catalogo: boolean;
+  catalogProductId: string;
   status: string;
   faturamento30d: number;
   unidades30d: number;
@@ -15005,11 +15030,6 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     }
     return '';
   };
-
-  const cleanThumb = (val: string | undefined): string =>
-    String(val || '')
-      .trim()
-      .replace(/^http:\/\//i, 'https://');
 
   const sellerSku =
     String(api.sellerSku || '').trim() ||
@@ -15037,9 +15057,9 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     });
 
   const thumbnail =
-    cleanThumb(api.thumbnail) ||
-    cleanThumb(prev.thumbnail) ||
-    cleanThumb(cat?.thumbnail);
+    forceHttpsThumbnailUrl(api.thumbnail) ||
+    forceHttpsThumbnailUrl(prev.thumbnail) ||
+    forceHttpsThumbnailUrl(cat?.thumbnail);
 
   const preco = Number(
     (
@@ -15069,6 +15089,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     originalPrice,
     listingTypeId: String(api.listingTypeId || prev.listingTypeId || '').trim(),
     catalogo: Boolean(api.catalogo ?? prev.catalogo ?? cat?.catalogo ?? false),
+    catalogProductId: String(api.catalogProductId || prev.catalogProductId || '').trim(),
     status: String(api.status || prev.status || 'active').trim().toLowerCase(),
     faturamento30d: Math.max(0, Number(prev.faturamento30d) || 0),
     unidades30d: Math.max(0, Number(prev.unidades30d) || 0),

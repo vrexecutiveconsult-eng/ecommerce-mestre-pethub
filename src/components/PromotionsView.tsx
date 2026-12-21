@@ -3,8 +3,8 @@ import {
   AlertTriangle,
   Check,
   Flame,
-  ImageOff,
   Loader2,
+  Package,
   Pencil,
   RefreshCw,
   Search,
@@ -61,16 +61,17 @@ function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
   const safeSrc = useMemo(() => {
     const clean = String(src || '').trim();
     if (!clean) return '';
+    if (clean.startsWith('//')) return `https:${clean}`;
     return clean.startsWith('http://') ? `https://${clean.slice(7)}` : clean;
   }, [src]);
 
   if (!safeSrc || broken) {
     return (
       <div
-        className="flex w-12 h-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900/90 text-slate-500"
+        className="flex w-12 h-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900/90 text-slate-400"
         title={alt}
       >
-        <ImageOff className="h-4 w-4" />
+        <Package className="h-4 w-4" />
       </div>
     );
   }
@@ -79,6 +80,7 @@ function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
       src={safeSrc}
       alt={alt}
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
       className="w-12 h-12 shrink-0 rounded-lg object-cover border border-white/10 bg-slate-950"
     />
@@ -317,7 +319,9 @@ export function PromotionsView({
           </>
         )}
 
-        {promosData?.aviso_permissao && (
+        {promosData?.aviso_permissao &&
+          totalAnuncios === 0 &&
+          (promosData.promocoes?.length ?? 0) === 0 && (
           <div
             role="alert"
             data-testid="promocoes-permission-warning"

@@ -5741,6 +5741,7 @@ import {
   extractMlItemMetadataFromApiBody,
   groupPromotionsByMlbId,
   mergeMlPromoMetadataWithCatalogFallback,
+  shouldEmitPromotionsPermissionWarning,
 } from './ecommerceLogic';
 import type { MlPromocaoRealItem } from '../types/mlMetrics';
 
@@ -5857,17 +5858,29 @@ test('extractMlItemMetadataFromApiBody e mergeMlPromoMetadataWithCatalogFallback
     'https://produto.mercadolivre.com.br/MLB-5649528745-bebedouro-fonte-inox-_JM'
   );
 
-  // Fallback para secure_thumbnail / thumbnail (forçando https://) quando pictures estiver vazio
+  // Fallback para thumbnail / thumbnail_id / protocol-relative (forçando https://) quando pictures estiver vazio
   const extractedThumbFallback = extractMlItemMetadataFromApiBody({
     id: 'MLB5649528746',
     title: 'Arranhador Torre 3 Andares Pelúcia Cinza',
-    thumbnail: 'http://http2.mlstatic.com/D_NQ_NP_torre.jpg',
+    thumbnail: '//http2.mlstatic.com/D_NQ_NP_torre.jpg',
     seller_custom_field: 'ARR-3AND',
     permalink: 'https://produto.mercadolivre.com.br/MLB-5649528746-arranhador-torre-_JM',
     price: 199,
   });
   assert.equal(extractedThumbFallback?.thumbnail, 'https://http2.mlstatic.com/D_NQ_NP_torre.jpg');
   assert.equal(extractedThumbFallback?.sellerSku, 'ARR-3AND');
+
+  const extractedThumbIdFallback = extractMlItemMetadataFromApiBody({
+    id: 'MLB5649528749',
+    title: 'Cama Nuvem Pet Redonda Pelúcia 60cm',
+    thumbnail_id: '912345-MLB777888_012025',
+    permalink: 'https://produto.mercadolivre.com.br/MLB-5649528749-cama-nuvem-pet-_JM',
+    price: 119,
+  });
+  assert.equal(
+    extractedThumbIdFallback?.thumbnail,
+    'https://http2.mlstatic.com/D_912345-MLB777888_012025-I.jpg'
+  );
 
   // Cruzamento com Catalogo_Lojas quando lote/individual falhar ou vier com título antigo genérico
   const merged = mergeMlPromoMetadataWithCatalogFallback({
@@ -5906,6 +5919,41 @@ test('extractMlItemMetadataFromApiBody e mergeMlPromoMetadataWithCatalogFallback
   });
   assert.notEqual(emptyTitleResolved, 'Anúncio ativo no Mercado Livre');
   assert.equal(emptyTitleResolved, 'Anúncio MLB5649528748');
+});
+
+test('shouldEmitPromotionsPermissionWarning só exibe aviso de reconexão quando 0 promoções carregadas E erro 401/403', () => {
+  assert.equal(
+    shouldEmitPromotionsPermissionWarning({
+      totalPromocoes: 12,
+      totalAgrupadas: 6,
+      mainQueryPermissionDenied: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldEmitPromotionsPermissionWarning({
+      totalPromocoes: 1,
+      totalAgrupadas: 1,
+      mainQueryPermissionDenied: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldEmitPromotionsPermissionWarning({
+      totalPromocoes: 0,
+      totalAgrupadas: 0,
+      mainQueryPermissionDenied: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldEmitPromotionsPermissionWarning({
+      totalPromocoes: 0,
+      totalAgrupadas: 0,
+      mainQueryPermissionDenied: true,
+    }),
+    true
+  );
 });
 
 

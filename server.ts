@@ -99,6 +99,7 @@ import {
   matchesSearchQueryStrictly,
   mergeInventoryBatchWithExisting,
   mergeMlPromoMetadataWithCatalogFallback,
+  shouldEmitPromotionsPermissionWarning,
   type CatalogoLojaPromoFallback,
   ML_PROMOTIONS_PERMISSION_WARNING,
   normalizeFavoriteListingUrl,
@@ -272,6 +273,7 @@ const HEADERS_CATALOGO_LOJAS = [
   'Custo_Medio',
   'Margem_Pct',
   'Lucro_Liquido',
+  'Thumbnail',
 ];
 
 const HEADERS_HISTORICO_RESUMO = [
@@ -17644,6 +17646,7 @@ async function syncMlAccountItems(
     listingTypeId: string;
     catalogListing: boolean;
     permalink: string;
+    thumbnail: string;
     picturesCount: number;
     sellerSku: string;
     isFull: boolean;
@@ -17673,7 +17676,8 @@ async function syncMlAccountItems(
       const b = entry.body;
       const id = String(b.id || '').trim();
       if (!id) continue;
-      const title = String(b.title || '').trim();
+      const extracted = extractMlItemMetadataFromApiBody(b);
+      const title = extracted?.title || String(b.title || '').trim();
       const price = Number(b.price) || 0;
       const originalPrice =
         Number(b.original_price || b.base_price || b.price) || price;
@@ -17687,10 +17691,11 @@ async function syncMlAccountItems(
       );
       const listingTypeId = String(b.listing_type_id || '').trim();
       const catalogListing = Boolean(b.catalog_listing);
-      const permalink = resolveMlOfficialPermalink(b.permalink, id);
+      const permalink = resolveMlOfficialPermalink(extracted?.permalink || b.permalink, id);
       const pictures = Array.isArray(b.pictures) ? b.pictures : [];
       const picturesCount = Math.max(1, pictures.length);
-      const sellerSku = extractMlSellerSkuFromItemBody(b);
+      const sellerSku = extracted?.sellerSku || extractMlSellerSkuFromItemBody(b);
+      const thumbnail = extracted?.thumbnail || '';
 
       const shippingObj = (b.shipping && typeof b.shipping === 'object'
         ? (b.shipping as Record<string, unknown>)
@@ -17708,6 +17713,7 @@ async function syncMlAccountItems(
         listingTypeId,
         catalogListing,
         permalink,
+        thumbnail,
         picturesCount,
         sellerSku,
         isFull,
@@ -17932,6 +17938,7 @@ async function syncMlAccountItems(
                   : 'Nenhuma',
             Promocao_Nome: promo.nome,
             Desconto_Pct: promo.descontoPct,
+            Thumbnail: item.thumbnail || existing.Thumbnail || '',
           }),
         });
       }
@@ -17966,6 +17973,7 @@ async function syncMlAccountItems(
                 : 'Nenhuma',
           Promocao_Nome: promo.nome,
           Desconto_Pct: promo.descontoPct,
+          Thumbnail: item.thumbnail || '',
         })
       );
     }
@@ -18775,6 +18783,7 @@ async function handleMlDirectStockSync(
               Full: item.isFull ? 'Sim' : 'Nao',
               URL_Produto: item.permalink || existing.URL_Produto,
               Seller_SKU: item.sellerSku || existing.Seller_SKU,
+              Thumbnail: item.thumbnail || existing.Thumbnail || '',
             }),
           });
         }
@@ -18804,6 +18813,7 @@ async function handleMlDirectStockSync(
             Promocao_Status: 'Nenhuma',
             Promocao_Nome: '',
             Desconto_Pct: 0,
+            Thumbnail: item.thumbnail || '',
           })
         );
       }
@@ -21952,7 +21962,7 @@ async function handleMlPromotions(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const forceRefresh = isForceRefreshRequest(req);
-  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v2::${reqContaId.toLowerCase() || 'todos'}`;
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v3::${reqContaId.toLowerCase() || 'todos'}`;
 
   if (!forceRefresh) {
     const cached = getCachedMlPayload<Record<string, unknown>>(cacheKey);
@@ -22084,13 +22094,13 @@ async function handleMlPromotions(
     const campanhasUsuario: Array<Record<string, unknown>> = [];
     const promocoes: MlRealPromotionEntry[] = [];
     const dedupePromoKeys = new Set<string>();
-    let permissionDeniedDetected = false;
+    let mainPromosPermissionDenied = false;
     let totalGastosMensaisConsiderados = 0;
 
     for (const acc of targetAccounts) {
       const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, acc.contaId);
       if (!tokenInfo?.accessToken) {
-        permissionDeniedDetected = true;
+        mainPromosPermissionDenied = true;
         continue;
       }
 
@@ -22118,7 +22128,7 @@ async function handleMlPromotions(
       const { campaigns: userCampaigns, permissionDenied: campPermDenied } =
         await fetchMlSellerPromotionCampaigns(accessToken, sellerId);
       if (campPermDenied) {
-        permissionDeniedDetected = true;
+        mainPromosPermissionDenied = true;
       }
 
       for (const cp of userCampaigns) {
@@ -22161,7 +22171,7 @@ async function handleMlPromotions(
         );
         for (const resCamp of batchCampaignItems) {
           if (resCamp.permissionDenied) {
-            permissionDeniedDetected = true;
+            mainPromosPermissionDenied = true;
           }
           for (const rawEntry of resCamp.items) {
             const rawId = rawEntry.id || rawEntry.item_id || '';
@@ -22220,6 +22230,7 @@ async function handleMlPromotions(
           originalPrice: number;
           listingTypeId: string;
           catalogo: boolean;
+          catalogProductId: string;
           status: string;
           faturamento30d: number;
           unidades30d: number;
@@ -22282,7 +22293,7 @@ async function handleMlPromotions(
           if (!itemId) continue;
           const resItemPromo = batchPromos[j];
           if (resItemPromo.permissionDenied) {
-            permissionDeniedDetected = true;
+            mainPromosPermissionDenied = true;
           }
           for (const p of resItemPromo.items) {
             perItemPromoEntries.push({
@@ -22327,19 +22338,21 @@ async function handleMlPromotions(
 
       const fetchMultigetBatch = async (chunkIds: string[]) => {
         const url = `https://api.mercadolibre.com/items?ids=${chunkIds.join(',')}`;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        const retryDelays = [500, 1400];
+        for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
           const mResp = await fetch(url, {
             headers: {
               Authorization: `Bearer ${accessToken}`,
               Accept: 'application/json',
             },
+            signal: AbortSignal.timeout(8000),
           });
           if (mResp.status === 401 || mResp.status === 403) {
-            permissionDeniedDetected = true;
+            mainPromosPermissionDenied = true;
             return;
           }
-          if (mResp.status === 429 && attempt === 0) {
-            await new Promise((r) => setTimeout(r, 350));
+          if ((mResp.status === 429 || mResp.status >= 500) && attempt < retryDelays.length) {
+            await new Promise((r) => setTimeout(r, retryDelays[attempt]));
             continue;
           }
           if (!mResp.ok) return;
@@ -22365,7 +22378,7 @@ async function handleMlPromotions(
         }
       }
 
-      // Fallback individual oficial GET /items/{mlbId} para qualquer MLB_ID ausente ou incompleto após o multiget
+      // Fallback individual oficial GET https://api.mercadolibre.com/items/${mlbId} para qualquer MLB_ID ausente ou incompleto após o multiget
       const hasIncompletePromoMeta = (id: string): boolean => {
         const m = itemMetaById.get(id);
         if (!m) return true;
@@ -22384,11 +22397,12 @@ async function handleMlPromotions(
 
       const unhydratedPromoIds = promoUniqueIds.filter(hasIncompletePromoMeta);
       if (unhydratedPromoIds.length > 0) {
-        for (let i = 0; i < unhydratedPromoIds.length; i += 8) {
-          const batch = unhydratedPromoIds.slice(i, i + 8);
+        for (let i = 0; i < unhydratedPromoIds.length; i += 6) {
+          const batch = unhydratedPromoIds.slice(i, i + 6);
           await Promise.allSettled(
             batch.map(async (id) => {
-              for (let attempt = 0; attempt < 2; attempt += 1) {
+              const retryDelays = [500, 1400];
+              for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
                 const sResp = await fetch(
                   `https://api.mercadolibre.com/items/${encodeURIComponent(id)}`,
                   {
@@ -22396,14 +22410,14 @@ async function handleMlPromotions(
                       Authorization: `Bearer ${accessToken}`,
                       Accept: 'application/json',
                     },
+                    signal: AbortSignal.timeout(8000),
                   }
                 );
-                if (sResp.status === 429 && attempt === 0) {
-                  await new Promise((r) => setTimeout(r, 350));
+                if ((sResp.status === 429 || sResp.status >= 500) && attempt < retryDelays.length) {
+                  await new Promise((r) => setTimeout(r, retryDelays[attempt]));
                   continue;
                 }
                 if (sResp.status === 401 || sResp.status === 403) {
-                  permissionDeniedDetected = true;
                   return;
                 }
                 if (!sResp.ok) return;
@@ -22415,6 +22429,50 @@ async function handleMlPromotions(
                   applyEnrichedMlItemBody(bodyObj);
                 }
                 return;
+              }
+            })
+          );
+        }
+      }
+
+      // Fallback para anúncios de catálogo que ainda não tenham thumbnail: consulta /products/{catalog_product_id}
+      const catalogThumbCandidates = promoUniqueIds
+        .map((pid) => itemMetaById.get(pid))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m && !m.thumbnail && m.catalogProductId));
+      if (catalogThumbCandidates.length > 0) {
+        for (let i = 0; i < catalogThumbCandidates.length; i += 6) {
+          const batch = catalogThumbCandidates.slice(i, i + 6);
+          await Promise.allSettled(
+            batch.map(async (m) => {
+              const pResp = await fetch(
+                `https://api.mercadolibre.com/products/${encodeURIComponent(m.catalogProductId)}`,
+                {
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    Accept: 'application/json',
+                  },
+                  signal: AbortSignal.timeout(6000),
+                }
+              );
+              if (!pResp.ok) return;
+              const pJson = (await pResp.json().catch(() => null)) as {
+                pictures?: Array<{ url?: string; secure_url?: string }>;
+              } | null;
+              const catPic = String(
+                pJson?.pictures?.[0]?.secure_url || pJson?.pictures?.[0]?.url || ''
+              )
+                .trim()
+                .replace(/^http:\/\//i, 'https://');
+              if (catPic) {
+                itemMetaById.set(
+                  m.itemId,
+                  mergeMlPromoMetadataWithCatalogFallback({
+                    itemId: m.itemId,
+                    apiMeta: { thumbnail: catPic },
+                    prevMeta: m,
+                    catalogFallback: getCatalogFallbackForMlb(m.itemId),
+                  })
+                );
               }
             })
           );
@@ -22690,6 +22748,12 @@ async function handleMlPromotions(
       (g) => g.campanhaPrincipal.em_prejuizo === true || g.campanhaPrincipal.classificacao === 'prejuizo'
     ).length;
 
+    const shouldShowPermissionWarning = shouldEmitPromotionsPermissionWarning({
+      totalPromocoes: promocoes.length,
+      totalAgrupadas: promocoesAgrupadas.length,
+      mainQueryPermissionDenied: mainPromosPermissionDenied,
+    });
+
     const payload = {
       ok: true,
       hasConnectedOAuth: true,
@@ -22713,14 +22777,14 @@ async function handleMlPromotions(
         totalPrejuizo,
         totalEmPrejuizoOuAbaixoMeta,
       },
-      ...(permissionDeniedDetected
+      ...(shouldShowPermissionWarning
         ? {
             aviso_permissao: ML_PROMOTIONS_PERMISSION_WARNING,
             permissionError: true,
           }
         : {}),
     };
-    if (!permissionDeniedDetected) {
+    if (!shouldShowPermissionWarning) {
       setCachedMlPayload(cacheKey, payload);
     }
     res.status(200).json(payload);
