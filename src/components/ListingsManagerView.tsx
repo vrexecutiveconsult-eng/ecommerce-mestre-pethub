@@ -273,6 +273,7 @@ export function ListingsManagerView({
           params.set('contaId', selectedAccountId);
         }
         if (forceRefresh) {
+          params.set('force', 'true');
           params.set('refresh', '1');
         }
         const qs = params.toString();
@@ -359,19 +360,24 @@ export function ListingsManagerView({
   // Monitor de Buy Box / Catálogo (GET /api/ml/buy-box -> /products/{catalog_product_id}/items)
   const [buyBoxData, setBuyBoxData] = useState<MlCatalogBuyBoxResponse | null>(null);
   const [buyBoxLoading, setBuyBoxLoading] = useState(false);
+  const [buyBoxError, setBuyBoxError] = useState('');
 
   const fetchBuyBoxStatus = useCallback(
     async (forceRefresh = false) => {
       if (!authToken || !hasConnectedOAuth) return;
       setBuyBoxLoading(true);
+      setBuyBoxError('');
       try {
         const params = new URLSearchParams();
         if (selectedAccountId && selectedAccountId !== 'all') {
           params.set('contaId', selectedAccountId);
         }
-        if (forceRefresh) params.set('refresh', '1');
+        if (forceRefresh) {
+          params.set('force', 'true');
+          params.set('refresh', '1');
+        }
         const qs = params.toString();
-        const res = await safeFetchJson<MlCatalogBuyBoxResponse>(
+        const res = await safeFetchJson<MlCatalogBuyBoxResponse & { error?: string }>(
           `/api/ml/buy-box${qs ? `?${qs}` : ''}`,
           {
             headers: {
@@ -388,9 +394,22 @@ export function ListingsManagerView({
               text: `Monitor de Buy Box atualizado (${res.data.totalCatalogActive} anúncios de catálogo: ${res.data.totalWinning} ganhando · ${res.data.totalLosing} perdendo).`,
             });
           }
+        } else {
+          const msg =
+            res.data?.error ||
+            res.error ||
+            'Não foi possível consultar o status de Buy Box no Mercado Livre.';
+          setBuyBoxError(msg);
+          if (forceRefresh) {
+            setActionFeedback({ type: 'error', text: msg });
+          }
         }
       } catch {
-        // silencioso no carregamento inicial
+        const msg = 'Erro de conexão ao consultar Monitor de Buy Box no Mercado Livre.';
+        setBuyBoxError(msg);
+        if (forceRefresh) {
+          setActionFeedback({ type: 'error', text: msg });
+        }
       } finally {
         setBuyBoxLoading(false);
       }
@@ -403,6 +422,7 @@ export function ListingsManagerView({
       void fetchBuyBoxStatus(false);
     } else {
       setBuyBoxData(null);
+      setBuyBoxError('');
     }
   }, [fetchBuyBoxStatus, hasConnectedOAuth, authToken]);
 
@@ -613,7 +633,19 @@ export function ListingsManagerView({
         }),
       });
 
-      await onUpdateListing({
+      const data = res.data || {};
+      if (!res.ok || !data.ok) {
+        setActionFeedback({
+          type: 'error',
+          text:
+            data.error ||
+            res.error ||
+            `Não foi possível salvar o custo de "${item.titulo || targetSku}".`,
+        });
+        return;
+      }
+
+      const updateRes = await onUpdateListing({
         sheetRow: item.sheetRow,
         originalUrl: item.url,
         originalGrupo: item.grupoProduto,
@@ -629,8 +661,17 @@ export function ListingsManagerView({
         freteEstimado: item.freteEstimado ?? 0,
       });
 
-      const data = res.data || {};
-      if (res.ok && Array.isArray(data.items)) {
+      if (!updateRes.ok) {
+        setActionFeedback({
+          type: 'error',
+          text:
+            updateRes.error ||
+            `Custo enviado, mas falhou ao atualizar o anúncio "${item.titulo || targetSku}".`,
+        });
+        return;
+      }
+
+      if (Array.isArray(data.items)) {
         onInventoryUpdated?.(data.items);
       }
 
@@ -681,7 +722,18 @@ export function ListingsManagerView({
       });
 
       const data = res.data || {};
-      if (res.ok && Array.isArray(data.items)) {
+      if (!res.ok || !data.ok) {
+        setActionFeedback({
+          type: 'error',
+          text:
+            data.error ||
+            res.error ||
+            `Não foi possível salvar o custo de "${promo.titulo || promo.title || targetSku}".`,
+        });
+        return;
+      }
+
+      if (Array.isArray(data.items)) {
         onInventoryUpdated?.(data.items);
       }
 
@@ -1812,7 +1864,7 @@ export function ListingsManagerView({
               <article
                 key={catKey}
                 data-testid={`catalog-card-${audit.storeName}`}
-                className="glass-card rounded-2xl p-5 space-y-4"
+                className="glass-card listing-card-interactive rounded-2xl p-5 space-y-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#334155]/80 pb-4">
                   <div>
@@ -2088,7 +2140,7 @@ export function ListingsManagerView({
       {subTab === 'listings' && (
         <div className="space-y-4">
           {/* Card / Banner da Meta de Lucro & Filtro de Promoções */}
-          <div className="glass-card rounded-2xl border border-sky-500/20 bg-slate-900/80 p-4 space-y-3">
+          <div className="glass-card stat-card-interactive rounded-2xl border border-sky-500/20 bg-slate-900/80 p-4 space-y-3">
             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
               <div className="flex items-start gap-2.5">
                 <div className="rounded-xl border border-sky-500/40 bg-sky-500/15 p-2 text-sky-300">
@@ -2243,6 +2295,22 @@ export function ListingsManagerView({
                 )}
               </div>
             </div>
+
+            {buyBoxError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              >
+                <span>Monitor de Buy Box: {buyBoxError}</span>
+                <button
+                  type="button"
+                  onClick={() => setBuyBoxError('')}
+                  className="rounded px-1.5 py-0.5 text-[11px] font-semibold hover:bg-white/10"
+                >
+                  Fechar
+                </button>
+              </div>
+            )}
 
             {selectedListingIds.size > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#334155]/60 pt-3">
@@ -3064,7 +3132,7 @@ export function ListingsManagerView({
                   <article
                     key={item.id}
                     data-testid={`managed-listing-${item.id}`}
-                    className={`glass-card rounded-2xl p-4 transition-colors ${
+                    className={`glass-card listing-card-interactive rounded-2xl p-4 ${
                       isSelected
                         ? 'border border-sky-400/60 bg-sky-500/10'
                         : !item.currentTargetMet && item.tipo === 'Meu Anuncio'

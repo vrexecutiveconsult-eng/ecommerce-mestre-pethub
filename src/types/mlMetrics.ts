@@ -1,5 +1,5 @@
 export type MlMetricsPeriodKey = '24h' | '7d' | '15d' | '30d';
-export type MlDashboardPeriodKey = 'hoje' | '7d' | '15d' | '30d';
+export type MlDashboardPeriodKey = 'hoje' | '7d' | '15d' | '30d' | 'custom';
 
 export interface MlRealWindowStats {
   visitas: number;
@@ -146,7 +146,9 @@ export interface MlResumoPeriodoResponse {
   nomeConta: string;
   sellerId: string;
   periodo: MlDashboardPeriodKey;
-  origemDados: 'leitura_direta';
+  dateFrom?: string;
+  dateTo?: string;
+  origemDados: 'leitura_direta' | 'cache_seguro';
   seloOrigem: '🟢 Leitura Direta';
   atualizadoEmBr: string;
   totais: {
@@ -158,6 +160,9 @@ export interface MlResumoPeriodoResponse {
     cliques: number;
     taxaConversaoPct: number;
     lucroLiquidoReal: number | null;
+    custosTotais?: number | null;
+    taxasMarketplaceTotais?: number | null;
+    faturamentoComCusto?: number;
     itensComCusto: number;
     totalItensComVenda: number;
     anunciosAtivos: number;
@@ -343,18 +348,30 @@ export type MlAdsPeriodKey = '7d' | '14d' | '30d' | '90d';
 export interface MlAdsCampaignDetail {
   id: string;
   nome: string;
+  name?: string;
   status: string;
   orcamento_diario: number;
+  budget?: number;
   roas_objetivo_atual: number | null;
+  roas_target?: number | null;
   gasto: number;
+  cost?: number;
   cliques: number;
+  clicks?: number;
   impressoes: number;
+  prints?: number;
   receita_atribuida: number;
+  total_amount?: number;
   unidades_ads: number;
+  units_quantity?: number;
   roas_real: number | null;
+  roas?: number | null;
   acos_real: number | null;
+  acos?: number | null;
   ctr: number | null;
   cpc: number | null;
+  cvr?: number | null;
+  advertiser_id?: string;
   link_painel_ads: string;
   contaId?: string;
   nomeConta?: string;
@@ -516,6 +533,7 @@ export interface MlAdsCampanhasResponse {
     tacosPct: number | null;
   };
   warnings?: string[];
+  aviso_permissao?: string | null;
   message?: string;
 }
 

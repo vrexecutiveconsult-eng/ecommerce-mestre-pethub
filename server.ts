@@ -10,6 +10,7 @@ import googleTrends from 'google-trends-api';
 import { PDFParse } from 'pdf-parse';
 import * as XLSX from 'xlsx';
 import {
+  buildMlOrdersSearchUrl,
   buildMlPromotionsHeaders,
   BRAZIL_AI_SYSTEM_INSTRUCTION,
   BRAZIL_HTTP_HEADERS,
@@ -62,8 +63,10 @@ import {
   extractMlbItemIdFromUrl,
   extractProductSlugTitleFromUrl,
   extractSearchQueryFromBrazilUrl,
+  computeTodayVisitsMerged,
   FORBIDDEN_GENERIC_SEO_TERMS,
   formatBrl,
+  getBrasiliaOrderDateRange,
   hasForbiddenAdRescueTitleTerm,
   identifyBrazilProductCategoryAndWeight,
   inferListingDataOrigin,
@@ -75,6 +78,7 @@ import {
   isStrictlyDirectProductPermalink,
   isSyntheticMlItemUrl,
   isTitleRepeatingOriginal,
+  isValidMlOrderStatus,
   matchMlListingWithUpSellerAndMap,
   matchesRadarPlatformUrl,
   matchesSearchQueryStrictly,
@@ -88,6 +92,7 @@ import {
   normalizeSkuKey,
   parseChatHistoryRows,
   parseFlexibleNumberBr,
+  parseMlAdvertiserIdFromResponse,
   parseInventoryCsvText,
   parseInventoryRowsMatrix,
   parseInventoryWeightToKg,
@@ -4631,68 +4636,12 @@ async function handleCategoryReport(
     new Set(directItems.map((d) => d.fonte).filter(Boolean))
   );
 
-  const buildFallbackCategoryReport = (extraSource = 'Calibração Brasil (.com.br)'): CategoryTrendReport => {
-    const prices = directItems.map((i) => i.preco).filter((p) => p > 0);
-    const ticketMedio =
-      prices.length > 0
-        ? Number((prices.reduce((a, b) => a + b, 0) / prices.length).toFixed(2))
-        : 119.9;
-    const topProdutos =
-      directItems.length > 0
-        ? directItems.slice(0, 6).map((d) => ({
-            produto: d.titulo,
-            marketplaceDominante: d.marketplace,
-            precoMedio: d.preco,
-            vendasMensaisEst: Math.max(50, d.vendasEstimadas),
-            pctFull: d.full ? 80 : 35,
-            pctCatalogo: d.catalogo ? 75 : 25,
-            destaqueEstrategia: d.full
-              ? 'Logística Full + título técnico completo'
-              : 'Preço competitivo + kit com alto giro',
-            urlReferencia: d.url,
-          }))
-        : [
-            {
-              produto: `${categoria} — Linha Principal Brasil`,
-              marketplaceDominante: 'Mercado Livre',
-              precoMedio: ticketMedio,
-              vendasMensaisEst: 320,
-              pctFull: 68,
-              pctCatalogo: 55,
-              destaqueEstrategia: 'Kits econômicos com envio rápido e ficha técnica clara',
-              urlReferencia: buildOfficialBrazilSearchUrl(categoria, 'Mercado Livre'),
-            },
-          ];
-    const sourcesUsed = Array.from(new Set([...baseSources, extraSource]));
-    return {
-      categoria,
-      ticketMedio,
-      crescimentoDemandaPct: 12.4,
-      nivelConcorrencia: 'Moderada',
-      oportunidadeEntrada: `Foco em kits de maior valor agregado, logística Full e quebra de objeções técnicas em ${categoria} no Brasil.`,
-      curvaDemandaMensal: [
-        { mes: 'Jun', indiceDemanda: 74 },
-        { mes: 'Jul', indiceDemanda: 78 },
-        { mes: 'Ago', indiceDemanda: 82 },
-        { mes: 'Set', indiceDemanda: 86 },
-        { mes: 'Out', indiceDemanda: 92 },
-        { mes: 'Nov', indiceDemanda: 100 },
-      ],
-      topProdutos,
-      recomendacoesPraticas: [
-        'Estruturar kits com 2 ou mais unidades para diluir frete fixo nos marketplaces BR.',
-        'Ativar logística Full nos itens de maior giro para ganhar Buy Box e reduzir ACOS.',
-        'Usar palavras-chave técnicas reais no título (até 60 caracteres) sem termos genéricos.',
-      ],
-      groundingUrls: topProdutos.map((t) => t.urlReferencia).filter(Boolean),
-      sourcesUsed,
-      origemDados: inferSourcesDataOrigin(sourcesUsed),
-    };
-  };
-
   const ai = getServerGeminiClient();
   if (!ai) {
-    res.status(200).json({ report: buildFallbackCategoryReport() });
+    res.status(503).json({
+      error:
+        'Chave GEMINI_API_KEY não configurada no servidor para gerar o relatório desta categoria.',
+    });
     return;
   }
 
@@ -4758,7 +4707,10 @@ Inclua entre 5 e 8 itens em topProdutos. PROIBIDO inventar IDs numéricos de URL
 
     const parsed = extractJsonObjectFromText(response.text || '');
     if (!parsed) {
-      res.status(200).json({ report: buildFallbackCategoryReport() });
+      res.status(502).json({
+        error:
+          'A IA não retornou um relatório estruturado válido para esta categoria. Tente novamente.',
+      });
       return;
     }
 
@@ -4810,36 +4762,54 @@ Inclua entre 5 e 8 itens em topProdutos. PROIBIDO inventar IDs numéricos de URL
     const nivelConcorrencia: CategoryTrendReport['nivelConcorrencia'] =
       rawConc === 'Baixa' || rawConc === 'Alta' ? rawConc : 'Moderada';
 
-    const fallback = buildFallbackCategoryReport(`Gemini BR (${modelUsed})`);
-    const finalTop = topProdutos.length > 0 ? topProdutos : fallback.topProdutos;
+    const realTopFromScraped = directItems.slice(0, 6).map((d) => ({
+      produto: d.titulo,
+      marketplaceDominante: d.marketplace,
+      precoMedio: d.preco,
+      vendasMensaisEst: Math.max(0, d.vendasEstimadas),
+      pctFull: d.full ? 100 : 0,
+      pctCatalogo: d.catalogo ? 100 : 0,
+      destaqueEstrategia: d.full
+        ? 'Logística Full identificada na coleta direta'
+        : 'Coleta direta de marketplace BR',
+      urlReferencia: d.url,
+    }));
+
+    const finalTop = topProdutos.length > 0 ? topProdutos : realTopFromScraped;
+    if (finalTop.length === 0) {
+      res.status(502).json({
+        error:
+          'Não foi possível obter produtos reais suficientes para compor o relatório desta categoria.',
+      });
+      return;
+    }
+
     const finalSources = Array.from(new Set([...baseSources, `Gemini BR (${modelUsed})`]));
+    const parsedTicket = parsePriceNumber(parsed.ticketMedio);
+    const computedTicket =
+      parsedTicket > 0
+        ? parsedTicket
+        : Number(
+            (
+              finalTop.reduce((acc, p) => acc + p.precoMedio, 0) /
+              finalTop.length
+            ).toFixed(2)
+          );
+    const parsedGrowth = Number(parsed.crescimentoDemandaPct);
 
     const report: CategoryTrendReport = {
       categoria: String(parsed.categoria || categoria).trim(),
-      ticketMedio:
-        parsePriceNumber(parsed.ticketMedio) ||
-        (finalTop.length > 0
-          ? Number(
-              (
-                finalTop.reduce((acc, p) => acc + p.precoMedio, 0) /
-                finalTop.length
-              ).toFixed(2)
-            )
-          : fallback.ticketMedio),
-      crescimentoDemandaPct: Number(
-        (Number(parsed.crescimentoDemandaPct) || 12.0).toFixed(1)
-      ),
+      ticketMedio: computedTicket,
+      crescimentoDemandaPct: Number.isFinite(parsedGrowth)
+        ? Number(parsedGrowth.toFixed(1))
+        : 0,
       nivelConcorrencia,
-      oportunidadeEntrada:
-        String(parsed.oportunidadeEntrada || '').trim() || fallback.oportunidadeEntrada,
-      curvaDemandaMensal:
-        curvaDemandaMensal.length > 0 ? curvaDemandaMensal : fallback.curvaDemandaMensal,
+      oportunidadeEntrada: String(parsed.oportunidadeEntrada || '').trim(),
+      curvaDemandaMensal,
       topProdutos: finalTop,
-      recomendacoesPraticas:
-        Array.isArray(parsed.recomendacoesPraticas) &&
-        parsed.recomendacoesPraticas.length > 0
-          ? parsed.recomendacoesPraticas.map((r) => String(r || '').trim()).filter(Boolean)
-          : fallback.recomendacoesPraticas,
+      recomendacoesPraticas: Array.isArray(parsed.recomendacoesPraticas)
+        ? parsed.recomendacoesPraticas.map((r) => String(r || '').trim()).filter(Boolean)
+        : [],
       groundingUrls: Array.from(
         new Set([
           ...directItems.map((d) => d.url),
@@ -4851,8 +4821,13 @@ Inclua entre 5 e 8 itens em topProdutos. PROIBIDO inventar IDs numéricos de URL
     };
 
     res.status(200).json({ report });
-  } catch {
-    res.status(200).json({ report: buildFallbackCategoryReport() });
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao consultar IA para gerar o relatório da categoria.',
+    });
   }
 }
 
@@ -13039,59 +13014,12 @@ async function handleMarketTrendsBr(
     .map((it) => it.url)
     .filter(Boolean);
 
-  const buildFallbackTrends = (): MarketTrendsReport => {
-    const items = radarRes.items;
-    const baseKeywords =
-      mlTrendsTerms.length > 0
-        ? mlTrendsTerms
-        : items.map((it) => it.titulo.split(/\s+/).slice(0, 5).join(' '));
-    const uniqueSeeds = Array.from(new Set(baseKeywords.filter(Boolean))).slice(0, 8);
-    const seedFallback = uniqueSeeds.length > 0 ? uniqueSeeds : [searchSeed];
-
-    return normalizeMarketTrendsReport(
-      {
-        resumoTendenciaBr: `Tendências de busca no Brasil (${tabMeta.shortLabel} · ${category}) com destaque para demanda recorrente, kits econômicos e itens com entrega rápida Full.`,
-        termosEmAlta: seedFallback.slice(0, 6).map((term, i) => ({
-          termo: term,
-          crescimentoPct: 165 - i * 18,
-          marketplaceDominante: items[i]?.marketplace || (platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre'),
-          ticketMedioBrl: items[i]?.preco || estimateBrazilFallbackPriceFromTitle(term),
-          motivoAlta:
-            'Aceleração semanal de pesquisas com forte adesão em kits e entrega rápida no Brasil.',
-        })),
-        maisBuscadosSemana: seedFallback.slice(0, 6).map((term, i) => ({
-          termo: term,
-          intensidadeBusca: 96 - i * 6,
-          marketplace: items[i]?.marketplace || (platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre'),
-          ticketMedioBrl: items[i]?.preco || estimateBrazilFallbackPriceFromTitle(term),
-          pctFullCatalogo: Math.max(35, 85 - i * 8),
-        })),
-        oportunidadesBaixaConcorrencia: seedFallback.slice(0, 4).map((term, i) => ({
-          termo: `${term} Kit Econômico`,
-          categoria: category,
-          scoreOportunidade: 88 - i * 5,
-          marketplaceSugerido: platform === 'shopee' ? 'Shopee' : platform === 'magalu' ? 'Magalu' : 'Mercado Livre',
-          ticketMedioBrl: Number(
-            ((items[i]?.preco || estimateBrazilFallbackPriceFromTitle(term)) * 1.45).toFixed(2)
-          ),
-          margemEstimadaPct: 24.5 - i * 1.5,
-          lacunaCompetitiva:
-            'Alta procura por versões em kit/multipack com poucos anúncios bem estruturados em Full e ficha técnica completa.',
-        })),
-      },
-      {
-        platform,
-        category,
-        refreshedAtBr: dateTimeBr,
-        sourcesUsed,
-        verifiedUrls: verifiedScrapedUrls,
-      }
-    );
-  };
-
   const ai = getServerGeminiClient();
   if (!ai) {
-    res.status(200).json({ ok: true, report: buildFallbackTrends() });
+    res.status(503).json({
+      error:
+        'Chave GEMINI_API_KEY não configurada no servidor para consultar tendências de mercado.',
+    });
     return;
   }
 
@@ -13162,7 +13090,10 @@ Inclua 6 itens em "termosEmAlta", 6 em "maisBuscadosSemana" e 5 em "oportunidade
     });
     const parsed = extractJsonObjectFromText(response.text || '');
     if (!parsed) {
-      res.status(200).json({ ok: true, report: buildFallbackTrends() });
+      res.status(502).json({
+        error:
+          'A IA não retornou dados estruturados válidos para as tendências de mercado. Tente novamente.',
+      });
       return;
     }
     const report = normalizeMarketTrendsReport(parsed, {
@@ -13173,12 +13104,20 @@ Inclua 6 itens em "termosEmAlta", 6 em "maisBuscadosSemana" e 5 em "oportunidade
       verifiedUrls: verifiedScrapedUrls,
     });
     if (report.termosEmAlta.length === 0) {
-      res.status(200).json({ ok: true, report: buildFallbackTrends() });
+      res.status(502).json({
+        error:
+          'Nenhum termo de tendência retornado para este filtro. Tente ajustar a busca.',
+      });
       return;
     }
     res.status(200).json({ ok: true, report });
-  } catch {
-    res.status(200).json({ ok: true, report: buildFallbackTrends() });
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao consultar tendências dos marketplaces brasileiros.',
+    });
   }
 }
 
@@ -15988,16 +15927,116 @@ async function handleMlOAuthStatus(
   });
 }
 
+function invalidateMlCachesForAccount(usuario: string, contaId: string): void {
+  const userNorm = usuario.trim().toLowerCase();
+  const contaNorm = contaId.trim().toLowerCase();
+  if (!userNorm) return;
+
+  if (contaNorm) {
+    const cacheKey = buildMlMetricsCacheKey(userNorm, contaNorm);
+    ML_HOURLY_METRICS_CACHE.delete(cacheKey);
+    ML_METRICS_INFLIGHT.delete(cacheKey);
+    for (const throttleKey of Array.from(CACHE_SHEET_WRITE_THROTTLE.keys())) {
+      if (throttleKey.toLowerCase().endsWith(`:${userNorm}:${contaNorm}`)) {
+        CACHE_SHEET_WRITE_THROTTLE.delete(throttleKey);
+      }
+    }
+  }
+  invalidateUserMlResponseCaches(userNorm);
+}
+
+async function invalidateMlOrderCachesBySellerId(sellerId: string): Promise<number> {
+  const cleanSellerId = String(sellerId || '').trim();
+  if (!cleanSellerId) return 0;
+
+  const matchedUsers = new Set<string>();
+  const matchedPairs = new Set<string>();
+
+  for (const [key, entry] of Array.from(ML_HOURLY_METRICS_CACHE.entries())) {
+    const entrySeller = String(entry.sellerId || '').trim();
+    const entryConta = String(entry.contaId || '').trim();
+    if (entrySeller === cleanSellerId || entryConta === cleanSellerId) {
+      ML_HOURLY_METRICS_CACHE.delete(key);
+      ML_METRICS_INFLIGHT.delete(key);
+      matchedPairs.add(key);
+      if (entry.usuario) {
+        matchedUsers.add(entry.usuario.trim().toLowerCase());
+      }
+    }
+  }
+
+  for (const u of matchedUsers) {
+    invalidateUserMlResponseCaches(u);
+  }
+  for (const pairKey of matchedPairs) {
+    const [u, c] = pairKey.split('::');
+    if (u && c) {
+      for (const throttleKey of Array.from(CACHE_SHEET_WRITE_THROTTLE.keys())) {
+        if (throttleKey.toLowerCase().endsWith(`:${u}:${c}`)) {
+          CACHE_SHEET_WRITE_THROTTLE.delete(throttleKey);
+        }
+      }
+    }
+  }
+
+  try {
+    const gAccessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(gAccessToken);
+    const rows = await readSheetTabRecords(
+      gAccessToken,
+      spreadsheetId,
+      TAB_CONTAS_CONECTADAS,
+      HEADERS_CONTAS_CONECTADAS
+    );
+    for (const r of rows) {
+      const rowSeller = String(r.Seller_ID || '').trim();
+      const rowConta = String(r.Conta_ID || '').trim();
+      const rowUser = String(r.Usuario || '').trim();
+      if (!rowUser) continue;
+      if (rowSeller === cleanSellerId || rowConta === cleanSellerId) {
+        const pairKey = buildMlMetricsCacheKey(rowUser, rowConta || rowSeller);
+        matchedPairs.add(pairKey);
+        matchedUsers.add(rowUser.toLowerCase());
+        invalidateMlCachesForAccount(rowUser, rowConta || rowSeller);
+      }
+    }
+  } catch (err) {
+    const reason = (err instanceof Error ? err.message : String(err))
+      .replace(/\s+/g, ' ')
+      .slice(0, 120);
+    console.warn(`[ML Webhook] Falha ao consultar Contas_Conectadas para limpar cache (${reason}).`);
+  }
+
+  return matchedPairs.size;
+}
+
 async function handleMlWebhooks(req: Request, res: Response): Promise<void> {
   res.status(200).json({ ok: true, received: true, timestamp: Date.now() });
 
-  const body = req.body as Record<string, unknown>;
-  const topic = String(body.topic || '');
-  const resource = String(body.resource || '');
-  const userId = String(body.user_id || '');
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const topic = String(body.topic || '').trim();
+  const resource = String(body.resource || '').trim();
+  const userId = String(body.user_id || '').trim();
   console.log(
     `[ML Webhook] Recebido topic: ${topic}, resource: ${resource}, user_id: ${userId}`
   );
+
+  if (topic.toLowerCase() === 'orders_v2' && userId) {
+    try {
+      const cleared = await invalidateMlOrderCachesBySellerId(userId);
+      console.log(
+        `[ML Webhook] Cache de pedidos/métricas invalidado imediatamente para seller_id=${userId} (${cleared} conta(s)).`
+      );
+    } catch (err) {
+      const reason = (err instanceof Error ? err.message : String(err))
+        .replace(/\s+/g, ' ')
+        .slice(0, 120);
+      console.warn(`[ML Webhook] Erro ao invalidar cache de orders_v2 (${reason}).`);
+    }
+  }
 }
 
 function parseBrasiliaDateToTimestamp(dateStr: string): number {
@@ -16911,9 +16950,14 @@ async function handleMlSync(
     invalidateUserMlResponseCaches(user.usuario);
 
     for (const acc of accountsToSync) {
-      ML_HOURLY_METRICS_CACHE.delete(
-        buildMlMetricsCacheKey(user.usuario, acc.contaId)
-      );
+      const mKey = buildMlMetricsCacheKey(user.usuario, acc.contaId);
+      const prevEntry = ML_HOURLY_METRICS_CACHE.get(mKey);
+      if (prevEntry) {
+        ML_HOURLY_METRICS_CACHE.set(mKey, {
+          ...prevEntry,
+          proximaAtualizacaoEmMs: 0,
+        });
+      }
       void computeAndCacheMlAccountRealMetrics(user.usuario, acc.contaId, true).catch(
         () => {}
       );
@@ -17408,10 +17452,10 @@ async function handleMlDirectStockSync(
           sales30dByItem.set(mItem.itemId.toUpperCase(), mItem.janelas.d30.unidades);
         }
       } else {
-        const ordersMap = await fetchMlPaidOrdersMetrics(accessToken, sellerId).catch(() => null);
-        if (ordersMap) {
+        const ordersRes = await fetchMlPaidOrdersMetrics(accessToken, sellerId).catch(() => null);
+        if (ordersRes && !ordersRes.hadHttpError) {
           hasSalesMap = true;
-          for (const [mId, ord] of ordersMap.entries()) {
+          for (const [mId, ord] of ordersRes.ordersMap.entries()) {
             sales30dByItem.set(mId.toUpperCase(), ord.d30.unidades);
           }
         }
@@ -17919,10 +17963,30 @@ interface MlOfficialItemDetailPayload {
   };
 }
 
-const ML_METRICS_CACHE_TTL_MS = 60 * 60 * 1000;
+const ML_METRICS_CACHE_TTL_MS = 5 * 60 * 1000;
 const ML_HOURLY_METRICS_CACHE = new Map<string, MlAccountMetricsCacheEntry>();
-const ML_METRICS_INFLIGHT = new Map<string, Promise<MlAccountMetricsCacheEntry>>();
+const ML_METRICS_INFLIGHT = new Map<
+  string,
+  { promise: Promise<MlAccountMetricsCacheEntry>; forced: boolean }
+>();
 let mlHourlySchedulerStarted = false;
+
+function isForceRefreshRequest(req: Request): boolean {
+  const body = (
+    req.body && typeof req.body === 'object' ? req.body : {}
+  ) as Record<string, unknown>;
+  const qForce = String(req.query.force ?? '').trim().toLowerCase();
+  const qRefresh = String(req.query.refresh ?? '').trim().toLowerCase();
+  return (
+    req.method === 'POST' ||
+    qForce === 'true' ||
+    qForce === '1' ||
+    qRefresh === 'true' ||
+    qRefresh === '1' ||
+    body.force === true ||
+    body.refresh === true
+  );
+}
 
 function buildMlMetricsCacheKey(usuario: string, contaId: string): string {
   return `${usuario.trim().toLowerCase()}::${contaId.trim().toLowerCase()}`;
@@ -17999,90 +18063,147 @@ function getBrasiliaIsoOffset(daysAgo: number): string {
   return `${year}-${month}-${day}T${hour}:${minute}:${second}-03:00`;
 }
 
+const CACHE_SHEET_WRITE_THROTTLE = new Map<string, number>();
+const CACHE_SHEET_WRITE_LOCKS = new Map<string, Promise<void>>();
+
 async function saveMlMetricsCacheToSheet(
   accessToken: string,
   spreadsheetId: string,
   entry: MlAccountMetricsCacheEntry
 ): Promise<void> {
-  try {
-    const headers = await ensureSheetHeaderRowIncludesColumns(
-      accessToken,
-      spreadsheetId,
-      TAB_CACHE_METRICAS_ML,
-      HEADERS_CACHE_METRICAS_ML
-    );
-    const records = await readSheetTabRecords(
-      accessToken,
-      spreadsheetId,
-      TAB_CACHE_METRICAS_ML,
-      headers
-    );
-    const userNorm = entry.usuario.trim().toLowerCase();
-    const contaNorm = entry.contaId.trim().toLowerCase();
+  const lockKey = `${spreadsheetId}:${entry.usuario.trim().toLowerCase()}:${entry.contaId.trim().toLowerCase()}`;
+  const lastWrittenAt = CACHE_SHEET_WRITE_THROTTLE.get(lockKey) || 0;
+  if (Date.now() - lastWrittenAt < 25_000) {
+    return;
+  }
 
-    const existingRow = records.find(
-      (r) =>
-        String(r.Usuario || '').trim().toLowerCase() === userNorm &&
-        String(r.Conta_ID || '').trim().toLowerCase() === contaNorm
-    );
+  const prevLock = CACHE_SHEET_WRITE_LOCKS.get(lockKey) || Promise.resolve();
+  const runWrite = prevLock.then(async () => {
+    try {
+      CACHE_SHEET_WRITE_THROTTLE.set(lockKey, Date.now());
+      const headers = await ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_CACHE_METRICAS_ML,
+        HEADERS_CACHE_METRICAS_ML
+      );
+      const records = await readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_CACHE_METRICAS_ML,
+        headers,
+        { bypassCache: true }
+      );
+      const userNorm = entry.usuario.trim().toLowerCase();
+      const contaNorm = entry.contaId.trim().toLowerCase();
 
-    const compactEntry = {
-      ...entry,
-      items: (entry.items || []).slice(0, 100).map((it) => ({
+      const existingRow = records.find(
+        (r) =>
+          String(r.Usuario || '').trim().toLowerCase() === userNorm &&
+          String(r.Conta_ID || '').trim().toLowerCase() === contaNorm
+      );
+
+      const compactItemsAll = (entry.items || []).slice(0, 80).map((it) => ({
         itemId: it.itemId,
         contaId: it.contaId,
+        nomeConta: it.nomeConta,
         sellerId: it.sellerId,
         sellerSku: it.sellerSku,
-        titulo: it.titulo,
+        titulo: String(it.titulo || '').slice(0, 110),
         url: it.url,
         thumbnail: it.thumbnail,
         status: it.status,
         preco: it.preco,
+        originalPrice: it.originalPrice,
         estoqueAtual: it.estoqueAtual,
         fotos: it.fotos,
         full: it.full,
         catalogo: it.catalogo,
         tipoAnuncio: it.tipoAnuncio,
+        listingTypeId: it.listingTypeId,
+        categoryId: it.categoryId,
         janelas: it.janelas,
+        horarioPico: it.horarioPico,
         origemDados: it.origemDados,
         seloOrigem: it.seloOrigem,
-      })),
-      dailyVisitsByItem: {},
-    };
+      }));
 
-    let payloadJson = JSON.stringify(compactEntry);
-    if (payloadJson.length > 45000) {
-      compactEntry.items = compactEntry.items.slice(0, 30);
-      payloadJson = JSON.stringify(compactEntry);
-    }
-    const nowBr = getBrasiliaDateParts().dateTimeBr;
-    const rowRecord = {
-      Usuario: entry.usuario,
-      Conta_ID: entry.contaId,
-      Seller_ID: entry.sellerId,
-      Data_Hora: nowBr,
-      Timestamp_Ms: entry.atualizadoEmMs,
-      Payload_JSON: payloadJson,
-    };
-    const alignedValues = alignRecordToHeaders(headers, rowRecord);
+      const buildCompactJson = (itemLimit: number) =>
+        JSON.stringify({
+          usuario: entry.usuario,
+          contaId: entry.contaId,
+          nomeConta: entry.nomeConta,
+          sellerId: entry.sellerId,
+          atualizadoEmBr: entry.atualizadoEmBr,
+          atualizadoEmMs: entry.atualizadoEmMs,
+          proximaAtualizacaoEmBr: entry.proximaAtualizacaoEmBr,
+          proximaAtualizacaoEmMs: entry.proximaAtualizacaoEmMs,
+          origemDados: entry.origemDados,
+          seloOrigem: entry.seloOrigem,
+          statusLeitura: entry.statusLeitura,
+          resumoGeral: entry.resumoGeral,
+          items: compactItemsAll.slice(0, itemLimit),
+          dailyVisitsByItem: {},
+        }).replace(/\0/g, '');
 
-    if (existingRow && existingRow.__sheetRow) {
-      const rowNum = Number(existingRow.__sheetRow);
-      await updateSheetRowValues(
-        accessToken,
-        spreadsheetId,
-        TAB_CACHE_METRICAS_ML,
-        rowNum,
-        alignedValues
-      );
-    } else {
+      // Google Sheets limita cada célula a 50.000 caracteres; garante margem segura <= 45.000
+      const MAX_SHEETS_CELL_CHARS = 45000;
+      let payloadJson = buildCompactJson(80);
+      for (const limit of [50, 30, 15, 8, 3, 0]) {
+        if (payloadJson.length <= MAX_SHEETS_CELL_CHARS) break;
+        payloadJson = buildCompactJson(limit);
+      }
+      if (payloadJson.length > MAX_SHEETS_CELL_CHARS) {
+        payloadJson = buildCompactJson(0).slice(0, MAX_SHEETS_CELL_CHARS);
+      }
+
+      const nowBr = getBrasiliaDateParts().dateTimeBr;
+      const rowRecord = {
+        Usuario: entry.usuario,
+        Conta_ID: entry.contaId,
+        Seller_ID: entry.sellerId,
+        Data_Hora: nowBr,
+        Timestamp_Ms: entry.atualizadoEmMs,
+        Payload_JSON: payloadJson,
+      };
+      const alignedValues = alignRecordToHeaders(headers, rowRecord);
+
+      if (existingRow && existingRow.__sheetRow) {
+        const rowNum = Number(existingRow.__sheetRow);
+        if (Number.isInteger(rowNum) && rowNum >= 2) {
+          try {
+            await updateSheetRowValues(
+              accessToken,
+              spreadsheetId,
+              TAB_CACHE_METRICAS_ML,
+              rowNum,
+              alignedValues
+            );
+            return;
+          } catch {
+            // Se o intervalo/linha não existir mais, tenta apensar nova linha abaixo
+          }
+        }
+      }
+
       await appendSheetRows(accessToken, spreadsheetId, TAB_CACHE_METRICAS_ML, [
         alignedValues,
       ]);
+    } catch (err) {
+      const compactReason = (err instanceof Error ? err.message : String(err))
+        .replace(/\s+/g, ' ')
+        .slice(0, 140);
+      console.info(
+        `[Cache_Metricas_ML] Cache em memória ativo; persistência em planilha adiada (${compactReason}).`
+      );
     }
-  } catch (err) {
-    console.warn('[Cache_Metricas_ML] Falha ao salvar cache na planilha (ignorado com segurança):', err);
-  }
+  });
+
+  CACHE_SHEET_WRITE_LOCKS.set(
+    lockKey,
+    runWrite.catch(() => {})
+  );
+  await runWrite;
 }
 
 async function loadMlMetricsCacheFromSheet(
@@ -18116,6 +18237,19 @@ async function loadMlMetricsCacheFromSheet(
 
     const parsed = JSON.parse(found.Payload_JSON) as MlAccountMetricsCacheEntry;
     if (parsed && Array.isArray(parsed.items)) {
+      parsed.items = parsed.items.map((it) => ({
+        ...it,
+        historicoHorario: Array.isArray(it.historicoHorario) ? it.historicoHorario : [],
+        historicoHorario24h: Array.isArray(it.historicoHorario24h) ? it.historicoHorario24h : [],
+        historicoDiario: Array.isArray(it.historicoDiario) ? it.historicoDiario : [],
+      }));
+      if (
+        !parsed.rankings ||
+        !Array.isArray(parsed.rankings.maisAcessados) ||
+        parsed.rankings.maisAcessados.length === 0
+      ) {
+        parsed.rankings = buildMlAccountRankings(parsed.items);
+      }
       if (parsed.dailyVisitsByItem && !(parsed.dailyVisitsByItem instanceof Map)) {
         const reconstituted = new Map<string, Map<string, number>>();
         for (const [k, obj] of Object.entries(
@@ -18225,6 +18359,8 @@ async function fetchMlItemVisitsWindows(
 ): Promise<{
   totals: Map<string, { h24: number; d7: number; d15: number; d30: number }>;
   dailyVisitsByItem: Map<string, Map<string, number>>;
+  hadHttpError: boolean;
+  httpStatus: number | null;
 }> {
   const visitsMap = new Map<
     string,
@@ -18236,7 +18372,49 @@ async function fetchMlItemVisitsWindows(
       itemIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean)
     )
   );
-  if (uniqueIds.length === 0) return { totals: visitsMap, dailyVisitsByItem };
+  if (uniqueIds.length === 0) {
+    return { totals: visitsMap, dailyVisitsByItem, hadHttpError: false, httpStatus: null };
+  }
+
+  let hadHttpError = false;
+  let httpStatus: number | null = null;
+  const { hojeYYYYMMDD, fromHojeIso, toHojeIso } = getBrasiliaOrderDateRange(0);
+  const endingTodayIso = `${hojeYYYYMMDD}T23:59:59-03:00`;
+  const nowMs = Date.now();
+  const keys7d = Array.from({ length: 7 }, (_, idx) =>
+    toBrasiliaDateAndHour(nowMs - idx * 86400_000).dateKeyBr
+  );
+  const keys15d = Array.from({ length: 15 }, (_, idx) =>
+    toBrasiliaDateAndHour(nowMs - idx * 86400_000).dateKeyBr
+  );
+
+  const extractDateKey = (rawDt: string): string => {
+    const trimmed = String(rawDt || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    const ts = Date.parse(trimmed);
+    return ts && !Number.isNaN(ts) ? toBrasiliaDateAndHour(ts).dateKeyBr : '';
+  };
+
+  const mergeDayResults = (
+    itemId: string,
+    rawResults: Array<Record<string, unknown>>,
+    totalFallback: number
+  ) => {
+    const existingMap = dailyVisitsByItem.get(itemId) ?? new Map<string, number>();
+    if (rawResults.length > 0) {
+      for (const row of rawResults) {
+        const key = extractDateKey(String(row.date || ''));
+        const dayVis = Math.max(0, Math.round(Number(row.total) || 0));
+        if (key) {
+          existingMap.set(key, Math.max(existingMap.get(key) || 0, dayVis));
+        }
+      }
+      dailyVisitsByItem.set(itemId, existingMap);
+    } else if (totalFallback > 0 && existingMap.size === 0) {
+      existingMap.set(hojeYYYYMMDD, Math.max(0, Math.round(totalFallback)));
+      dailyVisitsByItem.set(itemId, existingMap);
+    }
+  };
 
   const parseTimeWindowEntry = (entry: Record<string, unknown>) => {
     const itemId = String(entry.item_id || '').trim().toUpperCase();
@@ -18244,70 +18422,64 @@ async function fetchMlItemVisitsWindows(
     const rawResults = Array.isArray(entry.results)
       ? (entry.results as Array<Record<string, unknown>>)
       : [];
-    const sorted = [...rawResults].sort((a, b) => {
-      const ta = Date.parse(String(a.date || '')) || 0;
-      const tb = Date.parse(String(b.date || '')) || 0;
-      return ta - tb;
-    });
-
-    if (sorted.length > 0) {
-      const dayMap = new Map<string, number>();
-      for (const row of sorted) {
-        const rawDt = String(row.date || '').trim();
-        const dayVis = Math.max(0, Math.round(Number(row.total) || 0));
-        if (/^\d{4}-\d{2}-\d{2}/.test(rawDt)) {
-          const key = rawDt.slice(0, 10);
-          dayMap.set(key, (dayMap.get(key) || 0) + dayVis);
-        } else {
-          const ts = Date.parse(rawDt);
-          if (ts && !Number.isNaN(ts)) {
-            const { dateKeyBr } = toBrasiliaDateAndHour(ts);
-            dayMap.set(dateKeyBr, (dayMap.get(dateKeyBr) || 0) + dayVis);
-          }
-        }
-      }
-      dailyVisitsByItem.set(itemId, dayMap);
-
-      const sumLast = (days: number) =>
-        sorted
-          .slice(-days)
-          .reduce((acc, row) => acc + Math.max(0, Number(row.total) || 0), 0);
-      visitsMap.set(itemId, {
-        h24: Math.round(sumLast(1)),
-        d7: Math.round(sumLast(7)),
-        d15: Math.round(sumLast(15)),
-        d30: Math.round(sumLast(30)),
-      });
-    } else {
-      const total = Math.max(0, Math.round(Number(entry.total_visits) || 0));
-      visitsMap.set(itemId, {
-        h24: 0,
-        d7: 0,
-        d15: 0,
-        d30: total,
-      });
+    const total = Math.max(0, Math.round(Number(entry.total_visits) || 0));
+    mergeDayResults(itemId, rawResults, total);
+    if (!visitsMap.has(itemId)) {
+      visitsMap.set(itemId, { h24: 0, d7: 0, d15: 0, d30: total });
     }
   };
 
+  const isCriticalVisitsHttpError = (status: number): boolean =>
+    status === 401 || status === 403 || status === 429 || status >= 500;
+
   for (let i = 0; i < uniqueIds.length; i += 15) {
     const chunk = uniqueIds.slice(i, i + 15);
-    let batchOk = false;
+    const todayTw1Map = new Map<string, number>();
+    const todayRangeMap = new Map<string, number>();
+
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const resp = await fetch(
-        `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=30&unit=day`,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/json',
-          },
-          signal: controller.signal,
-        }
-      );
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      const [resp30, resp1, respRangeToday] = await Promise.all([
+        fetch(
+          `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=30&unit=day&ending=${encodeURIComponent(
+            endingTodayIso
+          )}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          }
+        ).catch(() => null),
+        fetch(
+          `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=1&unit=day`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          }
+        ).catch(() => null),
+        fetch(
+          `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${encodeURIComponent(
+            fromHojeIso
+          )}&date_to=${encodeURIComponent(toHojeIso)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          }
+        ).catch(() => null),
+      ]);
       clearTimeout(timeout);
-      if (resp.ok) {
-        const data = (await resp.json().catch(() => null)) as unknown;
+
+      if (resp30 && resp30.ok) {
+        const data = (await resp30.json().catch(() => null)) as unknown;
         const arr = Array.isArray(data)
           ? (data as Array<Record<string, unknown>>)
           : data && typeof data === 'object'
@@ -18316,31 +18488,88 @@ async function fetchMlItemVisitsWindows(
         for (const entry of arr) {
           parseTimeWindowEntry(entry);
         }
-        batchOk = arr.length > 0;
+      } else if (resp30 && isCriticalVisitsHttpError(resp30.status)) {
+        hadHttpError = true;
+        httpStatus = resp30.status;
+      }
+
+      if (resp1 && resp1.ok) {
+        const data1 = (await resp1.json().catch(() => null)) as unknown;
+        const arr1 = Array.isArray(data1)
+          ? (data1 as Array<Record<string, unknown>>)
+          : data1 && typeof data1 === 'object'
+            ? [data1 as Record<string, unknown>]
+            : [];
+        for (const entry of arr1) {
+          const id = String(entry.item_id || '').trim().toUpperCase();
+          if (!id) continue;
+          const results = Array.isArray(entry.results)
+            ? (entry.results as Array<Record<string, unknown>>)
+            : [];
+          const resSum = results.reduce(
+            (s, row) => s + Math.max(0, Math.round(Number(row.total) || 0)),
+            0
+          );
+          const tot = Math.max(0, Math.round(Number(entry.total_visits) || 0), resSum);
+          todayTw1Map.set(id, Math.max(todayTw1Map.get(id) || 0, tot));
+        }
+      } else if (resp1 && isCriticalVisitsHttpError(resp1.status)) {
+        hadHttpError = true;
+        httpStatus = resp1.status;
+      }
+
+      if (respRangeToday && respRangeToday.ok) {
+        const dataR = (await respRangeToday.json().catch(() => null)) as unknown;
+        const arrR = Array.isArray(dataR)
+          ? (dataR as Array<Record<string, unknown>>)
+          : dataR && typeof dataR === 'object'
+            ? [dataR as Record<string, unknown>]
+            : [];
+        for (const entry of arrR) {
+          const id = String(entry.item_id || '').trim().toUpperCase();
+          if (!id) continue;
+          const tot = Math.max(0, Math.round(Number(entry.total_visits) || 0));
+          todayRangeMap.set(id, Math.max(todayRangeMap.get(id) || 0, tot));
+        }
+      } else if (respRangeToday && isCriticalVisitsHttpError(respRangeToday.status)) {
+        hadHttpError = true;
+        httpStatus = respRangeToday.status;
       }
     } catch {
-      batchOk = false;
+      hadHttpError = true;
     }
 
-    const missingInChunk = chunk.filter((id) => !visitsMap.has(id));
-    if (!batchOk || missingInChunk.length > 0) {
+    const missingInChunk = chunk.filter((id) => !dailyVisitsByItem.has(id));
+    if (missingInChunk.length > 0) {
       for (const singleId of missingInChunk) {
         try {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 5000);
-          const singleResp = await fetch(
-            `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=30&unit=day`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-              signal: controller.signal,
-            }
-          );
+          const [single30Resp, single1Resp] = await Promise.all([
+            fetch(
+              `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=30&unit=day`,
+              {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                },
+                signal: controller.signal,
+              }
+            ).catch(() => null),
+            fetch(
+              `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=1&unit=day`,
+              {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                },
+                signal: controller.signal,
+              }
+            ).catch(() => null),
+          ]);
           clearTimeout(timeout);
-          if (singleResp.ok) {
-            const singleJson = (await singleResp.json().catch(() => null)) as Record<
+          if (single30Resp && single30Resp.ok) {
+            const singleJson = (await single30Resp.json().catch(() => null)) as Record<
               string,
               unknown
             > | null;
@@ -18348,82 +18577,59 @@ async function fetchMlItemVisitsWindows(
               parseTimeWindowEntry({ ...singleJson, item_id: singleJson.item_id || singleId });
             }
           }
+          if (single1Resp && single1Resp.ok) {
+            const single1Json = (await single1Resp.json().catch(() => null)) as Record<
+              string,
+              unknown
+            > | null;
+            if (single1Json) {
+              const results = Array.isArray(single1Json.results)
+                ? (single1Json.results as Array<Record<string, unknown>>)
+                : [];
+              const resSum = results.reduce(
+                (s, row) => s + Math.max(0, Math.round(Number(row.total) || 0)),
+                0
+              );
+              const tot = Math.max(
+                0,
+                Math.round(Number(single1Json.total_visits) || 0),
+                resSum
+              );
+              todayTw1Map.set(singleId, Math.max(todayTw1Map.get(singleId) || 0, tot));
+            }
+          }
         } catch {
-          // Fallback silencioso
+          // Fallback silencioso por item
         }
+      }
+    }
+
+    for (const id of chunk) {
+      const dayMap = dailyVisitsByItem.get(id) ?? new Map<string, number>();
+      const mergedToday = computeTodayVisitsMerged({
+        dayMapValue: dayMap.get(hojeYYYYMMDD) || 0,
+        timeWindowLast1Value: todayTw1Map.get(id) || 0,
+        dateRangeTodayValue: todayRangeMap.get(id) || 0,
+      });
+      if (mergedToday > 0 || dayMap.has(hojeYYYYMMDD) || todayTw1Map.has(id) || todayRangeMap.has(id)) {
+        dayMap.set(hojeYYYYMMDD, mergedToday);
+        dailyVisitsByItem.set(id, dayMap);
+      }
+
+      if (dayMap.size > 0) {
+        const d7Sum = keys7d.reduce((s, k) => s + (dayMap.get(k) || 0), 0);
+        const d15Sum = keys15d.reduce((s, k) => s + (dayMap.get(k) || 0), 0);
+        const d30Sum = Array.from(dayMap.values()).reduce((s, v) => s + v, 0);
+        const h24 = mergedToday;
+        const d7 = Math.max(h24, d7Sum);
+        const d15 = Math.max(d7, d15Sum);
+        const d30 = Math.max(d15, d30Sum);
+        visitsMap.set(id, { h24, d7, d15, d30 });
       }
     }
   }
 
-  // Fallback para janela exata via /items/visits com America/Sao_Paulo (-03:00)
-  const stillMissing = uniqueIds.filter((id) => !visitsMap.has(id));
-  if (stillMissing.length > 0) {
-    const nowIso = getBrasiliaIsoOffset(0);
-    const from30dIso = getBrasiliaIsoOffset(30);
-    const from24hIso = getBrasiliaIsoOffset(1);
-
-    for (let i = 0; i < stillMissing.length; i += 15) {
-      const chunk = stillMissing.slice(i, i + 15);
-      try {
-        const [r30, r24] = await Promise.all([
-          fetch(
-            `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${encodeURIComponent(from30dIso)}&date_to=${encodeURIComponent(nowIso)}`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-            }
-          ).catch(() => null),
-          fetch(
-            `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${encodeURIComponent(from24hIso)}&date_to=${encodeURIComponent(nowIso)}`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-            }
-          ).catch(() => null),
-        ]);
-
-        const map30 = new Map<string, number>();
-        const map24 = new Map<string, number>();
-        if (r30 && r30.ok) {
-          const d30 = (await r30.json().catch(() => [])) as unknown;
-          const arr30 = Array.isArray(d30) ? d30 : d30 ? [d30] : [];
-          for (const e of arr30 as Array<Record<string, unknown>>) {
-            const id = String(e.item_id || '').trim().toUpperCase();
-            if (id) map30.set(id, Math.max(0, Math.round(Number(e.total_visits) || 0)));
-          }
-        }
-        if (r24 && r24.ok) {
-          const d24 = (await r24.json().catch(() => [])) as unknown;
-          const arr24 = Array.isArray(d24) ? d24 : d24 ? [d24] : [];
-          for (const e of arr24 as Array<Record<string, unknown>>) {
-            const id = String(e.item_id || '').trim().toUpperCase();
-            if (id) map24.set(id, Math.max(0, Math.round(Number(e.total_visits) || 0)));
-          }
-        }
-
-        for (const id of chunk) {
-          if (map30.has(id) || map24.has(id)) {
-            const v30 = map30.get(id) ?? 0;
-            const v24 = map24.get(id) ?? 0;
-            visitsMap.set(id, {
-              h24: v24,
-              d7: Math.min(v30, Math.max(v24, 0)),
-              d15: v30,
-              d30: v30,
-            });
-          }
-        }
-      } catch {
-        // Sem dados adicionais
-      }
-    }
-  }
-
-  return { totals: visitsMap, dailyVisitsByItem };
+  return { totals: visitsMap, dailyVisitsByItem, hadHttpError, httpStatus };
 }
 
 interface MlItemOrdersAccumulator {
@@ -18443,17 +18649,24 @@ async function fetchMlPaidOrdersMetrics(
   accessToken: string,
   sellerId: string,
   filterItemId?: string
-): Promise<Map<string, MlItemOrdersAccumulator>> {
+): Promise<{
+  ordersMap: Map<string, MlItemOrdersAccumulator>;
+  hadHttpError: boolean;
+  httpStatus: number | null;
+}> {
   const accMap = new Map<string, MlItemOrdersAccumulator>();
   const targetItemUpper = filterItemId
     ? String(filterItemId).trim().toUpperCase()
     : '';
   const nowMs = Date.now();
-  const cutoff30dMs = nowMs - 30 * 86400_000;
-  const cutoff15dMs = nowMs - 15 * 86400_000;
-  const cutoff7dMs = nowMs - 7 * 86400_000;
-  const cutoff24hMs = nowMs - 24 * 3600_000;
-  const fromQueryIso = new Date(nowMs - 31 * 86400_000).toISOString();
+  const { hojeYYYYMMDD, fromHojeIso, toHojeIso } = getBrasiliaOrderDateRange(0, nowMs);
+  const { fromRangeIso: from30dIso, toRangeIso: to30dIso } = getBrasiliaOrderDateRange(
+    30,
+    nowMs
+  );
+  const date7dStartBr = toBrasiliaDateAndHour(nowMs - 6 * 86400_000).dateKeyBr;
+  const date15dStartBr = toBrasiliaDateAndHour(nowMs - 14 * 86400_000).dateKeyBr;
+  const date30dStartBr = toBrasiliaDateAndHour(nowMs - 29 * 86400_000).dateKeyBr;
 
   const getOrCreateAcc = (itemId: string): MlItemOrdersAccumulator => {
     let entry = accMap.get(itemId);
@@ -18472,131 +18685,155 @@ async function fetchMlPaidOrdersMetrics(
     return entry;
   };
 
-  const limit = 50;
-  let offset = 0;
-  let total = 0;
-  let pageCount = 0;
-  const MAX_PAGES = 20;
+  let hadHttpError = false;
+  let httpStatus: number | null = null;
+  const seenOrderIds = new Set<string>();
 
-  do {
-    const ordersUrl = `https://api.mercadolibre.com/orders/search?seller=${encodeURIComponent(
-      sellerId
-    )}&order.status=paid&sort=date_desc&order.date_created.from=${encodeURIComponent(
-      fromQueryIso
-    )}&limit=${limit}&offset=${offset}`;
+  const ingestOrder = (order: Record<string, unknown>, forceTodayWindow = false) => {
+    if (!isValidMlOrderStatus(order.status)) return;
 
-    let resp: globalThis.Response;
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
-      resp = await fetch(ordersUrl, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
+    const orderId = String(order.id || '').trim();
+    if (orderId) {
+      if (seenOrderIds.has(orderId)) return;
+      seenOrderIds.add(orderId);
+    }
+
+    const rawDate = String(order.date_created || order.date_closed || '').trim();
+    const orderTs = Date.parse(rawDate);
+    if (!orderTs || Number.isNaN(orderTs)) return;
+
+    const { dateKeyBr, dateDisplayBr, hourBr } = toBrasiliaDateAndHour(orderTs);
+    if (!forceTodayWindow && dateKeyBr < date30dStartBr) return;
+
+    const isHoje = dateKeyBr === hojeYYYYMMDD;
+    const is7d = isHoje || dateKeyBr >= date7dStartBr;
+    const is15d = is7d || dateKeyBr >= date15dStartBr;
+
+    const orderItems = Array.isArray(order.order_items)
+      ? (order.order_items as Array<Record<string, unknown>>)
+      : [];
+
+    for (const oi of orderItems) {
+      const itemObj =
+        oi.item && typeof oi.item === 'object'
+          ? (oi.item as Record<string, unknown>)
+          : {};
+      const itemId = String(itemObj.id || '').trim().toUpperCase();
+      if (!itemId) continue;
+      if (targetItemUpper && itemId !== targetItemUpper) continue;
+
+      const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
+      const unitPrice = Number(oi.unit_price ?? oi.full_unit_price ?? 0) || 0;
+      const lineRevenue = Number((qty * unitPrice).toFixed(2));
+
+      const acc = getOrCreateAcc(itemId);
+      acc.d30.unidades += qty;
+      acc.d30.faturamento = Number((acc.d30.faturamento + lineRevenue).toFixed(2));
+      if (orderId) acc.d30.orderIds.add(orderId);
+      acc.historicoHorario[hourBr] = (acc.historicoHorario[hourBr] || 0) + qty;
+
+      const dayBucket = acc.dailyMap.get(dateKeyBr) ?? {
+        dataBr: dateDisplayBr,
+        dateKeyBr,
+        unidades: 0,
+        orderIds: new Set<string>(),
+        faturamento: 0,
+      };
+      dayBucket.unidades += qty;
+      dayBucket.faturamento = Number((dayBucket.faturamento + lineRevenue).toFixed(2));
+      if (orderId) dayBucket.orderIds.add(orderId);
+      acc.dailyMap.set(dateKeyBr, dayBucket);
+
+      if (is15d) {
+        acc.d15.unidades += qty;
+        acc.d15.faturamento = Number((acc.d15.faturamento + lineRevenue).toFixed(2));
+        if (orderId) acc.d15.orderIds.add(orderId);
+      }
+      if (is7d) {
+        acc.d7.unidades += qty;
+        acc.d7.faturamento = Number((acc.d7.faturamento + lineRevenue).toFixed(2));
+        if (orderId) acc.d7.orderIds.add(orderId);
+      }
+      if (isHoje) {
+        acc.h24.unidades += qty;
+        acc.h24.faturamento = Number((acc.h24.faturamento + lineRevenue).toFixed(2));
+        if (orderId) acc.h24.orderIds.add(orderId);
+        acc.historicoHorario24h[hourBr] =
+          (acc.historicoHorario24h[hourBr] || 0) + qty;
+      }
+    }
+  };
+
+  const fetchOrdersRange = async (
+    dateFromIso: string,
+    dateToIso: string,
+    maxPages: number,
+    forceTodayWindow: boolean
+  ) => {
+    const limit = 50;
+    let offset = 0;
+    let total = 0;
+    let pageCount = 0;
+
+    do {
+      const ordersUrl = buildMlOrdersSearchUrl({
+        sellerId,
+        fromIso: dateFromIso,
+        toIso: dateToIso,
+        limit,
+        offset,
       });
-      clearTimeout(timeout);
-    } catch {
-      break;
-    }
 
-    if (!resp.ok) {
-      const errTxt = await resp.text().catch(() => '');
-      console.warn(`[ML Orders] Erro HTTP ${resp.status}:`, errTxt.slice(0, 200));
-      break;
-    }
-
-    const data = (await resp.json().catch(() => ({}))) as {
-      results?: Array<Record<string, unknown>>;
-      paging?: { total?: number; offset?: number; limit?: number };
-    };
-    const orders = Array.isArray(data.results) ? data.results : [];
-    total = Number(data.paging?.total) || 0;
-
-    let hitOlderThan30d = false;
-    for (const order of orders) {
-      const statusLower = String(order.status || '').trim().toLowerCase();
-      if (statusLower !== 'paid') continue;
-
-      const orderId = String(order.id || '').trim();
-      const rawDate = String(order.date_closed || order.date_created || '').trim();
-      const orderTs = Date.parse(rawDate);
-      if (!orderTs || isNaN(orderTs)) continue;
-      if (orderTs < cutoff30dMs) {
-        hitOlderThan30d = true;
-        continue;
+      let resp: globalThis.Response;
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 9000);
+        resp = await fetch(ordersUrl, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+      } catch {
+        hadHttpError = true;
+        httpStatus = httpStatus ?? 503;
+        break;
       }
 
-      const { dateKeyBr, dateDisplayBr, hourBr } = toBrasiliaDateAndHour(orderTs);
-      const orderItems = Array.isArray(order.order_items)
-        ? (order.order_items as Array<Record<string, unknown>>)
-        : [];
-
-      for (const oi of orderItems) {
-        const itemObj =
-          oi.item && typeof oi.item === 'object'
-            ? (oi.item as Record<string, unknown>)
-            : {};
-        const itemId = String(itemObj.id || '').trim().toUpperCase();
-        if (!itemId) continue;
-        if (targetItemUpper && itemId !== targetItemUpper) continue;
-
-        const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
-        const unitPrice = Number(oi.unit_price || oi.full_unit_price || 0) || 0;
-        const lineRevenue = Number((qty * unitPrice).toFixed(2));
-
-        const acc = getOrCreateAcc(itemId);
-        acc.d30.unidades += qty;
-        acc.d30.faturamento += lineRevenue;
-        if (orderId) acc.d30.orderIds.add(orderId);
-        acc.historicoHorario[hourBr] = (acc.historicoHorario[hourBr] || 0) + qty;
-
-        const dayBucket = acc.dailyMap.get(dateKeyBr) ?? {
-          dataBr: dateDisplayBr,
-          dateKeyBr,
-          unidades: 0,
-          orderIds: new Set<string>(),
-          faturamento: 0,
-        };
-        dayBucket.unidades += qty;
-        dayBucket.faturamento = Number((dayBucket.faturamento + lineRevenue).toFixed(2));
-        if (orderId) dayBucket.orderIds.add(orderId);
-        acc.dailyMap.set(dateKeyBr, dayBucket);
-
-        if (orderTs >= cutoff15dMs) {
-          acc.d15.unidades += qty;
-          acc.d15.faturamento += lineRevenue;
-          if (orderId) acc.d15.orderIds.add(orderId);
-        }
-        if (orderTs >= cutoff7dMs) {
-          acc.d7.unidades += qty;
-          acc.d7.faturamento += lineRevenue;
-          if (orderId) acc.d7.orderIds.add(orderId);
-        }
-        if (orderTs >= cutoff24hMs) {
-          acc.h24.unidades += qty;
-          acc.h24.faturamento += lineRevenue;
-          if (orderId) acc.h24.orderIds.add(orderId);
-          acc.historicoHorario24h[hourBr] =
-            (acc.historicoHorario24h[hourBr] || 0) + qty;
-        }
+      if (!resp.ok) {
+        hadHttpError = true;
+        httpStatus = resp.status;
+        const errTxt = await resp.text().catch(() => '');
+        console.warn(`[ML Orders] Erro HTTP ${resp.status}:`, errTxt.slice(0, 200));
+        break;
       }
-    }
 
-    offset += limit;
-    pageCount += 1;
-    if (
-      orders.length === 0 ||
-      offset >= total ||
-      pageCount >= MAX_PAGES ||
-      hitOlderThan30d
-    ) {
-      break;
-    }
-  } while (offset < total);
+      const data = (await resp.json().catch(() => ({}))) as {
+        results?: Array<Record<string, unknown>>;
+        paging?: { total?: number; offset?: number; limit?: number };
+      };
+      const orders = Array.isArray(data.results) ? data.results : [];
+      total = Number(data.paging?.total) || 0;
 
-  return accMap;
+      for (const order of orders) {
+        ingestOrder(order, forceTodayWindow);
+      }
+
+      offset += limit;
+      pageCount += 1;
+      if (orders.length === 0 || offset >= total || pageCount >= maxPages) {
+        break;
+      }
+    } while (offset < total);
+  };
+
+  // 1) Consulta dedicada e rigorosa de Hoje (-03:00) + 2) Histórico de 30 dias (-03:00)
+  await fetchOrdersRange(fromHojeIso, toHojeIso, 40, true);
+  await fetchOrdersRange(from30dIso, to30dIso, 30, false);
+
+  return { ordersMap: accMap, hadHttpError, httpStatus };
 }
 
 function summarizeOrdersAccountForList(
@@ -18652,13 +18889,13 @@ async function computeAndCacheMlAccountRealMetrics(
     }
   }
 
-  if (!forceRefresh && existing && Date.now() < existing.proximaAtualizacaoEmMs) {
+  if (!forceRefresh && existing && existing.proximaAtualizacaoEmMs > 0 && Date.now() < existing.proximaAtualizacaoEmMs) {
     return { ...existing, cacheHit: true, statusLeitura: existing.statusLeitura || 'leitura_direta' };
   }
 
   const inflight = ML_METRICS_INFLIGHT.get(cacheKey);
-  if (inflight) {
-    const res = await inflight;
+  if (inflight && (!forceRefresh || inflight.forced)) {
+    const res = await inflight.promise;
     return { ...res, cacheHit: !forceRefresh, statusLeitura: res.statusLeitura || 'leitura_direta' };
   }
 
@@ -18681,6 +18918,7 @@ async function computeAndCacheMlAccountRealMetrics(
 
     const { accessToken, sellerId, nickname } = tokenInfo;
     const nomeConta = nickname || contaId;
+    let apiHttpErrorStatus: number | null = null;
 
     try {
       // 1) Lista todos os anúncios ativos e pausados do seller
@@ -18699,6 +18937,9 @@ async function computeAndCacheMlAccountRealMetrics(
           }
         );
         if (!sResp.ok) {
+          if (sResp.status >= 400) {
+            apiHttpErrorStatus = sResp.status;
+          }
           if (sResp.status === 429 && existing) {
             return { ...existing, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (429 Rate Limit)' };
           }
@@ -18738,29 +18979,15 @@ async function computeAndCacheMlAccountRealMetrics(
       }
 
       const baseItems: BaseItemInfo[] = [];
-      for (let i = 0; i < allItemIds.length; i += 20) {
-        const chunk = allItemIds.slice(i, i + 20);
-        const mResp = await fetch(
-          `https://api.mercadolibre.com/items?ids=${chunk.join(',')}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-            },
-          }
-        );
-        if (!mResp.ok) continue;
-        const mData = (await mResp.json().catch(() => [])) as Array<{
-          code?: number;
-          body?: Record<string, unknown>;
-        }>;
-        if (!Array.isArray(mData)) continue;
-
+      const parseMultigetEntries = (
+        mData: Array<{ code?: number; body?: Record<string, unknown> }>
+      ) => {
         for (const entry of mData) {
           if (entry.code !== 200 || !entry.body) continue;
           const b = entry.body;
           const itemId = String(b.id || '').trim().toUpperCase();
           if (!itemId) continue;
+          if (baseItems.some((bi) => bi.itemId === itemId)) continue;
 
           const sellerSku = extractMlSellerSkuFromItemBody(b);
           const listingTypeId = String(b.listing_type_id || '').trim();
@@ -18806,10 +19033,35 @@ async function computeAndCacheMlAccountRealMetrics(
             status: String(b.status || 'active').trim(),
           });
         }
+      };
+
+      for (let i = 0; i < allItemIds.length; i += 20) {
+        const chunk = allItemIds.slice(i, i + 20);
+        const mResp = await fetch(
+          `https://api.mercadolibre.com/items?ids=${chunk.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (!mResp.ok) {
+          if (mResp.status >= 400) {
+            apiHttpErrorStatus = apiHttpErrorStatus ?? mResp.status;
+          }
+          continue;
+        }
+        const mData = (await mResp.json().catch(() => [])) as Array<{
+          code?: number;
+          body?: Record<string, unknown>;
+        }>;
+        if (!Array.isArray(mData)) continue;
+        parseMultigetEntries(mData);
       }
 
-      // 3) Em paralelo: Visitas Reais (24h/7d/15d/30d) e Pedidos Pagos Reais
-      const [visitsRes, ordersMap] = await Promise.all([
+      // 3) Em paralelo: Visitas Reais (Hoje + 30d) e Pedidos Válidos Reais (-03:00)
+      const [visitsRes, ordersRes] = await Promise.all([
         fetchMlItemVisitsWindows(
           accessToken,
           baseItems.map((b) => b.itemId)
@@ -18818,6 +19070,57 @@ async function computeAndCacheMlAccountRealMetrics(
       ]);
       const visitsMap = visitsRes.totals;
       const dailyVisitsByItem = visitsRes.dailyVisitsByItem;
+      const ordersMap = ordersRes.ordersMap;
+
+      if (ordersRes.hadHttpError && ordersRes.httpStatus && ordersRes.httpStatus >= 400) {
+        apiHttpErrorStatus = apiHttpErrorStatus ?? ordersRes.httpStatus;
+      }
+      if (visitsRes.hadHttpError && visitsRes.httpStatus && visitsRes.httpStatus >= 400) {
+        apiHttpErrorStatus = apiHttpErrorStatus ?? visitsRes.httpStatus;
+      }
+
+      // Garante que itens vendidos nos últimos 30d (ex.: fechados ou além da página 400) entrem no cálculo de faturamento e Anúncio Vencedor
+      const baseIdSet = new Set(baseItems.map((b) => b.itemId));
+      const missingSoldIds = Array.from(ordersMap.keys())
+        .filter((id) => !baseIdSet.has(id))
+        .slice(0, 40);
+      if (missingSoldIds.length > 0) {
+        for (let i = 0; i < missingSoldIds.length; i += 20) {
+          const chunk = missingSoldIds.slice(i, i + 20);
+          const extraResp = await fetch(
+            `https://api.mercadolibre.com/items?ids=${chunk.join(',')}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+            }
+          ).catch(() => null);
+          if (extraResp && extraResp.ok) {
+            const extraData = (await extraResp.json().catch(() => [])) as Array<{
+              code?: number;
+              body?: Record<string, unknown>;
+            }>;
+            if (Array.isArray(extraData)) parseMultigetEntries(extraData);
+          }
+        }
+        const extraVisits = await fetchMlItemVisitsWindows(accessToken, missingSoldIds);
+        for (const [id, v] of extraVisits.totals.entries()) {
+          visitsMap.set(id, v);
+        }
+        for (const [id, dm] of extraVisits.dailyVisitsByItem.entries()) {
+          dailyVisitsByItem.set(id, dm);
+        }
+      }
+
+      // TRAVA ANTI-ZERO: aplicada apenas se a API oficial do ML retornou erro HTTP (>= 400)
+      if (apiHttpErrorStatus !== null && apiHttpErrorStatus >= 400 && existing && existing.items.length > 0) {
+        return {
+          ...existing,
+          statusLeitura: 'cache_seguro',
+          seloOrigem: `🛡️ Cache Seguro (HTTP ${apiHttpErrorStatus})`,
+        };
+      }
 
       const items: MlItemRealMetrics[] = baseItems.map((b) => {
         const v = visitsMap.get(b.itemId) || { h24: 0, d7: 0, d15: 0, d30: 0 };
@@ -18906,11 +19209,6 @@ async function computeAndCacheMlAccountRealMetrics(
         };
       });
 
-      // TRAVA ANTI-ZERO: se itens vieram vazios mas havia cache anterior válido, preserva cache seguro
-      if (items.length === 0 && existing && existing.items.length > 0) {
-        return { ...existing, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (Anti-Zero)' };
-      }
-
       const nowMs = Date.now();
       const nextMs = nowMs + ML_METRICS_CACHE_TTL_MS;
       const entry: MlAccountMetricsCacheEntry = {
@@ -18950,7 +19248,7 @@ async function computeAndCacheMlAccountRealMetrics(
     }
   })();
 
-  ML_METRICS_INFLIGHT.set(cacheKey, runner);
+  ML_METRICS_INFLIGHT.set(cacheKey, { promise: runner, forced: forceRefresh });
   try {
     const result = await runner;
     return { ...result, cacheHit: false };
@@ -18959,6 +19257,8 @@ async function computeAndCacheMlAccountRealMetrics(
       return { ...existing, cacheHit: true, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (Fallback)' };
     }
     throw err;
+  } finally {
+    ML_METRICS_INFLIGHT.delete(cacheKey);
   }
 }
 
@@ -19342,12 +19642,12 @@ async function fetchMlOfficialItemDetailForUser(
       historicoHorario = cachedItem.historicoHorario;
       historicoDiario = cachedItem.historicoDiario;
     } else {
-      const ordersMap = await fetchMlPaidOrdersMetrics(
+      const ordersRes = await fetchMlPaidOrdersMetrics(
         tokenInfo.accessToken,
         itemSellerId || tokenInfo.sellerId,
         itemId
       );
-      const o = ordersMap.get(itemId);
+      const o = ordersRes.ordersMap.get(itemId);
       if (o) {
         h24Stats = buildMlWindowStats(
           visitas.h24,
@@ -19518,14 +19818,7 @@ async function handleMlRealMetrics(
   const reqContaId = String(
     req.query.contaId || body.contaId || body.conta_id || ''
   ).trim();
-  const forceRefresh =
-    req.method === 'POST' ||
-    req.query.refresh === '1' ||
-    req.query.refresh === 'true' ||
-    req.query.force === '1' ||
-    req.query.force === 'true' ||
-    body.force === true ||
-    body.refresh === true;
+  const forceRefresh = isForceRefreshRequest(req);
 
   const rawPeriodo = String(
     req.query.periodo || body.periodo || '30d'
@@ -19564,7 +19857,7 @@ async function handleMlRealMetrics(
         origemDados: 'leitura_direta',
         seloOrigem: '🟢 Leitura Direta',
         cacheHit: false,
-        cacheTtlMinutos: 60,
+        cacheTtlMinutos: 5,
         periodoSelecionado: periodo,
         contas: [],
         items: [],
@@ -19672,7 +19965,7 @@ async function handleMlRealMetrics(
       origemDados: 'leitura_direta',
       seloOrigem: '🟢 Leitura Direta',
       cacheHit: allCacheHit,
-      cacheTtlMinutos: 60,
+      cacheTtlMinutos: 5,
       atualizadoEmBr: formatMsAsBrasiliaDateTime(latestUpdatedMs),
       proximaAtualizacaoEmBr: formatMsAsBrasiliaDateTime(earliestNextMs),
       periodoSelecionado: periodo,
@@ -19858,10 +20151,7 @@ async function handleMlBuyBox(
   }
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
-  const forceRefresh =
-    req.query.refresh === '1' ||
-    req.query.refresh === 'true' ||
-    req.query.force === '1';
+  const forceRefresh = isForceRefreshRequest(req);
 
   try {
     const { oauthAccounts, targetAccounts } = await resolveTargetOAuthAccountsForUser(
@@ -20168,7 +20458,7 @@ async function handleMlPromotions(
   }
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
-  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const forceRefresh = isForceRefreshRequest(req);
   const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes::${reqContaId.toLowerCase() || 'todos'}`;
 
   if (!forceRefresh) {
@@ -20821,7 +21111,17 @@ async function fetchMlPaidOrdersWindowTotals(
   let currRevenueTotal = 0;
   let prevRevenueTotal = 0;
 
-  const fromIso = new Date(prevFromMs - 86400_000).toISOString();
+  const prevFromBr = toBrasiliaDateAndHour(prevFromMs).dateKeyBr;
+  const prevToBr = toBrasiliaDateAndHour(prevToMs).dateKeyBr;
+  const currFromBr = toBrasiliaDateAndHour(currFromMs).dateKeyBr;
+  const currToBr = toBrasiliaDateAndHour(currToMs).dateKeyBr;
+  const fromIso = `${prevFromBr}T00:00:00.000-03:00`;
+  const toIso = `${currToBr}T23:59:59.999-03:00`;
+  const effectivePrevFromMs = Date.parse(fromIso);
+  const effectivePrevToMs = Date.parse(`${prevToBr}T23:59:59.999-03:00`);
+  const effectiveCurrFromMs = Date.parse(`${currFromBr}T00:00:00.000-03:00`);
+  const effectiveCurrToMs = Date.parse(toIso);
+  const seenOrderIds = new Set<string>();
   const limit = 50;
   let offset = 0;
   let total = 0;
@@ -20829,11 +21129,13 @@ async function fetchMlPaidOrdersWindowTotals(
   const MAX_PAGES = 30;
 
   do {
-    const ordersUrl = `https://api.mercadolibre.com/orders/search?seller=${encodeURIComponent(
-      sellerId
-    )}&order.status=paid&sort=date_desc&order.date_created.from=${encodeURIComponent(
-      fromIso
-    )}&limit=${limit}&offset=${offset}`;
+    const ordersUrl = buildMlOrdersSearchUrl({
+      sellerId,
+      fromIso,
+      toIso,
+      limit,
+      offset,
+    });
 
     let resp: globalThis.Response;
     try {
@@ -20850,7 +21152,13 @@ async function fetchMlPaidOrdersWindowTotals(
     } catch {
       break;
     }
-    if (!resp.ok) break;
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      console.warn(
+        `[ML Orders Window] Erro HTTP ${resp.status}: ${errTxt.replace(/\s+/g, ' ').slice(0, 180)}`
+      );
+      break;
+    }
 
     const data = (await resp.json().catch(() => ({}))) as {
       results?: Array<Record<string, unknown>>;
@@ -20861,11 +21169,16 @@ async function fetchMlPaidOrdersWindowTotals(
     let hitOlderThanPrev = false;
 
     for (const order of orders) {
-      if (String(order.status || '').trim().toLowerCase() !== 'paid') continue;
-      const rawDate = String(order.date_closed || order.date_created || '').trim();
+      if (!isValidMlOrderStatus(order.status)) continue;
+      const orderId = String(order.id || '').trim();
+      if (orderId) {
+        if (seenOrderIds.has(orderId)) continue;
+        seenOrderIds.add(orderId);
+      }
+      const rawDate = String(order.date_created || order.date_closed || '').trim();
       const ts = Date.parse(rawDate);
       if (!ts || isNaN(ts)) continue;
-      if (ts < prevFromMs) {
+      if (ts < effectivePrevFromMs) {
         hitOlderThanPrev = true;
         continue;
       }
@@ -20880,9 +21193,9 @@ async function fetchMlPaidOrdersWindowTotals(
             : {};
         const itemId = String(itemObj.id || '').trim().toUpperCase();
         const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
-        const unitPrice = Number(oi.unit_price || oi.full_unit_price || 0) || 0;
+        const unitPrice = Number(oi.unit_price ?? oi.full_unit_price ?? 0) || 0;
         const lineRevenue = Number((qty * unitPrice).toFixed(2));
-        if (ts >= currFromMs && ts <= currToMs) {
+        if (ts >= effectiveCurrFromMs && ts <= effectiveCurrToMs) {
           currRevenueTotal += lineRevenue;
           if (itemId) {
             currByItemRevenue.set(
@@ -20890,7 +21203,7 @@ async function fetchMlPaidOrdersWindowTotals(
               Number(((currByItemRevenue.get(itemId) || 0) + lineRevenue).toFixed(2))
             );
           }
-        } else if (ts >= prevFromMs && ts <= prevToMs) {
+        } else if (ts >= effectivePrevFromMs && ts <= effectivePrevToMs) {
           prevRevenueTotal += lineRevenue;
         }
       }
@@ -20926,20 +21239,49 @@ async function fetchMlProductAdsForSeller(params: {
   advertiserId: string;
   campaigns: Array<{
     id: string;
+    name: string;
     nome: string;
     status: string;
+    budget: number;
     orcamento_diario: number;
+    roas_target: number | null;
     roas_objetivo_atual: number | null;
+    cost: number;
     gasto: number;
+    clicks: number;
     cliques: number;
+    prints: number;
     impressoes: number;
+    total_amount: number;
     receita_atribuida: number;
+    units_quantity: number;
     unidades_ads: number;
+    roas: number | null;
     roas_real: number | null;
+    acos: number | null;
     acos_real: number | null;
     ctr: number | null;
     cpc: number | null;
+    cvr: number | null;
+    advertiser_id: string;
     link_painel_ads: string;
+  }>;
+  adsEntries: Array<{
+    itemId: string;
+    campaignId: string;
+    campaignName: string;
+    spend: number;
+    clicks: number;
+    impressions: number;
+    revenue: number;
+    units: number;
+    acos: number | null;
+    roas: number | null;
+    cpc: number | null;
+    ctr: number | null;
+    cvr: number | null;
+    title?: string;
+    thumbnail?: string;
   }>;
   adsByItemId: Map<
     string,
@@ -20951,6 +21293,9 @@ async function fetchMlProductAdsForSeller(params: {
       units: number;
       acos: number | null;
       roas: number | null;
+      cpc: number | null;
+      ctr: number | null;
+      cvr: number | null;
       campaignId?: string;
       campaignName?: string;
     }
@@ -20958,12 +21303,12 @@ async function fetchMlProductAdsForSeller(params: {
   dailyMap: Map<string, Omit<MlAdsDailyBucket, 'dataBr' | 'acosPct' | 'roas'>>;
   apiWarning?: string;
 }> {
-  const { accessToken, sellerId, dateFrom, dateTo, includeDailySeries, knownAdvertiserId } = params;
+  const { accessToken, dateFrom, dateTo, includeDailySeries, knownAdvertiserId } = params;
   const linkPainel = 'https://www.mercadolivre.com.br/publicidade';
-  let advertiserId = knownAdvertiserId || '';
+  let advertiserId = String(knownAdvertiserId || '').trim();
   let apiWarning: string | undefined;
 
-  // 1) Resolve advertiser_id oficial do PADS
+  // Passo 1 — Descobrir o advertiser_id Real da Conta (obrigatório api-version: 1, nunca usar seller_id no lugar de advertiser_id)
   if (!advertiserId) {
     try {
       const advResp = await fetch(
@@ -20977,137 +21322,37 @@ async function fetchMlProductAdsForSeller(params: {
         }
       );
       if (advResp.ok) {
-        const advJson = (await advResp.json().catch(() => null)) as
-          | { advertisers?: Array<Record<string, unknown>> }
-          | Array<Record<string, unknown>>
-          | null;
-        const list = Array.isArray(advJson)
-          ? advJson
-          : Array.isArray(advJson?.advertisers)
-            ? advJson.advertisers
-            : [];
-        const firstAdv = list[0];
-        if (firstAdv && (firstAdv.advertiser_id || firstAdv.id)) {
-          advertiserId = String(firstAdv.advertiser_id || firstAdv.id).trim();
-        }
+        const advJson = await advResp.json().catch(() => null);
+        advertiserId = parseMlAdvertiserIdFromResponse(advJson);
+      } else if (advResp.status === 401 || advResp.status === 403) {
+        apiWarning =
+          'Ative Leitura em Publicidade de um produto no DevCenter e reconecte a conta ML';
       }
     } catch {
-      // Segue tentando fallback direto com sellerId
+      // Falha de rede ao descobrir advertiser_id
     }
   }
 
-  const targetOwnerId = advertiserId || sellerId;
-  const metricsQuery =
-    'clicks,prints,ctr,cost,cpc,acos,roas,total_amount,units_quantity';
-  const campaigns: Array<{
-    id: string;
-    nome: string;
-    status: string;
-    orcamento_diario: number;
-    roas_objetivo_atual: number | null;
-    gasto: number;
-    cliques: number;
-    impressoes: number;
-    receita_atribuida: number;
-    unidades_ads: number;
-    roas_real: number | null;
-    acos_real: number | null;
-    ctr: number | null;
-    cpc: number | null;
-    link_painel_ads: string;
-  }> = [];
-
-  // 2) Busca campanhas Product Ads v2
-  const campaignUrls = [
-    `https://api.mercadolibre.com/advertising/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
-      targetOwnerId
-    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}`,
-    `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
-      targetOwnerId
-    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}`,
-    `https://api.mercadolibre.com/advertising/product_ads/campaigns/search?user_id=${encodeURIComponent(
-      sellerId
-    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}`,
-  ];
-
-  for (const url of campaignUrls) {
-    try {
-      const resp = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'api-version': '2',
-          Accept: 'application/json',
-        },
-      });
-      if (!resp.ok) {
-        if (resp.status === 401 || resp.status === 403) {
-          apiWarning =
-            'A conta conectada não possui permissão de Product Ads ou campanhas ativas no Mercado Livre.';
-        }
-        continue;
-      }
-      const data = (await resp.json().catch(() => null)) as
-        | { results?: Array<Record<string, unknown>> }
-        | Array<Record<string, unknown>>
-        | null;
-      const results = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.results)
-          ? data.results
-          : [];
-      for (const c of results) {
-        const m =
-          c.metrics && typeof c.metrics === 'object'
-            ? (c.metrics as Record<string, unknown>)
-            : c;
-        const gasto = Number(Number(m.cost || 0).toFixed(2));
-        const cliques = Math.max(0, Math.round(Number(m.clicks) || 0));
-        const impressoes = Math.max(0, Math.round(Number(m.prints || m.impressions) || 0));
-        const receita = Number(Number(m.total_amount || m.amount || 0).toFixed(2));
-        const unidadesAds = Math.max(0, Math.round(Number(m.units_quantity || 0)));
-        const roasRaw = Number(m.roas);
-        const roasReal =
-          Number.isFinite(roasRaw) && roasRaw > 0
-            ? Number(roasRaw.toFixed(2))
-            : gasto > 0 && receita > 0
-              ? Number((receita / gasto).toFixed(2))
-              : null;
-        const acosRaw = Number(m.acos);
-        const acosReal =
-          Number.isFinite(acosRaw) && acosRaw > 0
-            ? Number(acosRaw.toFixed(2))
-            : receita > 0 && gasto > 0
-              ? Number(((gasto / receita) * 100).toFixed(2))
-              : null;
-        const ctrRaw = Number(m.ctr);
-        const cpcRaw = Number(m.cpc);
-
-        campaigns.push({
-          id: String(c.id || '').trim(),
-          nome: String(c.name || `Campanha ${c.id || ''}`).trim(),
-          status: String(c.status || 'active').trim(),
-          orcamento_diario: Number(Number(c.budget || 0).toFixed(2)),
-          roas_objetivo_atual:
-            Number(c.roas_target) > 0 ? Number(Number(c.roas_target).toFixed(2)) : null,
-          gasto,
-          cliques,
-          impressoes,
-          receita_atribuida: receita,
-          unidades_ads: unidadesAds,
-          roas_real: roasReal,
-          acos_real: acosReal,
-          ctr: Number.isFinite(ctrRaw) && ctrRaw > 0 ? Number(ctrRaw.toFixed(2)) : null,
-          cpc: Number.isFinite(cpcRaw) && cpcRaw > 0 ? Number(cpcRaw.toFixed(2)) : null,
-          link_painel_ads: linkPainel,
-        });
-      }
-      if (results.length > 0 || resp.ok) break;
-    } catch {
-      // continua fallback
+  const adsEntriesMap = new Map<
+    string,
+    {
+      itemId: string;
+      campaignId: string;
+      campaignName: string;
+      spend: number;
+      clicks: number;
+      impressions: number;
+      revenue: number;
+      units: number;
+      acos: number | null;
+      roas: number | null;
+      cpc: number | null;
+      ctr: number | null;
+      cvr: number | null;
+      title?: string;
+      thumbnail?: string;
     }
-  }
-
-  // 3) Busca métricas por anúncio em Product Ads v2 (paginado até 300 itens e somando múltiplos anúncios do mesmo MLB)
+  >();
   const adsByItemId = new Map<
     string,
     {
@@ -21118,28 +21363,219 @@ async function fetchMlProductAdsForSeller(params: {
       units: number;
       acos: number | null;
       roas: number | null;
+      cpc: number | null;
+      ctr: number | null;
+      cvr: number | null;
       campaignId?: string;
       campaignName?: string;
     }
   >();
+  const dailyMap = new Map<string, Omit<MlAdsDailyBucket, 'dataBr' | 'acosPct' | 'roas'>>();
 
+  if (!advertiserId) {
+    return {
+      advertiserId: '',
+      campaigns: [],
+      adsEntries: [],
+      adsByItemId,
+      dailyMap,
+      apiWarning:
+        apiWarning ||
+        'Advertiser ID de Product Ads não localizado para esta conta no Mercado Livre.',
+    };
+  }
+
+  const metricsQuery =
+    'clicks,prints,cost,total_amount,units_quantity,acos,roas,cpc,ctr,cvr';
+  const campaigns: Array<{
+    id: string;
+    name: string;
+    nome: string;
+    status: string;
+    budget: number;
+    orcamento_diario: number;
+    roas_target: number | null;
+    roas_objetivo_atual: number | null;
+    cost: number;
+    gasto: number;
+    clicks: number;
+    cliques: number;
+    prints: number;
+    impressoes: number;
+    total_amount: number;
+    receita_atribuida: number;
+    units_quantity: number;
+    unidades_ads: number;
+    roas: number | null;
+    roas_real: number | null;
+    acos: number | null;
+    acos_real: number | null;
+    ctr: number | null;
+    cpc: number | null;
+    cvr: number | null;
+    advertiser_id: string;
+    link_painel_ads: string;
+  }> = [];
+
+  // Passo 2 — Buscar Todas as Campanhas Reais do advertiser_id (ativas e pausadas, api-version: 2)
+  const campaignBases = [
+    `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
+      advertiserId
+    )}/product_ads/campaigns/search?date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=50`,
+    `https://api.mercadolibre.com/advertising/MLB/advertisers/${encodeURIComponent(
+      advertiserId
+    )}/product_ads/campaigns/search?date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=50`,
+  ];
+
+  const seenCampaignIds = new Set<string>();
+  for (const baseUrl of campaignBases) {
+    let loadedCampaignEndpoint = false;
+    for (let page = 0; page < 5; page += 1) {
+      const url = `${baseUrl}&offset=${page * 50}`;
+      try {
+        const resp = await fetch(url, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'api-version': '2',
+            Accept: 'application/json',
+          },
+        });
+        if (!resp.ok) {
+          if (resp.status === 401 || resp.status === 403) {
+            apiWarning =
+              'Ative Leitura em Publicidade de um produto no DevCenter e reconecte a conta ML';
+          }
+          break;
+        }
+        loadedCampaignEndpoint = true;
+        const data = (await resp.json().catch(() => null)) as
+          | { results?: Array<Record<string, unknown>>; paging?: { total?: number } }
+          | Array<Record<string, unknown>>
+          | null;
+        const results = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.results)
+            ? data.results
+            : [];
+        for (const c of results) {
+          const cid = String(c.id || '').trim();
+          if (cid && seenCampaignIds.has(cid)) continue;
+          if (cid) seenCampaignIds.add(cid);
+
+          const m =
+            c.metrics && typeof c.metrics === 'object'
+              ? (c.metrics as Record<string, unknown>)
+              : c;
+          const strategy =
+            c.strategy && typeof c.strategy === 'object'
+              ? (c.strategy as Record<string, unknown>)
+              : null;
+          const gasto = Number(Number(m.cost || 0).toFixed(2));
+          const cliques = Math.max(0, Math.round(Number(m.clicks) || 0));
+          const impressoes = Math.max(0, Math.round(Number(m.prints || m.impressions) || 0));
+          const receita = Number(Number(m.total_amount || m.amount || 0).toFixed(2));
+          const unidadesAds = Math.max(0, Math.round(Number(m.units_quantity || 0)));
+          const roasRaw = Number(m.roas);
+          const roasReal =
+            Number.isFinite(roasRaw) && roasRaw > 0
+              ? Number(roasRaw.toFixed(2))
+              : gasto > 0 && receita > 0
+                ? Number((receita / gasto).toFixed(2))
+                : null;
+          const acosRaw = Number(m.acos);
+          const acosReal =
+            Number.isFinite(acosRaw) && acosRaw > 0
+              ? Number(acosRaw.toFixed(2))
+              : receita > 0 && gasto > 0
+                ? Number(((gasto / receita) * 100).toFixed(2))
+                : null;
+          const ctrRaw = Number(m.ctr);
+          const ctrVal =
+            Number.isFinite(ctrRaw) && ctrRaw > 0
+              ? Number(ctrRaw.toFixed(2))
+              : impressoes > 0 && cliques > 0
+                ? Number(((cliques / impressoes) * 100).toFixed(2))
+                : null;
+          const cpcRaw = Number(m.cpc);
+          const cpcVal =
+            Number.isFinite(cpcRaw) && cpcRaw > 0
+              ? Number(cpcRaw.toFixed(2))
+              : cliques > 0 && gasto > 0
+                ? Number((gasto / cliques).toFixed(2))
+                : null;
+          const cvrRaw = Number(m.cvr);
+          const cvrVal =
+            Number.isFinite(cvrRaw) && cvrRaw > 0
+              ? Number(cvrRaw.toFixed(2))
+              : cliques > 0 && unidadesAds > 0
+                ? Number(((unidadesAds / cliques) * 100).toFixed(2))
+                : null;
+          const roasTargetRaw = Number(
+            c.roas_target ?? strategy?.roas_target ?? 0
+          );
+          const roasTargetVal =
+            Number.isFinite(roasTargetRaw) && roasTargetRaw > 0
+              ? Number(roasTargetRaw.toFixed(2))
+              : null;
+          const budgetVal = Number(Number(c.budget || 0).toFixed(2));
+          const cname = String(c.name || `Campanha ${cid}`).trim();
+
+          campaigns.push({
+            id: cid,
+            name: cname,
+            nome: cname,
+            status: String(c.status || 'active').trim(),
+            budget: budgetVal,
+            orcamento_diario: budgetVal,
+            roas_target: roasTargetVal,
+            roas_objetivo_atual: roasTargetVal,
+            cost: gasto,
+            gasto,
+            clicks: cliques,
+            cliques,
+            prints: impressoes,
+            impressoes,
+            total_amount: receita,
+            receita_atribuida: receita,
+            units_quantity: unidadesAds,
+            unidades_ads: unidadesAds,
+            roas: roasReal,
+            roas_real: roasReal,
+            acos: acosReal,
+            acos_real: acosReal,
+            ctr: ctrVal,
+            cpc: cpcVal,
+            cvr: cvrVal,
+            advertiser_id: advertiserId,
+            link_painel_ads: linkPainel,
+          });
+        }
+        const totalPaging = !Array.isArray(data) ? Number(data?.paging?.total || 0) : 0;
+        if (results.length < 50 || (totalPaging > 0 && (page + 1) * 50 >= totalPaging)) {
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+    if (loadedCampaignEndpoint) break;
+  }
+
+  // Passo 3 — Buscar Todos os Anúncios Patrocinados do advertiser_id e vincular ao campaign_id (api-version: 2)
   const campaignNameById = new Map(campaigns.map((c) => [c.id, c.nome]));
 
   const adsUrlBases = [
-    `https://api.mercadolibre.com/advertising/product_ads/ads/search?advertiser_id=${encodeURIComponent(
-      targetOwnerId
-    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
-    `https://api.mercadolibre.com/advertising/MLB/product_ads/ads/search?advertiser_id=${encodeURIComponent(
-      targetOwnerId
-    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
-    `https://api.mercadolibre.com/advertising/product_ads/ads/search?user_id=${encodeURIComponent(
-      sellerId
-    )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
+    `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
+      advertiserId
+    )}/product_ads/ads/search?date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
+    `https://api.mercadolibre.com/advertising/MLB/advertisers/${encodeURIComponent(
+      advertiserId
+    )}/product_ads/ads/search?date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&limit=100`,
   ];
 
   for (const baseUrl of adsUrlBases) {
     let anyLoaded = false;
-    for (let page = 0; page < 3; page += 1) {
+    for (let page = 0; page < 5; page += 1) {
       const url = `${baseUrl}&offset=${page * 100}`;
       try {
         const resp = await fetch(url, {
@@ -21149,7 +21585,13 @@ async function fetchMlProductAdsForSeller(params: {
             Accept: 'application/json',
           },
         });
-        if (!resp.ok) break;
+        if (!resp.ok) {
+          if (resp.status === 401 || resp.status === 403) {
+            apiWarning =
+              'Ative Leitura em Publicidade de um produto no DevCenter e reconecte a conta ML';
+          }
+          break;
+        }
         anyLoaded = true;
         const data = (await resp.json().catch(() => null)) as
           | { results?: Array<Record<string, unknown>>; paging?: { total?: number } }
@@ -21161,7 +21603,8 @@ async function fetchMlProductAdsForSeller(params: {
             ? data.results
             : [];
         for (const ad of results) {
-          const itemId = String(ad.item_id || ad.id || '').trim().toUpperCase();
+          const rawItemId = String(ad.item_id || ad.id || '').trim().toUpperCase();
+          const itemId = normalizeMlAdId(rawItemId) || rawItemId;
           if (!/^MLB\d+/i.test(itemId)) continue;
           const m =
             ad.metrics && typeof ad.metrics === 'object'
@@ -21172,11 +21615,70 @@ async function fetchMlProductAdsForSeller(params: {
           const impressions = Math.max(0, Math.round(Number(m.prints || m.impressions) || 0));
           const revenue = Number(Number(m.total_amount || m.amount || 0).toFixed(2));
           const units = Math.max(0, Math.round(Number(m.units_quantity || 0)));
-          const campaignId = String(ad.campaign_id || '').trim() || undefined;
+          const campaignId = String(ad.campaign_id || '').trim();
           const campaignName =
             String(ad.campaign_name || '').trim() ||
             (campaignId ? campaignNameById.get(campaignId) : undefined) ||
-            undefined;
+            'Campanha Ativa ML';
+          const adTitle = String(ad.title || '').trim() || undefined;
+          const adThumb = String(ad.thumbnail || ad.picture_url || '').trim() || undefined;
+
+          const roasRaw = Number(m.roas);
+          const acosRaw = Number(m.acos);
+          const cpcRaw = Number(m.cpc);
+          const ctrRaw = Number(m.ctr);
+          const cvrRaw = Number(m.cvr);
+
+          const entryKey = `${campaignId}::${itemId}`;
+          const prevEntry = adsEntriesMap.get(entryKey);
+          const entrySpend = Number(((prevEntry?.spend || 0) + spend).toFixed(2));
+          const entryClicks = (prevEntry?.clicks || 0) + clicks;
+          const entryImpressions = (prevEntry?.impressions || 0) + impressions;
+          const entryRevenue = Number(((prevEntry?.revenue || 0) + revenue).toFixed(2));
+          const entryUnits = (prevEntry?.units || 0) + units;
+
+          adsEntriesMap.set(entryKey, {
+            itemId,
+            campaignId,
+            campaignName,
+            spend: entrySpend,
+            clicks: entryClicks,
+            impressions: entryImpressions,
+            revenue: entryRevenue,
+            units: entryUnits,
+            roas:
+              !prevEntry && Number.isFinite(roasRaw) && roasRaw > 0
+                ? Number(roasRaw.toFixed(2))
+                : entrySpend > 0 && entryRevenue > 0
+                  ? Number((entryRevenue / entrySpend).toFixed(2))
+                  : null,
+            acos:
+              !prevEntry && Number.isFinite(acosRaw) && acosRaw > 0
+                ? Number(acosRaw.toFixed(2))
+                : entryRevenue > 0 && entrySpend > 0
+                  ? Number(((entrySpend / entryRevenue) * 100).toFixed(2))
+                  : null,
+            cpc:
+              !prevEntry && Number.isFinite(cpcRaw) && cpcRaw > 0
+                ? Number(cpcRaw.toFixed(2))
+                : entryClicks > 0 && entrySpend > 0
+                  ? Number((entrySpend / entryClicks).toFixed(2))
+                  : null,
+            ctr:
+              !prevEntry && Number.isFinite(ctrRaw) && ctrRaw > 0
+                ? Number(ctrRaw.toFixed(2))
+                : entryImpressions > 0 && entryClicks > 0
+                  ? Number(((entryClicks / entryImpressions) * 100).toFixed(2))
+                  : null,
+            cvr:
+              !prevEntry && Number.isFinite(cvrRaw) && cvrRaw > 0
+                ? Number(cvrRaw.toFixed(2))
+                : entryClicks > 0 && entryUnits > 0
+                  ? Number(((entryUnits / entryClicks) * 100).toFixed(2))
+                  : null,
+            title: prevEntry?.title || adTitle,
+            thumbnail: prevEntry?.thumbnail || adThumb,
+          });
 
           const prev = adsByItemId.get(itemId);
           const nextSpend = Number(((prev?.spend || 0) + spend).toFixed(2));
@@ -21184,9 +21686,6 @@ async function fetchMlProductAdsForSeller(params: {
           const nextImpressions = (prev?.impressions || 0) + impressions;
           const nextRevenue = Number(((prev?.revenue || 0) + revenue).toFixed(2));
           const nextUnits = (prev?.units || 0) + units;
-
-          const roasRaw = Number(m.roas);
-          const acosRaw = Number(m.acos);
 
           adsByItemId.set(itemId, {
             spend: nextSpend,
@@ -21206,7 +21705,25 @@ async function fetchMlProductAdsForSeller(params: {
                 : nextRevenue > 0 && nextSpend > 0
                   ? Number(((nextSpend / nextRevenue) * 100).toFixed(2))
                   : null,
-            campaignId: prev?.campaignId || campaignId,
+            cpc:
+              !prev && Number.isFinite(cpcRaw) && cpcRaw > 0
+                ? Number(cpcRaw.toFixed(2))
+                : nextClicks > 0 && nextSpend > 0
+                  ? Number((nextSpend / nextClicks).toFixed(2))
+                  : null,
+            ctr:
+              !prev && Number.isFinite(ctrRaw) && ctrRaw > 0
+                ? Number(ctrRaw.toFixed(2))
+                : nextImpressions > 0 && nextClicks > 0
+                  ? Number(((nextClicks / nextImpressions) * 100).toFixed(2))
+                  : null,
+            cvr:
+              !prev && Number.isFinite(cvrRaw) && cvrRaw > 0
+                ? Number(cvrRaw.toFixed(2))
+                : nextClicks > 0 && nextUnits > 0
+                  ? Number(((nextUnits / nextClicks) * 100).toFixed(2))
+                  : null,
+            campaignId: prev?.campaignId || campaignId || undefined,
             campaignName: prev?.campaignName || campaignName,
           });
         }
@@ -21218,12 +21735,10 @@ async function fetchMlProductAdsForSeller(params: {
         break;
       }
     }
-    if (anyLoaded && adsByItemId.size > 0) break;
+    if (anyLoaded) break;
   }
 
-  // 4) Série diária real de Product Ads (quando solicitado)
-  const dailyMap = new Map<string, Omit<MlAdsDailyBucket, 'dataBr' | 'acosPct' | 'roas'>>();
-
+  // 4) Série diária real de Product Ads usando advertiser_id oficial (quando solicitado)
   const absorbDailyPayload = (payload: unknown): number => {
     const rawList = Array.isArray(payload)
       ? payload
@@ -21280,26 +21795,26 @@ async function fetchMlProductAdsForSeller(params: {
     const dailyAttempts: Array<{ url: string; version: string }> = [
       {
         url: `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
-          targetOwnerId
+          advertiserId
+        )}/product_ads/campaigns/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
+        version: '2',
+      },
+      {
+        url: `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
+          advertiserId
         )}/product_ads/campaigns/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
         version: '1',
       },
       {
         url: `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
-          targetOwnerId
-        )}/product_ads/campaigns/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
+          advertiserId
+        )}/product_ads/campaigns/search?date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&aggregation_type=DAILY`,
         version: '2',
       },
       {
-        url: `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
-          targetOwnerId
-        )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&aggregation_type=DAILY`,
-        version: '2',
-      },
-      {
-        url: `https://api.mercadolibre.com/advertising/product_ads/campaigns/search?advertiser_id=${encodeURIComponent(
-          targetOwnerId
-        )}&date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&aggregation_type=DAILY`,
+        url: `https://api.mercadolibre.com/advertising/MLB/advertisers/${encodeURIComponent(
+          advertiserId
+        )}/product_ads/campaigns/search?date_from=${dateFrom}&date_to=${dateTo}&metrics=${metricsQuery}&aggregation_type=DAILY`,
         version: '2',
       },
     ];
@@ -21329,10 +21844,12 @@ async function fetchMlProductAdsForSeller(params: {
       await Promise.all(
         topCampaigns.map(async (c) => {
           const urls = [
-            `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/${encodeURIComponent(
+            `https://api.mercadolibre.com/advertising/advertisers/${encodeURIComponent(
+              advertiserId
+            )}/product_ads/campaigns/${encodeURIComponent(
               c.id
             )}/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
-            `https://api.mercadolibre.com/advertising/product_ads/campaigns/${encodeURIComponent(
+            `https://api.mercadolibre.com/advertising/MLB/product_ads/campaigns/${encodeURIComponent(
               c.id
             )}/metrics?date_from=${dateFrom}&date_to=${dateTo}&aggregation_type=daily&metrics=${metricsQuery}`,
           ];
@@ -21357,7 +21874,14 @@ async function fetchMlProductAdsForSeller(params: {
     }
   }
 
-  return { advertiserId, campaigns, adsByItemId, dailyMap, apiWarning };
+  return {
+    advertiserId,
+    campaigns,
+    adsEntries: Array.from(adsEntriesMap.values()),
+    adsByItemId,
+    dailyMap,
+    apiWarning,
+  };
 }
 
 async function handleMlAdsCampaigns(
@@ -21382,7 +21906,7 @@ async function handleMlAdsCampaigns(
           : rawPeriodo === '90d'
             ? 90
             : 30;
-  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const forceRefresh = isForceRefreshRequest(req);
   const cacheKey = `${user.usuario.trim().toLowerCase()}::ads_campanhas::${reqContaId.toLowerCase() || 'todos'}::${days}d`;
 
   if (!forceRefresh) {
@@ -21394,14 +21918,19 @@ async function handleMlAdsCampaigns(
   }
 
   const nowMs = Date.now();
-  const currFromMs = nowMs - (days - 1) * 86400_000;
-  const prevToMs = currFromMs - 86400_000;
-  const prevFromMs = prevToMs - (days - 1) * 86400_000;
-
-  const dateTo = toBrasiliaDateAndHour(nowMs).dateKeyBr;
-  const dateFrom = toBrasiliaDateAndHour(currFromMs).dateKeyBr;
+  const { hojeYYYYMMDD: dateTo, fromYYYYMMDD: dateFrom } = getBrasiliaOrderDateRange(
+    Math.max(0, days - 1),
+    nowMs
+  );
+  const currFromMs = Date.parse(`${dateFrom}T00:00:00.000-03:00`);
+  const currToMs = Date.parse(`${dateTo}T23:59:59.999-03:00`);
+  const prevToMs = currFromMs - 1;
   const prevDateTo = toBrasiliaDateAndHour(prevToMs).dateKeyBr;
-  const prevDateFrom = toBrasiliaDateAndHour(prevFromMs).dateKeyBr;
+  const prevDateFrom = getBrasiliaOrderDateRange(
+    Math.max(0, days - 1),
+    prevToMs
+  ).fromYYYYMMDD;
+  const prevFromMs = Date.parse(`${prevDateFrom}T00:00:00.000-03:00`);
 
   try {
     const {
@@ -21483,7 +22012,7 @@ async function handleMlAdsCampaigns(
           tokenInfo.accessToken,
           tokenInfo.sellerId,
           currFromMs,
-          nowMs,
+          currToMs,
           prevFromMs,
           prevToMs
         ),
@@ -21528,13 +22057,20 @@ async function handleMlAdsCampaigns(
       faturamentoTotalConta += accCurrRev;
       faturamentoTotalContaAnterior += ordersWindow.prevRevenueTotal;
 
+      const itemByIdUpper = new Map<string, (typeof accountMetrics.items)[number]>();
+      const prevAdByCampaignItem = new Map<
+        string,
+        (typeof prevAdsData.adsEntries)[number]
+      >();
+      for (const pe of prevAdsData.adsEntries) {
+        prevAdByCampaignItem.set(`${pe.campaignId}::${pe.itemId}`, pe);
+      }
+
       for (const item of accountMetrics.items) {
         const w = item.janelas[wField];
-        const itemIdUpper = item.itemId.toUpperCase();
-        const itemTotalPeriodRev =
-          ordersWindow.currByItemRevenue.get(itemIdUpper) ?? w.faturamento;
+        const itemIdUpper = (normalizeMlAdId(item.itemId) || item.itemId).toUpperCase();
+        itemByIdUpper.set(itemIdUpper, item);
         const adStats = adsData.adsByItemId.get(itemIdUpper);
-        const prevAdStats = prevAdsData.adsByItemId.get(itemIdUpper);
         const costEcon = resolveListingRealCostEconomics({
           precoVenda: item.preco,
           sellerSku: item.sellerSku,
@@ -21566,126 +22102,164 @@ async function handleMlAdsCampaigns(
           adStats,
         });
         sugestoesCampanhas.push(sugg);
+      }
 
-        if (adStats) {
-          const tacosReal =
-            itemTotalPeriodRev > 0
-              ? Number(((adStats.spend / itemTotalPeriodRev) * 100).toFixed(2))
-              : null;
-          const ctr =
-            adStats.impressions > 0
-              ? Number(((adStats.clicks / adStats.impressions) * 100).toFixed(2))
-              : null;
-          const cvr =
-            adStats.clicks > 0
-              ? Number(((adStats.units / adStats.clicks) * 100).toFixed(2))
-              : null;
-          const cpc =
-            adStats.clicks > 0
-              ? Number((adStats.spend / adStats.clicks).toFixed(2))
-              : null;
-          const cpa =
-            adStats.units > 0
-              ? Number((adStats.spend / adStats.units).toFixed(2))
-              : null;
-          const ticketMedio =
-            adStats.units > 0
-              ? Number((adStats.revenue / adStats.units).toFixed(2))
-              : null;
+      for (const adEntry of adsData.adsEntries) {
+        const itemIdUpper = adEntry.itemId.toUpperCase();
+        const item = itemByIdUpper.get(itemIdUpper);
+        const itemTitle = item?.titulo || adEntry.title || itemIdUpper;
+        const itemSku = item?.sellerSku || '';
+        const itemThumb = item?.thumbnail || adEntry.thumbnail || '';
+        const itemUrl =
+          item?.url ||
+          resolveMlOfficialPermalink(itemIdUpper, itemTitle);
+        const itemPrice = item?.preco || 0;
+        const w = item ? item.janelas[wField] : null;
+        const itemTotalPeriodRev =
+          ordersWindow.currByItemRevenue.get(itemIdUpper) ??
+          w?.faturamento ??
+          adEntry.revenue;
 
-          const effectiveUnits =
-            adStats.units > 0
-              ? adStats.units
-              : adStats.revenue > 0 && item.preco > 0
-                ? adStats.revenue / item.preco
-                : 0;
+        const costEcon = resolveListingRealCostEconomics({
+          precoVenda: itemPrice,
+          sellerSku: itemSku,
+          itemId: itemIdUpper,
+          contaId: acc.contaId,
+          titulo: itemTitle,
+          listingTypeId: item?.listingTypeId,
+          catalogListing: item?.catalogo,
+          inventoryItems,
+          upsellerSkuMap,
+          skuMapRelationships,
+        });
 
-          let custoUnitario: number | null = costEcon.custo_real;
-          let custoTotal: number | null = null;
-          let tarifasFreteTotal: number | null = null;
-          let impostosTotal: number | null = null;
-          let lucroLiquidoAds: number | null = null;
+        const prevAdStats =
+          prevAdByCampaignItem.get(`${adEntry.campaignId}::${itemIdUpper}`) ||
+          prevAdsData.adsByItemId.get(itemIdUpper);
 
-          if (adStats.units === 0 && adStats.revenue === 0 && adStats.spend > 0) {
-            custoTotal = 0;
-            tarifasFreteTotal = 0;
-            impostosTotal = 0;
-            lucroLiquidoAds = Number((-adStats.spend).toFixed(2));
-          } else if (custoUnitario !== null && custoUnitario > 0) {
-            custoTotal = Number((custoUnitario * effectiveUnits).toFixed(2));
-            const comissaoVal =
-              adStats.revenue * ((costEcon.comissaoPct || 12) / 100);
-            const fixoEFrete =
-              ((costEcon.taxaFixa || 0) + (costEcon.freteEstimado || 0)) *
-              effectiveUnits;
-            tarifasFreteTotal = Number((comissaoVal + fixoEFrete).toFixed(2));
-            impostosTotal = Number(
-              (adStats.revenue * ((costEcon.impostoPct || 0) / 100)).toFixed(2)
-            );
-            lucroLiquidoAds = Number(
-              (
-                adStats.revenue -
-                custoTotal -
-                tarifasFreteTotal -
-                impostosTotal -
-                adStats.spend
-              ).toFixed(2)
-            );
-          }
+        const tacosReal =
+          itemTotalPeriodRev > 0
+            ? Number(((adEntry.spend / itemTotalPeriodRev) * 100).toFixed(2))
+            : null;
+        const ctr =
+          adEntry.ctr !== null
+            ? adEntry.ctr
+            : adEntry.impressions > 0
+              ? Number(((adEntry.clicks / adEntry.impressions) * 100).toFixed(2))
+              : null;
+        const cvr =
+          adEntry.cvr !== null
+            ? adEntry.cvr
+            : adEntry.clicks > 0
+              ? Number(((adEntry.units / adEntry.clicks) * 100).toFixed(2))
+              : null;
+        const cpc =
+          adEntry.cpc !== null
+            ? adEntry.cpc
+            : adEntry.clicks > 0
+              ? Number((adEntry.spend / adEntry.clicks).toFixed(2))
+              : null;
+        const cpa =
+          adEntry.units > 0
+            ? Number((adEntry.spend / adEntry.units).toFixed(2))
+            : null;
+        const ticketMedio =
+          adEntry.units > 0
+            ? Number((adEntry.revenue / adEntry.units).toFixed(2))
+            : null;
 
-          const decisionInfo = classifyCampaignAdDecision({
-            roasReal: adStats.roas,
-            acosReal: adStats.acos,
-            roasObjetivo: costEcon.roas_objetivo,
-            acosMaximo: costEcon.margem_real,
-            investimento: adStats.spend,
-            receitaAds: adStats.revenue,
-            vendas: adStats.units,
-            statusCusto: costEcon.status_custo,
-            margemReal: costEcon.margem_real,
-          });
-          adsItems.push({
-            itemId: item.itemId,
-            contaId: acc.contaId,
-            nomeConta,
-            titulo: item.titulo,
-            sellerSku: item.sellerSku,
-            thumbnail: item.thumbnail || '',
-            url: item.url,
-            preco: item.preco,
-            campaignId: adStats.campaignId || '',
-            campaignName: adStats.campaignName || 'Campanha Ativa ML',
-            investimento: adStats.spend,
-            cliques: adStats.clicks,
-            impressoes: adStats.impressions,
-            vendas: adStats.units,
-            receitaAds: adStats.revenue,
-            faturamentoTotalItem: itemTotalPeriodRev,
-            roasReal: adStats.roas,
-            acosReal: adStats.acos,
-            tacosReal,
-            ctr,
-            cvr,
-            cpc,
-            cpa,
-            ticketMedio,
-            margemReal: costEcon.margem_real,
-            roasObjetivo: costEcon.roas_objetivo,
-            acosMaximo: costEcon.margem_real,
-            custoUnitario,
-            custoTotal,
-            tarifasFreteTotal,
-            impostosTotal,
-            lucroLiquidoAds,
-            investimentoAnterior: prevAdStats ? prevAdStats.spend : 0,
-            receitaAdsAnterior: prevAdStats ? prevAdStats.revenue : 0,
-            vendasAnterior: prevAdStats ? prevAdStats.units : 0,
-            acosAnterior: prevAdStats ? prevAdStats.acos : null,
-            status_custo: costEcon.status_custo,
-            decisao: decisionInfo.decisao,
-            motivoDecisao: decisionInfo.motivo,
-          });
+        const effectiveUnits =
+          adEntry.units > 0
+            ? adEntry.units
+            : adEntry.revenue > 0 && itemPrice > 0
+              ? adEntry.revenue / itemPrice
+              : 0;
+
+        let custoUnitario: number | null = costEcon.custo_real;
+        let custoTotal: number | null = null;
+        let tarifasFreteTotal: number | null = null;
+        let impostosTotal: number | null = null;
+        let lucroLiquidoAds: number | null = null;
+
+        if (adEntry.units === 0 && adEntry.revenue === 0 && adEntry.spend > 0) {
+          custoTotal = 0;
+          tarifasFreteTotal = 0;
+          impostosTotal = 0;
+          lucroLiquidoAds = Number((-adEntry.spend).toFixed(2));
+        } else if (custoUnitario !== null && custoUnitario > 0) {
+          custoTotal = Number((custoUnitario * effectiveUnits).toFixed(2));
+          const comissaoVal =
+            adEntry.revenue * ((costEcon.comissaoPct || 12) / 100);
+          const fixoEFrete =
+            ((costEcon.taxaFixa || 0) + (costEcon.freteEstimado || 0)) *
+            effectiveUnits;
+          tarifasFreteTotal = Number((comissaoVal + fixoEFrete).toFixed(2));
+          impostosTotal = Number(
+            (adEntry.revenue * ((costEcon.impostoPct || 0) / 100)).toFixed(2)
+          );
+          lucroLiquidoAds = Number(
+            (
+              adEntry.revenue -
+              custoTotal -
+              tarifasFreteTotal -
+              impostosTotal -
+              adEntry.spend
+            ).toFixed(2)
+          );
         }
+
+        const decisionInfo = classifyCampaignAdDecision({
+          roasReal: adEntry.roas,
+          acosReal: adEntry.acos,
+          roasObjetivo: costEcon.roas_objetivo,
+          acosMaximo: costEcon.margem_real,
+          investimento: adEntry.spend,
+          receitaAds: adEntry.revenue,
+          vendas: adEntry.units,
+          statusCusto: costEcon.status_custo,
+          margemReal: costEcon.margem_real,
+        });
+        adsItems.push({
+          itemId: item?.itemId || itemIdUpper,
+          contaId: acc.contaId,
+          nomeConta,
+          titulo: itemTitle,
+          sellerSku: itemSku || costEcon.matchedSku || '',
+          thumbnail: itemThumb,
+          url: itemUrl,
+          preco: itemPrice,
+          campaignId: adEntry.campaignId || '',
+          campaignName: adEntry.campaignName || 'Campanha Ativa ML',
+          investimento: adEntry.spend,
+          cliques: adEntry.clicks,
+          impressoes: adEntry.impressions,
+          vendas: adEntry.units,
+          receitaAds: adEntry.revenue,
+          faturamentoTotalItem: itemTotalPeriodRev,
+          roasReal: adEntry.roas,
+          acosReal: adEntry.acos,
+          tacosReal,
+          ctr,
+          cvr,
+          cpc,
+          cpa,
+          ticketMedio,
+          margemReal: costEcon.margem_real,
+          roasObjetivo: costEcon.roas_objetivo,
+          acosMaximo: costEcon.margem_real,
+          custoUnitario,
+          custoTotal,
+          tarifasFreteTotal,
+          impostosTotal,
+          lucroLiquidoAds,
+          investimentoAnterior: prevAdStats ? prevAdStats.spend : 0,
+          receitaAdsAnterior: prevAdStats ? prevAdStats.revenue : 0,
+          vendasAnterior: prevAdStats ? prevAdStats.units : 0,
+          acosAnterior: prevAdStats ? prevAdStats.acos : null,
+          status_custo: costEcon.status_custo,
+          decisao: decisionInfo.decisao,
+          motivoDecisao: decisionInfo.motivo,
+        });
       }
     }
 
@@ -21868,6 +22442,7 @@ async function handleMlAdsCampaigns(
         tacosPct,
       },
       warnings: Array.from(new Set(warnings)),
+      aviso_permissao: warnings.find((w) => w.includes('Ative Leitura')) || (warnings.length > 0 ? warnings[0] : null),
     };
     setCachedMlPayload(cacheKey, payload);
     res.status(200).json(payload);
@@ -21893,8 +22468,15 @@ async function handleMlBuyerPeak(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const rawPeriodo = String(req.query.periodo || '30d').trim().toLowerCase();
-  const days = rawPeriodo === '7d' ? 7 : rawPeriodo === '15d' ? 15 : 30;
-  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const days =
+    rawPeriodo === 'hoje' || rawPeriodo === '24h' || rawPeriodo === '1d'
+      ? 1
+      : rawPeriodo === '7d'
+        ? 7
+        : rawPeriodo === '15d'
+          ? 15
+          : 30;
+  const forceRefresh = isForceRefreshRequest(req);
   const cacheKey = `${user.usuario.trim().toLowerCase()}::pico_compradores::${reqContaId.toLowerCase() || 'todos'}::${days}d`;
 
   if (!forceRefresh) {
@@ -21955,8 +22537,8 @@ async function handleMlBuyerPeak(
     }));
 
     const nowMs = Date.now();
-    const cutoffMs = nowMs - days * 86400_000;
-    const fromIso = new Date(nowMs - (days + 1) * 86400_000).toISOString();
+    const { hojeYYYYMMDD, fromYYYYMMDD, fromRangeIso, toRangeIso } =
+      getBrasiliaOrderDateRange(Math.max(0, days - 1), nowMs);
 
     const weekdayFmt = new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/Sao_Paulo',
@@ -21986,11 +22568,13 @@ async function handleMlBuyerPeak(
       let pages = 0;
 
       do {
-        const ordersUrl = `https://api.mercadolibre.com/orders/search?seller=${encodeURIComponent(
-          tokenInfo.sellerId
-        )}&order.status=paid&sort=date_desc&order.date_created.from=${encodeURIComponent(
-          fromIso
-        )}&limit=${limit}&offset=${offset}`;
+        const ordersUrl = buildMlOrdersSearchUrl({
+          sellerId: tokenInfo.sellerId,
+          fromIso: fromRangeIso,
+          toIso: toRangeIso,
+          limit,
+          offset,
+        });
         const resp = await fetch(ordersUrl, {
           headers: {
             Authorization: `Bearer ${tokenInfo.accessToken}`,
@@ -22008,17 +22592,18 @@ async function handleMlBuyerPeak(
         let hitOlder = false;
 
         for (const order of orders) {
-          if (String(order.status || '').toLowerCase() !== 'paid') continue;
-          const rawDate = String(order.date_closed || order.date_created || '').trim();
+          if (!isValidMlOrderStatus(order.status)) continue;
+          const rawDate = String(order.date_created || order.date_closed || '').trim();
           const ts = Date.parse(rawDate);
           if (!ts || isNaN(ts)) continue;
-          if (ts < cutoffMs) {
+          const { dateKeyBr, hourBr } = toBrasiliaDateAndHour(ts);
+          if (dateKeyBr < fromYYYYMMDD) {
             hitOlder = true;
             continue;
           }
+          if (dateKeyBr > hojeYYYYMMDD) continue;
 
           const orderId = String(order.id || `${acc.contaId}-${ts}`).trim();
-          const { hourBr } = toBrasiliaDateAndHour(ts);
           const wkShort = weekdayFmt.format(new Date(ts));
           const wkIdx = weekdayMap[wkShort] ?? 0;
 
@@ -22029,7 +22614,7 @@ async function handleMlBuyerPeak(
           let orderRev = 0;
           for (const oi of orderItems) {
             const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
-            const unitPrice = Number(oi.unit_price || oi.full_unit_price || 0) || 0;
+            const unitPrice = Number(oi.unit_price ?? oi.full_unit_price ?? 0) || 0;
             orderUnits += qty;
             orderRev += qty * unitPrice;
           }
@@ -22052,7 +22637,7 @@ async function handleMlBuyerPeak(
 
         offset += limit;
         pages += 1;
-        if (orders.length === 0 || offset >= total || pages >= 20 || hitOlder) {
+        if (orders.length === 0 || offset >= total || pages >= 30 || hitOlder) {
           break;
         }
       } while (offset < total);
@@ -22139,7 +22724,7 @@ async function handleMlDirectRadar(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const limit = Math.min(50, Math.max(10, Number(req.query.limit) || 45));
-  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const forceRefresh = isForceRefreshRequest(req);
   const cacheKey = `${user.usuario.trim().toLowerCase()}::radar_direto::${reqContaId.toLowerCase() || 'default'}::${query.toLowerCase()}::${limit}`;
 
   if (!forceRefresh) {
@@ -22277,7 +22862,7 @@ async function handleMlListingsWithRealCost(
     return;
   }
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
-  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const forceRefresh = isForceRefreshRequest(req);
 
   try {
     const [
@@ -22405,6 +22990,317 @@ async function handleMlListingsWithRealCost(
   }
 }
 
+function buildDateSlotsBetween(
+  dateFrom: string,
+  dateTo: string
+): Array<{ dateKeyBr: string; dataBr: string }> {
+  const parseParts = (s: string) => {
+    const [y, m, d] = s.split('-').map(Number);
+    return Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0);
+  };
+  const startMs = parseParts(dateFrom);
+  const endMs = parseParts(dateTo);
+  const slots: Array<{ dateKeyBr: string; dataBr: string }> = [];
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) {
+    return slots;
+  }
+  const MAX_DAYS = 180;
+  for (let ms = startMs, count = 0; ms <= endMs && count < MAX_DAYS; ms += 86400_000, count += 1) {
+    const dt = new Date(ms);
+    const yyyy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    slots.push({
+      dateKeyBr: `${yyyy}-${mm}-${dd}`,
+      dataBr: `${dd}/${mm}/${yyyy}`,
+    });
+  }
+  return slots;
+}
+
+async function fetchMlCustomRangeMetrics(params: {
+  accessToken: string;
+  sellerId: string;
+  itemIds: string[];
+  dateFrom: string;
+  dateTo: string;
+  dateSlotSet: Set<string>;
+}): Promise<{
+  dailyOrdersByItem: Map<string, Map<string, { unidades: number; pedidos: number; faturamento: number }>>;
+  dailyVisitsByItem: Map<string, Map<string, number>>;
+  fallbackTotalVisitsByItem: Map<string, number>;
+}> {
+  const { accessToken, sellerId, itemIds, dateFrom, dateTo, dateSlotSet } = params;
+  const dailyOrdersByItem = new Map<
+    string,
+    Map<string, { unidades: number; pedidos: number; faturamento: number }>
+  >();
+  const dailyVisitsByItem = new Map<string, Map<string, number>>();
+  const fallbackTotalVisitsByItem = new Map<string, number>();
+
+  const fromIso = `${dateFrom}T00:00:00.000-03:00`;
+  const toIso = `${dateTo}T23:59:59.999-03:00`;
+
+  // 1) Pedidos pagos reais no intervalo exato (-03:00)
+  const orderIdsByItemDay = new Map<string, Set<string>>();
+  const limit = 50;
+  let offset = 0;
+  let total = 0;
+  let pageCount = 0;
+  const MAX_PAGES = 20;
+
+  do {
+    const ordersUrl = buildMlOrdersSearchUrl({
+      sellerId,
+      fromIso,
+      toIso,
+      limit,
+      offset,
+    });
+    let resp: globalThis.Response;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      resp = await fetch(ordersUrl, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+    } catch {
+      break;
+    }
+    if (!resp.ok) break;
+    const data = (await resp.json().catch(() => ({}))) as {
+      results?: Array<Record<string, unknown>>;
+      paging?: { total?: number };
+    };
+    const orders = Array.isArray(data.results) ? data.results : [];
+    total = Number(data.paging?.total) || 0;
+
+    for (const order of orders) {
+      if (!isValidMlOrderStatus(order.status)) continue;
+      const orderId = String(order.id || '').trim();
+      const rawDate = String(order.date_created || order.date_closed || '').trim();
+      const orderTs = Date.parse(rawDate);
+      if (!orderTs || Number.isNaN(orderTs)) continue;
+      const { dateKeyBr } = toBrasiliaDateAndHour(orderTs);
+      if (!dateSlotSet.has(dateKeyBr)) continue;
+
+      const orderItems = Array.isArray(order.order_items)
+        ? (order.order_items as Array<Record<string, unknown>>)
+        : [];
+      for (const oi of orderItems) {
+        const itemObj =
+          oi.item && typeof oi.item === 'object'
+            ? (oi.item as Record<string, unknown>)
+            : {};
+        const itemId = String(itemObj.id || '').trim().toUpperCase();
+        if (!itemId) continue;
+
+        const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
+        const unitPrice = Number(oi.unit_price || oi.full_unit_price || 0) || 0;
+        const lineRev = Number((qty * unitPrice).toFixed(2));
+
+        let itemMap = dailyOrdersByItem.get(itemId);
+        if (!itemMap) {
+          itemMap = new Map();
+          dailyOrdersByItem.set(itemId, itemMap);
+        }
+        const dayAcc = itemMap.get(dateKeyBr) ?? { unidades: 0, pedidos: 0, faturamento: 0 };
+        dayAcc.unidades += qty;
+        dayAcc.faturamento = Number((dayAcc.faturamento + lineRev).toFixed(2));
+        if (orderId) {
+          const oidKey = `${itemId}::${dateKeyBr}`;
+          let oidSet = orderIdsByItemDay.get(oidKey);
+          if (!oidSet) {
+            oidSet = new Set<string>();
+            orderIdsByItemDay.set(oidKey, oidSet);
+          }
+          oidSet.add(orderId);
+          dayAcc.pedidos = oidSet.size;
+        } else {
+          dayAcc.pedidos += 1;
+        }
+        itemMap.set(dateKeyBr, dayAcc);
+      }
+    }
+
+    offset += limit;
+    pageCount += 1;
+    if (orders.length === 0 || offset >= total || pageCount >= MAX_PAGES) break;
+  } while (offset < total);
+
+  // 2) Visitas reais no intervalo exato (-03:00)
+  const uniqueIds = Array.from(
+    new Set(itemIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean))
+  );
+  const spanDays = Math.min(180, Math.max(1, dateSlotSet.size));
+  const endingIso = `${dateTo}T23:59:59-03:00`;
+
+  for (let i = 0; i < uniqueIds.length; i += 15) {
+    const chunk = uniqueIds.slice(i, i + 15);
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const twResp = await fetch(
+        `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=${spanDays}&unit=day&ending=${encodeURIComponent(
+          endingIso
+        )}`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timeout);
+      if (twResp.ok) {
+        const raw = (await twResp.json().catch(() => null)) as unknown;
+        const arr = Array.isArray(raw)
+          ? (raw as Array<Record<string, unknown>>)
+          : raw && typeof raw === 'object'
+            ? [raw as Record<string, unknown>]
+            : [];
+        for (const entry of arr) {
+          const itemId = String(entry.item_id || '').trim().toUpperCase();
+          if (!itemId) continue;
+          const results = Array.isArray(entry.results)
+            ? (entry.results as Array<Record<string, unknown>>)
+            : [];
+          if (results.length > 0) {
+            const dayMap = new Map<string, number>();
+            for (const row of results) {
+              const rawDt = String(row.date || '').trim();
+              const dayVis = Math.max(0, Math.round(Number(row.total) || 0));
+              let key = '';
+              if (/^\d{4}-\d{2}-\d{2}/.test(rawDt)) {
+                key = rawDt.slice(0, 10);
+              } else {
+                const ts = Date.parse(rawDt);
+                if (ts && !Number.isNaN(ts)) {
+                  key = toBrasiliaDateAndHour(ts).dateKeyBr;
+                }
+              }
+              if (key && dateSlotSet.has(key)) {
+                dayMap.set(key, (dayMap.get(key) || 0) + dayVis);
+              }
+            }
+            if (dayMap.size > 0) {
+              dailyVisitsByItem.set(itemId, dayMap);
+            }
+          }
+        }
+      }
+    } catch {
+      // fallback abaixo
+    }
+
+    const { hojeYYYYMMDD, fromHojeIso, toHojeIso } = getBrasiliaOrderDateRange(0);
+    if (dateSlotSet.has(hojeYYYYMMDD)) {
+      try {
+        const [tw1Resp, rangeTodayResp] = await Promise.all([
+          fetch(
+            `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=1&unit=day`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+            }
+          ).catch(() => null),
+          fetch(
+            `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${encodeURIComponent(
+              fromHojeIso
+            )}&date_to=${encodeURIComponent(toHojeIso)}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+            }
+          ).catch(() => null),
+        ]);
+
+        const tw1ById = new Map<string, number>();
+        const rangeById = new Map<string, number>();
+        if (tw1Resp && tw1Resp.ok) {
+          const d1 = (await tw1Resp.json().catch(() => null)) as unknown;
+          const a1 = Array.isArray(d1) ? d1 : d1 ? [d1] : [];
+          for (const e of a1 as Array<Record<string, unknown>>) {
+            const id = String(e.item_id || '').trim().toUpperCase();
+            if (!id) continue;
+            const resArr = Array.isArray(e.results) ? (e.results as Array<Record<string, unknown>>) : [];
+            const resSum = resArr.reduce((s, r) => s + Math.max(0, Math.round(Number(r.total) || 0)), 0);
+            tw1ById.set(id, Math.max(0, Math.round(Number(e.total_visits) || 0), resSum));
+          }
+        }
+        if (rangeTodayResp && rangeTodayResp.ok) {
+          const dR = (await rangeTodayResp.json().catch(() => null)) as unknown;
+          const aR = Array.isArray(dR) ? dR : dR ? [dR] : [];
+          for (const e of aR as Array<Record<string, unknown>>) {
+            const id = String(e.item_id || '').trim().toUpperCase();
+            if (!id) continue;
+            rangeById.set(id, Math.max(0, Math.round(Number(e.total_visits) || 0)));
+          }
+        }
+
+        for (const id of chunk) {
+          const dm = dailyVisitsByItem.get(id) ?? new Map<string, number>();
+          const mergedToday = computeTodayVisitsMerged({
+            dayMapValue: dm.get(hojeYYYYMMDD) || 0,
+            timeWindowLast1Value: tw1ById.get(id) || 0,
+            dateRangeTodayValue: rangeById.get(id) || 0,
+          });
+          if (mergedToday > 0 || dm.has(hojeYYYYMMDD) || tw1ById.has(id) || rangeById.has(id)) {
+            dm.set(hojeYYYYMMDD, mergedToday);
+            dailyVisitsByItem.set(id, dm);
+          }
+        }
+      } catch {
+        // Segue com os dados já coletados
+      }
+    }
+
+    const missingIds = chunk.filter((id) => !dailyVisitsByItem.has(id));
+    if (missingIds.length > 0) {
+      try {
+        const vResp = await fetch(
+          `https://api.mercadolibre.com/items/visits?ids=${missingIds.join(',')}&date_from=${encodeURIComponent(
+            `${dateFrom}T00:00:00-03:00`
+          )}&date_to=${encodeURIComponent(endingIso)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (vResp.ok) {
+          const vData = (await vResp.json().catch(() => [])) as unknown;
+          const vArr = Array.isArray(vData) ? vData : vData ? [vData] : [];
+          for (const e of vArr as Array<Record<string, unknown>>) {
+            const id = String(e.item_id || '').trim().toUpperCase();
+            if (id) {
+              fallbackTotalVisitsByItem.set(
+                id,
+                Math.max(0, Math.round(Number(e.total_visits) || 0))
+              );
+            }
+          }
+        }
+      } catch {
+        // segue
+      }
+    }
+  }
+
+  return { dailyOrdersByItem, dailyVisitsByItem, fallbackTotalVisitsByItem };
+}
+
 async function handleMlPeriodSummary(
   req: AuthenticatedRequest,
   res: Response
@@ -22417,8 +23313,44 @@ async function handleMlPeriodSummary(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const rawPeriodo = String(req.query.periodo || '30d').trim().toLowerCase();
-  const normalizedPeriodo: 'hoje' | '7d' | '15d' | '30d' =
-    rawPeriodo === 'hoje' || rawPeriodo === '24h' || rawPeriodo === '1d'
+  const rawDateFrom = String(req.query.dateFrom || req.query.date_from || '').trim();
+  const rawDateTo = String(req.query.dateTo || req.query.date_to || '').trim();
+
+  let isCustomRange = false;
+  let customDateSlots: Array<{ dateKeyBr: string; dataBr: string }> = [];
+
+  if (rawDateFrom || rawDateTo || rawPeriodo === 'custom') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDateFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(rawDateTo)) {
+      res.status(400).json({
+        error: 'Informe datas válidas no formato YYYY-MM-DD (dateFrom e dateTo) para o filtro customizado.',
+      });
+      return;
+    }
+    if (rawDateFrom > rawDateTo) {
+      res.status(400).json({
+        error: 'A data inicial não pode ser posterior à data final.',
+      });
+      return;
+    }
+    customDateSlots = buildDateSlotsBetween(rawDateFrom, rawDateTo);
+    if (customDateSlots.length === 0) {
+      res.status(400).json({ error: 'Intervalo de datas inválido.' });
+      return;
+    }
+    const msDiff =
+      Date.parse(`${rawDateTo}T12:00:00Z`) - Date.parse(`${rawDateFrom}T12:00:00Z`);
+    if (msDiff > 180 * 86400_000) {
+      res.status(400).json({
+        error: 'O intervalo customizado máximo é de 180 dias.',
+      });
+      return;
+    }
+    isCustomRange = true;
+  }
+
+  const normalizedPeriodo: 'hoje' | '7d' | '15d' | '30d' | 'custom' = isCustomRange
+    ? 'custom'
+    : rawPeriodo === 'hoje' || rawPeriodo === '24h' || rawPeriodo === '1d'
       ? 'hoje'
       : rawPeriodo === '7d'
         ? '7d'
@@ -22433,7 +23365,19 @@ async function handleMlPeriodSummary(
         : normalizedPeriodo === '15d'
           ? 15
           : 30;
-  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const forceRefresh = isForceRefreshRequest(req);
+
+  const customCacheKey = isCustomRange
+    ? `${user.usuario.trim().toLowerCase()}::resumo_custom::${reqContaId.toLowerCase() || 'todos'}::${rawDateFrom}::${rawDateTo}`
+    : '';
+
+  if (isCustomRange && !forceRefresh && customCacheKey) {
+    const cachedCustom = getCachedMlPayload<Record<string, unknown>>(customCacheKey);
+    if (cachedCustom) {
+      res.status(200).json({ ...cachedCustom, cacheHit: true });
+      return;
+    }
+  }
 
   try {
     const {
@@ -22452,6 +23396,8 @@ async function handleMlPeriodSummary(
         nomeConta: 'Sem conta conectada',
         sellerId: '',
         periodo: normalizedPeriodo,
+        dateFrom: isCustomRange ? rawDateFrom : undefined,
+        dateTo: isCustomRange ? rawDateTo : undefined,
         origemDados: 'leitura_direta',
         seloOrigem: '🟢 Leitura Direta',
         atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
@@ -22464,6 +23410,9 @@ async function handleMlPeriodSummary(
           cliques: 0,
           taxaConversaoPct: 0,
           lucroLiquidoReal: null,
+          custosTotais: null,
+          taxasMarketplaceTotais: null,
+          faturamentoComCusto: 0,
           itensComCusto: 0,
           totalItensComVenda: 0,
           anunciosAtivos: 0,
@@ -22491,19 +23440,25 @@ async function handleMlPeriodSummary(
       )
     );
 
-    // Gera série de datas exatas no fuso de Brasília (do mais antigo até hoje)
+    // Gera série de datas exatas no fuso de Brasília (do mais antigo até hoje ou intervalo customizado)
     const nowMs = Date.now();
-    const dateSlots: Array<{ dateKeyBr: string; dataBr: string }> = [];
-    for (let i = daysCount - 1; i >= 0; i -= 1) {
-      const slotInfo = toBrasiliaDateAndHour(nowMs - i * 86400_000);
-      if (!dateSlots.some((s) => s.dateKeyBr === slotInfo.dateKeyBr)) {
-        dateSlots.push({
-          dateKeyBr: slotInfo.dateKeyBr,
-          dataBr: slotInfo.dateDisplayBr,
-        });
+    const dateSlots: Array<{ dateKeyBr: string; dataBr: string }> = isCustomRange
+      ? customDateSlots
+      : [];
+    if (!isCustomRange) {
+      for (let i = daysCount - 1; i >= 0; i -= 1) {
+        const slotInfo = toBrasiliaDateAndHour(nowMs - i * 86400_000);
+        if (!dateSlots.some((s) => s.dateKeyBr === slotInfo.dateKeyBr)) {
+          dateSlots.push({
+            dateKeyBr: slotInfo.dateKeyBr,
+            dataBr: slotInfo.dateDisplayBr,
+          });
+        }
       }
     }
     const dateSlotSet = new Set(dateSlots.map((d) => d.dateKeyBr));
+    const effectiveDateFrom = dateSlots[0]?.dateKeyBr || rawDateFrom;
+    const effectiveDateTo = dateSlots[dateSlots.length - 1]?.dateKeyBr || rawDateTo;
 
     // Acumuladores diários com zero garantido para dias sem movimento
     const dailyAcc = new Map<
@@ -22534,9 +23489,56 @@ async function handleMlPeriodSummary(
 
     const allItems = entries.flatMap((e) => e.items);
     const mergedDailyVisitsByItem = new Map<string, Map<string, number>>();
-    for (const e of entries) {
-      for (const [id, dayMap] of e.dailyVisitsByItem.entries()) {
-        mergedDailyVisitsByItem.set(id.toUpperCase(), dayMap);
+    const customOrdersByItem = new Map<
+      string,
+      Map<string, { unidades: number; pedidos: number; faturamento: number }>
+    >();
+    const customFallbackVisitsByItem = new Map<string, number>();
+
+    if (isCustomRange) {
+      await Promise.all(
+        entries.map(async (entry) => {
+          const tokenInfo = await getValidMlOAuthTokenForAccount(
+            user.usuario,
+            entry.contaId
+          ).catch(() => null);
+          if (!tokenInfo?.accessToken) {
+            for (const [id, dayMap] of entry.dailyVisitsByItem.entries()) {
+              mergedDailyVisitsByItem.set(id.toUpperCase(), dayMap);
+            }
+            return;
+          }
+          const customRes = await fetchMlCustomRangeMetrics({
+            accessToken: tokenInfo.accessToken,
+            sellerId: tokenInfo.sellerId,
+            itemIds: entry.items.map((it) => it.itemId),
+            dateFrom: effectiveDateFrom,
+            dateTo: effectiveDateTo,
+            dateSlotSet,
+          });
+          for (const [id, oMap] of customRes.dailyOrdersByItem.entries()) {
+            customOrdersByItem.set(id.toUpperCase(), oMap);
+          }
+          for (const [id, vMap] of customRes.dailyVisitsByItem.entries()) {
+            mergedDailyVisitsByItem.set(id.toUpperCase(), vMap);
+          }
+          for (const [id, totalV] of customRes.fallbackTotalVisitsByItem.entries()) {
+            customFallbackVisitsByItem.set(id.toUpperCase(), totalV);
+          }
+          // Fallback suave para visitas recentes em cache caso time_window não tenha retornado o item
+          for (const [id, dayMap] of entry.dailyVisitsByItem.entries()) {
+            const upperId = id.toUpperCase();
+            if (!mergedDailyVisitsByItem.has(upperId) && !customFallbackVisitsByItem.has(upperId)) {
+              mergedDailyVisitsByItem.set(upperId, dayMap);
+            }
+          }
+        })
+      );
+    } else {
+      for (const e of entries) {
+        for (const [id, dayMap] of e.dailyVisitsByItem.entries()) {
+          mergedDailyVisitsByItem.set(id.toUpperCase(), dayMap);
+        }
       }
     }
 
@@ -22566,6 +23568,9 @@ async function handleMlPeriodSummary(
     }> = [];
 
     let lucroLiquidoAcumulado = 0;
+    let custosTotaisAcumulado = 0;
+    let taxasMarketplaceAcumulado = 0;
+    let faturamentoComCustoAcumulado = 0;
     let itensComCustoEVenda = 0;
     let totalItensComVenda = 0;
 
@@ -22583,37 +23588,73 @@ async function handleMlPeriodSummary(
         skuMapRelationships,
       });
 
-      const dayVisitsMap = mergedDailyVisitsByItem.get(item.itemId.toUpperCase());
+      const itemIdUpper = item.itemId.toUpperCase();
+      const dayVisitsMap = mergedDailyVisitsByItem.get(itemIdUpper);
       let itemVisitas = 0;
       let itemUnidades = 0;
       let itemPedidos = 0;
       let itemFaturamento = 0;
 
-      for (const slot of dateSlots) {
-        const dv = dayVisitsMap?.get(slot.dateKeyBr) || 0;
-        itemVisitas += dv;
-        const b = dailyAcc.get(slot.dateKeyBr);
+      if (dayVisitsMap && dayVisitsMap.size > 0) {
+        for (const slot of dateSlots) {
+          const dv = dayVisitsMap.get(slot.dateKeyBr) || 0;
+          itemVisitas += dv;
+          const b = dailyAcc.get(slot.dateKeyBr);
+          if (b) {
+            b.visitas += dv;
+            b.cliques += dv;
+          }
+        }
+      } else if (isCustomRange && customFallbackVisitsByItem.has(itemIdUpper)) {
+        const fbVisits = customFallbackVisitsByItem.get(itemIdUpper) || 0;
+        itemVisitas += fbVisits;
+        const lastSlotKey = dateSlots[dateSlots.length - 1]?.dateKeyBr;
+        const b = lastSlotKey ? dailyAcc.get(lastSlotKey) : undefined;
         if (b) {
-          b.visitas += dv;
-          b.cliques += dv;
+          b.visitas += fbVisits;
+          b.cliques += fbVisits;
         }
       }
 
-      for (const dp of item.historicoDiario || []) {
-        if (!dateSlotSet.has(dp.dateKeyBr)) continue;
-        itemUnidades += dp.unidades;
-        itemPedidos += dp.pedidos;
-        itemFaturamento += dp.faturamento;
+      if (isCustomRange) {
+        const customItemOrders = customOrdersByItem.get(itemIdUpper);
+        if (customItemOrders) {
+          for (const [dKey, dp] of customItemOrders.entries()) {
+            if (!dateSlotSet.has(dKey)) continue;
+            itemUnidades += dp.unidades;
+            itemPedidos += dp.pedidos;
+            itemFaturamento += dp.faturamento;
 
-        const b = dailyAcc.get(dp.dateKeyBr);
-        if (b) {
-          b.unidades += dp.unidades;
-          b.pedidos += dp.pedidos;
-          b.faturamento = Number((b.faturamento + dp.faturamento).toFixed(2));
-          if (econ.status_custo === 'Com Custo' && econ.lucro_liquido !== null) {
-            b.lucroLiquido = Number(
-              (b.lucroLiquido + econ.lucro_liquido * dp.unidades).toFixed(2)
-            );
+            const b = dailyAcc.get(dKey);
+            if (b) {
+              b.unidades += dp.unidades;
+              b.pedidos += dp.pedidos;
+              b.faturamento = Number((b.faturamento + dp.faturamento).toFixed(2));
+              if (econ.status_custo === 'Com Custo' && econ.lucro_liquido !== null) {
+                b.lucroLiquido = Number(
+                  (b.lucroLiquido + econ.lucro_liquido * dp.unidades).toFixed(2)
+                );
+              }
+            }
+          }
+        }
+      } else {
+        for (const dp of item.historicoDiario || []) {
+          if (!dateSlotSet.has(dp.dateKeyBr)) continue;
+          itemUnidades += dp.unidades;
+          itemPedidos += dp.pedidos;
+          itemFaturamento += dp.faturamento;
+
+          const b = dailyAcc.get(dp.dateKeyBr);
+          if (b) {
+            b.unidades += dp.unidades;
+            b.pedidos += dp.pedidos;
+            b.faturamento = Number((b.faturamento + dp.faturamento).toFixed(2));
+            if (econ.status_custo === 'Com Custo' && econ.lucro_liquido !== null) {
+              b.lucroLiquido = Number(
+                (b.lucroLiquido + econ.lucro_liquido * dp.unidades).toFixed(2)
+              );
+            }
           }
         }
       }
@@ -22623,6 +23664,20 @@ async function handleMlPeriodSummary(
         if (econ.status_custo === 'Com Custo' && econ.lucro_liquido !== null) {
           itensComCustoEVenda += 1;
           lucroLiquidoAcumulado += econ.lucro_liquido * itemUnidades;
+          const unitCostVal = econ.custo_real ?? 0;
+          const itemPricing = calculatePricingBreakdown({
+            precoVenda: item.preco,
+            meuCusto: unitCostVal,
+            impostoPct: econ.impostoPct,
+            comissaoPct: econ.comissaoPct,
+            taxaFixa: econ.taxaFixa,
+            freteEstimado: econ.freteEstimado,
+          });
+          custosTotaisAcumulado += (unitCostVal + itemPricing.impostoRs) * itemUnidades;
+          taxasMarketplaceAcumulado +=
+            (itemPricing.comissaoRs + econ.taxaFixa + econ.freteEstimado) *
+            itemUnidades;
+          faturamentoComCustoAcumulado += item.preco * itemUnidades;
         }
       }
 
@@ -22710,7 +23765,7 @@ async function handleMlPeriodSummary(
       .slice(0, 10);
 
     const primaryAccount = targetAccounts[0];
-    res.status(200).json({
+    const responsePayload = {
       ok: true,
       hasConnectedOAuth: true,
       contaId:
@@ -22723,6 +23778,8 @@ async function handleMlPeriodSummary(
           : `${targetAccounts.length} contas conectadas`,
       sellerId: targetAccounts.length === 1 ? primaryAccount.sellerId : '',
       periodo: normalizedPeriodo,
+      dateFrom: effectiveDateFrom,
+      dateTo: effectiveDateTo,
       origemDados: entries.some((e) => e.statusLeitura === 'cache_seguro') ? 'cache_seguro' : 'leitura_direta',
       seloOrigem: entries.some((e) => e.statusLeitura === 'cache_seguro') ? '🛡️ Cache Seguro (Anti-Zero)' : '🟢 Leitura Direta',
       status_leitura: entries.some((e) => e.statusLeitura === 'cache_seguro') ? 'cache_seguro' : 'leitura_direta',
@@ -22741,6 +23798,15 @@ async function handleMlPeriodSummary(
           itensComCustoEVenda > 0
             ? Number(lucroLiquidoAcumulado.toFixed(2))
             : null,
+        custosTotais:
+          itensComCustoEVenda > 0
+            ? Number(custosTotaisAcumulado.toFixed(2))
+            : null,
+        taxasMarketplaceTotais:
+          itensComCustoEVenda > 0
+            ? Number(taxasMarketplaceAcumulado.toFixed(2))
+            : null,
+        faturamentoComCusto: Number(faturamentoComCustoAcumulado.toFixed(2)),
         itensComCusto: itensComCustoEVenda,
         totalItensComVenda,
         anunciosAtivos,
@@ -22750,7 +23816,11 @@ async function handleMlPeriodSummary(
       serieDiaria,
       anuncioVencedorReal,
       topAnunciosPeriodo,
-    });
+    };
+    if (isCustomRange && customCacheKey) {
+      setCachedMlPayload(customCacheKey, responsePayload);
+    }
+    res.status(200).json(responsePayload);
   } catch (err) {
     res.status(503).json({
       error:
@@ -24117,6 +25187,255 @@ async function handleMlProfitDiagnosis(
   }
 }
 
+async function handleMlAdsAiAnalysis(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const ai = getServerGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'GEMINI_API_KEY não configurada no servidor. Configure a chave para gerar a análise estratégica de Ads via gemini-3.5-flash-lite.',
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    contaId?: unknown;
+    periodo?: unknown;
+    campaignId?: unknown;
+  };
+  const reqContaId = String(body.contaId || '').trim();
+  const reqCampaignId = String(body.campaignId || '').trim();
+  const rawPeriodo = String(body.periodo || '30d').trim().toLowerCase();
+  const days = rawPeriodo === '7d' ? 7 : rawPeriodo === '14d' ? 14 : rawPeriodo === '90d' ? 90 : 30;
+
+  try {
+    const resolvedOAuth = await resolveTargetOAuthAccountsForUser(user.usuario, reqContaId);
+    const oauthAccounts = resolvedOAuth.oauthAccounts;
+    const targetAccounts =
+      resolvedOAuth.targetAccounts.length > 0
+        ? resolvedOAuth.targetAccounts
+        : oauthAccounts;
+    const { inventoryItems, upsellerSkuMap, skuMapRelationships } = resolvedOAuth;
+
+    if (oauthAccounts.length === 0 || targetAccounts.length === 0) {
+      res.status(400).json({
+        error: 'Nenhuma conta do Mercado Livre conectada via OAuth para ler os dados reais de Ads.',
+      });
+      return;
+    }
+
+    const targetAcc = targetAccounts[0];
+    const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, targetAcc.contaId);
+    if (!tokenInfo?.accessToken) {
+      res.status(400).json({ error: 'Token OAuth inválido ou expirado para a conta selecionada.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const currFromMs = nowMs - (days - 1) * 86400_000;
+    const dateTo = toBrasiliaDateAndHour(nowMs).dateKeyBr;
+    const dateFrom = toBrasiliaDateAndHour(currFromMs).dateKeyBr;
+
+    const [accountMetrics, adsData] = await Promise.all([
+      computeAndCacheMlAccountRealMetrics(user.usuario, targetAcc.contaId, false),
+      fetchMlProductAdsForSeller({
+        accessToken: tokenInfo.accessToken,
+        sellerId: tokenInfo.sellerId,
+        dateFrom,
+        dateTo,
+        includeDailySeries: false,
+      }),
+    ]);
+
+    const filteredCampaigns = reqCampaignId
+      ? adsData.campaigns.filter((c) => c.id === reqCampaignId)
+      : adsData.campaigns;
+    const filteredAdsEntryByItemId = new Map<string, (typeof adsData.adsEntries)[number]>();
+    for (const entry of adsData.adsEntries) {
+      if (reqCampaignId && entry.campaignId !== reqCampaignId) continue;
+      filteredAdsEntryByItemId.set(entry.itemId.toUpperCase(), entry);
+    }
+
+    const consolidatedData = {
+      contaId: targetAcc.contaId,
+      nomeConta: targetAcc.nomeConta,
+      advertiserId: adsData.advertiserId,
+      periodo: `${days}d`,
+      campaignIdFiltro: reqCampaignId || 'todas',
+      campanhas: filteredCampaigns,
+      resumoAds: {
+        gastoTotalAds: filteredCampaigns.reduce((s, c) => s + c.gasto, 0),
+        receitaAds: filteredCampaigns.reduce((s, c) => s + c.receita_atribuida, 0),
+        cliques: filteredCampaigns.reduce((s, c) => s + c.cliques, 0),
+        impressoes: filteredCampaigns.reduce((s, c) => s + c.impressoes, 0),
+        vendasAds: filteredCampaigns.reduce((s, c) => s + c.unidades_ads, 0),
+      },
+      itensAnunciados: accountMetrics.items
+        .filter((it) => {
+          const upper = it.itemId.toUpperCase();
+          if (reqCampaignId) return filteredAdsEntryByItemId.has(upper);
+          return adsData.adsByItemId.has(upper) || (it.janelas?.d30?.faturamento || 0) > 0;
+        })
+        .map((it) => {
+          const upper = it.itemId.toUpperCase();
+          const adStats = reqCampaignId
+            ? filteredAdsEntryByItemId.get(upper)
+            : adsData.adsByItemId.get(upper);
+          const costEcon = resolveListingRealCostEconomics({
+            precoVenda: it.preco,
+            sellerSku: it.sellerSku,
+            itemId: it.itemId,
+            contaId: targetAcc.contaId,
+            titulo: it.titulo,
+            listingTypeId: it.listingTypeId,
+            catalogListing: it.catalogo,
+            inventoryItems,
+            upsellerSkuMap,
+            skuMapRelationships,
+          });
+          return {
+            itemId: it.itemId,
+            titulo: it.titulo,
+            sellerSku: it.sellerSku,
+            preco: it.preco,
+            custoUpSeller: costEcon.custo_real,
+            margemReal: costEcon.margem_real,
+            roasObjetivo: costEcon.roas_objetivo,
+            faturamento30d: it.janelas?.d30?.faturamento || 0,
+            visitas30d: it.janelas?.d30?.visitas || 0,
+            unidades30d: it.janelas?.d30?.unidades || 0,
+            taxaConversaoPct: it.janelas?.d30?.taxaConversaoPct || 0,
+            emCampanha: Boolean(adStats),
+            adInvestimento: adStats?.spend || 0,
+            adReceita: adStats?.revenue || 0,
+            adVendas: adStats?.units || 0,
+            adRoas: adStats?.roas || null,
+            adAcos: adStats?.acos || null,
+          };
+        }),
+    };
+
+    const systemInstruction =
+      'Você é um estrategista sênior de Marketing Digital e Product Ads no Mercado Livre Brasil. ' +
+      'Com base estritamente nos dados reais fornecidos da conta, gere uma análise estratégica e tática completa por anúncio. ' +
+      'Para cada item analisado, classifique o tipo de campanha (Rentabilidade, Crescimento/Escala, ou Visibilidade), a ação recomendada (Escalar, Migrar de Campanha, Pausar, ou Criar Nova Campanha), ' +
+      'informe o nome sugerido da campanha, o ROAS objetivo exato baseado na margem real e o orçamento diário inicial em Reais (R$). ' +
+      'Nunca invente dados. Responda estritamente em JSON válido conforme o schema.';
+
+    const promptInput =
+      'Analise os dados reais de Product Ads e desempenho da conta abaixo e forneça o plano estratégico por anúncio:\n' +
+      JSON.stringify(consolidatedData, null, 2);
+
+    const responseFormat = {
+      type: 'text' as const,
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          resumoEstrategico: {
+            type: 'string',
+            description: 'Visão executiva geral da performance de Ads e oportunidades de ganho de margem.',
+          },
+          recomendacoesPorItem: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                itemId: { type: 'string' },
+                titulo: { type: 'string' },
+                tipoCampanha: {
+                  type: 'string',
+                  enum: ['Rentabilidade', 'Crescimento/Escala', 'Visibilidade'],
+                },
+                acao: {
+                  type: 'string',
+                  enum: ['Escalar', 'Migrar de Campanha', 'Pausar', 'Criar Nova Campanha'],
+                },
+                nomeCampanhaSugerido: { type: 'string' },
+                roasObjetivo: { type: 'number' },
+                orcamentoDiarioInicial: { type: 'number' },
+                justificativa: { type: 'string' },
+              },
+              required: [
+                'itemId',
+                'titulo',
+                'tipoCampanha',
+                'acao',
+                'nomeCampanhaSugerido',
+                'roasObjetivo',
+                'orcamentoDiarioInicial',
+                'justificativa',
+              ],
+            },
+          },
+        },
+        required: ['resumoEstrategico', 'recomendacoesPorItem'],
+      },
+    };
+
+    let interaction;
+    let modelUsed = PRIMARY_GEMINI_MODEL;
+    try {
+      interaction = await ai.interactions.create({
+        model: PRIMARY_GEMINI_MODEL,
+        input: promptInput,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: responseFormat,
+      });
+    } catch (primaryErr) {
+      if (!isRetryableGeminiError(primaryErr)) {
+        throw primaryErr;
+      }
+      await sleepMs(900);
+      modelUsed = FALLBACK_GEMINI_MODEL;
+      interaction = await ai.interactions.create({
+        model: FALLBACK_GEMINI_MODEL,
+        input: promptInput,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: responseFormat,
+      });
+    }
+
+    const rawText = (interaction.output_text || '').trim();
+    const parsed = extractJsonBlockFromText(rawText);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Array.isArray((parsed as Record<string, unknown>).recomendacoesPorItem)
+    ) {
+      res.status(502).json({
+        error:
+          'A IA não retornou recomendações válidas por anúncio. Tente executar a análise novamente.',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      origemDados: 'leitura_direta',
+      modelUsed,
+      analise: parsed,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao consultar gemini-3.5-flash-lite para análise estratégica de Ads.',
+    });
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
@@ -24270,6 +25589,7 @@ async function startServer(): Promise<void> {
   app.post('/api/ml/diagnostico-lucro', requireAuthOrIntegrationToken, handleMlProfitDiagnosis);
   app.get('/api/ml/buy-box', requireAuthOrIntegrationToken, handleMlBuyBox);
   app.get('/api/ml/ads-campanhas', requireAuthOrIntegrationToken, handleMlAdsCampaigns);
+  app.post('/api/ml/ads-analise-ia', requireAuthOrIntegrationToken, handleMlAdsAiAnalysis);
   app.get('/api/ml/pico-compradores', requireAuthOrIntegrationToken, handleMlBuyerPeak);
   app.get('/api/ml/radar', requireAuthOrIntegrationToken, handleMlDirectRadar);
   app.get('/api/metas/lucro', requireAuth, handleGetProfitTarget);

@@ -13,11 +13,13 @@ import {
   calculateStockCoverageStats,
   computeMyStoreGlobalStats,
   computePlatformDefaults2026,
+  computeStoreRevenueDistribution,
   evaluateBuyBoxMatchProfitability,
   extractJsonBlockFromText,
   extractMlbItemIdFromUrl,
   generateSeoTitles,
   normalizeRadarSentimentPayload,
+  parseMlAdvertiserIdFromResponse,
   selectWinningListing,
   type MonitoredListing,
   type PriceBandRule,
@@ -834,6 +836,9 @@ test('computeMyStoreGlobalStats calculates active listings, sales, revenue, prof
     ticketMedio: 0,
     pctFull: 0,
     pctCatalogo: 0,
+    custosTotais: null,
+    taxasMarketplaceTotais: null,
+    faturamentoComCusto: 0,
   });
 
   const stats = computeMyStoreGlobalStats(INITIAL_LISTINGS);
@@ -4742,7 +4747,128 @@ test('normalizeMlPromotionStatus e extractMlPromotionPriceAndDiscount reconhecem
   assert.equal(extracted.descontoPct, 20);
 });
 
+test('computeStoreRevenueDistribution e computeMyStoreGlobalStats detalham custos, taxas do marketplace e lucro líquido em %', () => {
+  const globalStats = computeMyStoreGlobalStats(INITIAL_LISTINGS);
+  assert.ok((globalStats.custosTotais ?? 0) > 0);
+  assert.ok((globalStats.taxasMarketplaceTotais ?? 0) > 0);
+  assert.ok((globalStats.faturamentoComCusto ?? 0) > 0);
 
+  const dist = computeStoreRevenueDistribution({
+    faturamentoComCusto: globalStats.faturamentoComCusto,
+    custosTotais: globalStats.custosTotais,
+    taxasMarketplaceTotais: globalStats.taxasMarketplaceTotais,
+    lucroLiquidoReal: globalStats.lucroLiquidoReal,
+  });
+  assert.equal(dist.hasData, true);
+  assert.equal(dist.isNegativeProfit, false);
+  const sumPct = Number((dist.custosPct + dist.taxasMarketplacePct + dist.lucroLiquidoPct).toFixed(1));
+  assert.equal(sumPct, 100);
 
+  const emptyDist = computeStoreRevenueDistribution({
+    faturamentoComCusto: 0,
+    custosTotais: null,
+    taxasMarketplaceTotais: null,
+    lucroLiquidoReal: null,
+  });
+  assert.equal(emptyDist.hasData, false);
 
+  const lossDist = computeStoreRevenueDistribution({
+    faturamentoComCusto: 100,
+    custosTotais: 80,
+    taxasMarketplaceTotais: 35,
+    lucroLiquidoReal: -15,
+  });
+  assert.equal(lossDist.hasData, true);
+  assert.equal(lossDist.isNegativeProfit, true);
+  assert.equal(lossDist.lucroLiquidoPct, 0);
+  assert.equal(Number((lossDist.custosPct + lossDist.taxasMarketplacePct).toFixed(1)), 100);
+});
 
+test('parseMlAdvertiserIdFromResponse extrai advertiser_id real preferindo MLB e nunca usa fallback fictício', () => {
+  assert.equal(
+    parseMlAdvertiserIdFromResponse({
+      advertisers: [
+        { advertiser_id: 111111, site_id: 'MLA', advertiser_name: 'OUTRA' },
+        { advertiser_id: 3565599, site_id: 'MLB', advertiser_name: 'PETPLACEBR' },
+      ],
+    }),
+    '3565599'
+  );
+  assert.equal(parseMlAdvertiserIdFromResponse([{ id: 987654, site_id: 'MLB' }]), '987654');
+  assert.equal(parseMlAdvertiserIdFromResponse({ advertisers: [] }), '');
+  assert.equal(parseMlAdvertiserIdFromResponse(null), '');
+});
+
+import {
+  buildMlOrdersSearchUrl,
+  computeTodayVisitsMerged,
+  getBrasiliaOrderDateRange,
+  isValidMlOrderStatus,
+} from './ecommerceLogic';
+
+test('buildMlOrdersSearchUrl mantém datas ISO -03:00 literais sem codificar dois-pontos como %3A', () => {
+  const url = buildMlOrdersSearchUrl({
+    sellerId: '123456789',
+    fromIso: '2026-12-20T00:00:00.000-03:00',
+    toIso: '2026-12-20T23:59:59.999-03:00',
+    limit: 50,
+    offset: 0,
+  });
+  assert.ok(
+    url.includes('order.date_created.from=2026-12-20T00:00:00.000-03:00'),
+    `URL deveria manter fromIso literal: ${url}`
+  );
+  assert.ok(
+    url.includes('order.date_created.to=2026-12-20T23:59:59.999-03:00'),
+    `URL deveria manter toIso literal: ${url}`
+  );
+  assert.equal(url.includes('%3A'), false);
+  assert.equal(url.includes('seller=123456789'), true);
+  assert.equal(url.includes('limit=50&offset=0'), true);
+});
+
+test('isValidMlOrderStatus aceita paid e confirmed e exclui cancelled e invalid', () => {
+  assert.equal(isValidMlOrderStatus('paid'), true);
+  assert.equal(isValidMlOrderStatus('confirmed'), true);
+  assert.equal(isValidMlOrderStatus('payment_in_process'), true);
+  assert.equal(isValidMlOrderStatus('payment_required'), true);
+  assert.equal(isValidMlOrderStatus('partially_paid'), true);
+  assert.equal(isValidMlOrderStatus('cancelled'), false);
+  assert.equal(isValidMlOrderStatus('CANCELLED'), false);
+  assert.equal(isValidMlOrderStatus('invalid'), false);
+  assert.equal(isValidMlOrderStatus(''), false);
+  assert.equal(isValidMlOrderStatus(null), false);
+});
+
+test('getBrasiliaOrderDateRange calcula exatamente -03:00 mesmo na virada de dia UTC', () => {
+  // 2026-12-21T01:30:00Z = 2026-12-20 22:30:00 em America/Sao_Paulo (-03:00)
+  const lateBrMs = Date.parse('2026-12-21T01:30:00Z');
+  const rangeToday = getBrasiliaOrderDateRange(0, lateBrMs);
+  assert.equal(rangeToday.hojeYYYYMMDD, '2026-12-20');
+  assert.equal(rangeToday.fromHojeIso, '2026-12-20T00:00:00.000-03:00');
+  assert.equal(rangeToday.toHojeIso, '2026-12-20T23:59:59.999-03:00');
+
+  const range30d = getBrasiliaOrderDateRange(30, lateBrMs);
+  assert.equal(range30d.fromYYYYMMDD, '2026-11-20');
+  assert.equal(range30d.fromRangeIso, '2026-11-20T00:00:00.000-03:00');
+  assert.equal(range30d.toRangeIso, '2026-12-20T23:59:59.999-03:00');
+});
+
+test('computeTodayVisitsMerged preserva maior contagem real de hoje entre time_window e /items/visits', () => {
+  assert.equal(
+    computeTodayVisitsMerged({
+      dayMapValue: 0,
+      timeWindowLast1Value: 18,
+      dateRangeTodayValue: 24,
+    }),
+    24
+  );
+  assert.equal(
+    computeTodayVisitsMerged({
+      dayMapValue: 31,
+      timeWindowLast1Value: 12,
+      dateRangeTodayValue: 0,
+    }),
+    31
+  );
+});

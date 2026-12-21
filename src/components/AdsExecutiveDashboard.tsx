@@ -13,6 +13,7 @@ import {
   PieChart,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ import type {
 import { DataOriginBadge } from './DataOriginBadge';
 
 interface AdsExecutiveDashboardProps {
+  authToken: string;
   hasConnectedOAuth: boolean;
   campaignsData: MlAdsCampanhasResponse | null;
   campaignsLoading: boolean;
@@ -448,6 +450,7 @@ function RevenueSplitDonut({ roiReal }: { roiReal: MlAdsRoiRealBreakdown }) {
 }
 
 export function AdsExecutiveDashboard({
+  authToken,
   hasConnectedOAuth,
   campaignsData,
   campaignsLoading,
@@ -460,6 +463,58 @@ export function AdsExecutiveDashboard({
 }: AdsExecutiveDashboardProps) {
   const campanhas: MlAdsCampaignDetail[] = campaignsData?.campanhas || [];
   const allAdsItems: MlAdsCampanhaItemPerformance[] = campaignsData?.adsItems || [];
+
+  const [aiAnalysisLoading, setAiAnalysisLoading] = useState(false);
+  const [aiAnalysisModalOpen, setAiAnalysisModalOpen] = useState(false);
+  const [aiAnalysisData, setAiAnalysisData] = useState<{
+    resumoEstrategico?: string;
+    recomendacoesPorItem?: Array<{
+      itemId: string;
+      titulo: string;
+      tipoCampanha: string;
+      acao: string;
+      nomeCampanhaSugerido: string;
+      roasObjetivo: number;
+      orcamentoDiarioInicial: number;
+      justificativa: string;
+    }>;
+  } | null>(null);
+  const [aiAnalysisError, setAiAnalysisError] = useState('');
+
+  const handleRunAiAnalysis = async () => {
+    if (!authToken) {
+      setAiAnalysisError('Sessão expirada. Faça login novamente para gerar a análise por IA.');
+      return;
+    }
+    setAiAnalysisLoading(true);
+    setAiAnalysisError('');
+    try {
+      const targetContaId = campaignsData?.campanhas?.[0]?.contaId;
+      const resp = await fetch('/api/ml/ads-analise-ia', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          periodo: campaignsPeriod,
+          contaId: targetContaId,
+          campaignId: selectedCampaignFilter !== 'todas' ? selectedCampaignFilter : undefined,
+        }),
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.ok || !json?.analise) {
+        setAiAnalysisError(json?.error || 'Falha ao gerar análise estratégica de Ads via IA.');
+        return;
+      }
+      setAiAnalysisData(json.analise);
+      setAiAnalysisModalOpen(true);
+    } catch {
+      setAiAnalysisError('Erro de rede ao consultar gemini-3.5-flash-lite.');
+    } finally {
+      setAiAnalysisLoading(false);
+    }
+  };
 
   const filteredAdsItems = useMemo(
     () =>
@@ -522,7 +577,9 @@ export function AdsExecutiveDashboard({
         ? Number(((cliques / impressoes) * 100).toFixed(2))
         : activeCampaignSummary?.ctr ?? atual?.ctr ?? null;
     const cvr =
-      cliques > 0 ? Number(((vendas / cliques) * 100).toFixed(2)) : atual?.cvr ?? null;
+      cliques > 0
+        ? Number(((vendas / cliques) * 100).toFixed(2))
+        : activeCampaignSummary?.cvr ?? atual?.cvr ?? null;
     const cpc =
       cliques > 0
         ? Number((inv / cliques).toFixed(2))
@@ -737,15 +794,26 @@ export function AdsExecutiveDashboard({
             </div>
 
             {hasConnectedOAuth && (
-              <button
-                type="button"
-                disabled={campaignsLoading}
-                onClick={onRefresh}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${campaignsLoading ? 'animate-spin' : ''}`} />
-                {campaignsLoading ? 'Consultando Ads...' : 'Atualizar Dados Reais'}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={aiAnalysisLoading}
+                  onClick={handleRunAiAnalysis}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className={`h-3.5 w-3.5 ${aiAnalysisLoading ? 'animate-pulse text-sky-300' : ''}`} />
+                  {aiAnalysisLoading ? 'Consultando Gemini...' : '🤖 Análise Estratégica IA'}
+                </button>
+                <button
+                  type="button"
+                  disabled={campaignsLoading}
+                  onClick={onRefresh}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${campaignsLoading ? 'animate-spin' : ''}`} />
+                  {campaignsLoading ? 'Consultando Ads...' : 'Atualizar Dados Reais'}
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -770,7 +838,7 @@ export function AdsExecutiveDashboard({
               {kpiCards.map((kpi) => (
                 <div
                   key={kpi.key}
-                  className="flex flex-col justify-between rounded-xl border border-[#334155]/90 bg-slate-900/75 p-3.5"
+                  className="stat-card-interactive flex flex-col justify-between rounded-xl border border-[#334155]/90 bg-slate-900/75 p-3.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-slate-400">
@@ -834,8 +902,28 @@ export function AdsExecutiveDashboard({
         )}
 
         {campaignsError && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+          <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
             {campaignsError}
+          </div>
+        )}
+
+        {campaignsData?.aviso_permissao && (
+          <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-500/45 bg-amber-500/15 p-3 text-xs font-medium text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <span>{campaignsData.aviso_permissao}</span>
+          </div>
+        )}
+
+        {aiAnalysisError && (
+          <div role="alert" className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <span>{aiAnalysisError}</span>
+            <button
+              type="button"
+              onClick={() => setAiAnalysisError('')}
+              className="rounded-lg px-2 py-0.5 text-[11px] font-semibold hover:bg-white/10"
+            >
+              Fechar
+            </button>
           </div>
         )}
 
@@ -965,7 +1053,7 @@ export function AdsExecutiveDashboard({
                 return (
                   <div
                     key={hl.key}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-[#334155]/90 bg-slate-900/75 p-4"
+                    className="listing-card-interactive flex flex-col justify-between gap-3 rounded-xl border border-[#334155]/90 bg-slate-900/75 p-4"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-slate-400">
@@ -1030,7 +1118,7 @@ export function AdsExecutiveDashboard({
                 return (
                   <div
                     key={c.id}
-                    className="rounded-xl border border-[#334155]/85 bg-slate-900/65 p-4 space-y-1.5"
+                    className="stat-card-interactive rounded-xl border border-[#334155]/85 bg-slate-900/65 p-4 space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-100">{c.titulo}</span>
@@ -1401,6 +1489,87 @@ export function AdsExecutiveDashboard({
               </table>
             </div>
           )}
+        </div>
+      )}
+      {/* Modal de Análise Estratégica IA */}
+      {aiAnalysisModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto glass-card rounded-2xl border border-sky-500/40 p-6 space-y-5 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#334155] pb-4">
+              <div className="flex items-center gap-2.5">
+                <Sparkles className="h-6 w-6 text-sky-400" />
+                <h3 className="text-lg font-bold text-slate-100 font-display">
+                  Análise Estratégica de Product Ads (gemini-3.5-flash-lite)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiAnalysisModalOpen(false)}
+                className="rounded-xl border border-[#334155] bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700 hover:text-white"
+              >
+                Fechar
+              </button>
+            </div>
+
+            {aiAnalysisError && (
+              <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-xs text-red-300">
+                {aiAnalysisError}
+              </div>
+            )}
+
+            {aiAnalysisData?.resumoEstrategico && (
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                  Visão Executiva &amp; Recomendações Gerais
+                </h4>
+                <p className="mt-1 text-sm text-slate-200 leading-relaxed">
+                  {aiAnalysisData.resumoEstrategico}
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Plano Tático por Anúncio ({aiAnalysisData?.recomendacoesPorItem?.length || 0} itens)
+              </h4>
+              <div className="grid grid-cols-1 gap-3">
+                {aiAnalysisData?.recomendacoesPorItem?.map((rec, i) => (
+                  <div key={i} className="rounded-xl border border-[#334155] bg-slate-950/70 p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-tabular font-bold text-sky-400">{rec.itemId}</span>
+                        <span className="font-semibold text-slate-100 text-sm truncate max-w-md">{rec.titulo}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-lg border border-sky-500/30 bg-sky-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+                          {rec.tipoCampanha}
+                        </span>
+                        <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+                          {rec.acao}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs text-slate-300">
+                      <div>
+                        <strong className="text-slate-400">Nome Sugerido:</strong> {rec.nomeCampanhaSugerido}
+                      </div>
+                      <div>
+                        <strong className="text-slate-400">ROAS Objetivo:</strong>{' '}
+                        <span className="font-tabular font-bold text-emerald-400">{rec.roasObjetivo}x</span>
+                      </div>
+                      <div>
+                        <strong className="text-slate-400">Orçamento Diário Inicial:</strong>{' '}
+                        <span className="font-tabular font-bold text-amber-400">{formatBrl(rec.orcamentoDiarioInicial)}/dia</span>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-300 border-t border-[#334155]/60 pt-2">
+                      <strong className="text-slate-400">Justificativa:</strong> {rec.justificativa}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

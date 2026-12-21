@@ -69,7 +69,7 @@ import {
 } from './utils/ecommerceLogic';
 import { LoginView, type AuthUserSession } from './components/LoginView';
 import { DataOriginBadge } from './components/DataOriginBadge';
-import { MyStoreStatsBar } from './components/MyStoreStatsBar';
+import { MyStoreStatsBar, type CustomDateRange } from './components/MyStoreStatsBar';
 import {
   ExecutiveSummaryView,
   type FactoryPrefillPayload,
@@ -191,6 +191,13 @@ const SIDEBAR_PILLARS: PillarDef[] = [
           'Leitura nativa do Relatório ML + Mapa UpSeller, categorias, logística FULL vs Normal e saúde do catálogo',
         icon: FileBarChart2,
       },
+      {
+        id: 'ads',
+        label: 'Ads (ROAS)',
+        subtitle:
+          'Margem real pré-Ads, ACOS Ideal, ROAS Objetivo e ROAS aproximado dos concorrentes',
+        icon: Target,
+      },
     ],
   },
   {
@@ -278,13 +285,6 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         subtitle:
           'Diagnóstico de tráfego e recuperação de conversão com texto limpo pronto para copiar',
         icon: LifeBuoy,
-      },
-      {
-        id: 'ads',
-        label: 'Minha Loja & Ads (ROAS)',
-        subtitle:
-          'Margem real pré-Ads, ACOS Ideal, ROAS Objetivo e ROAS aproximado dos concorrentes',
-        icon: Target,
       },
       {
         id: 'precificar',
@@ -409,9 +409,22 @@ export default function App() {
     useState<MlMetricsPeriodKey>('30d');
   const [mlDashboardPeriod, setMlDashboardPeriod] =
     useState<MlDashboardPeriodKey>('30d');
+  const [mlCustomDateRange, setMlCustomDateRange] = useState<CustomDateRange>(() => {
+    const now = new Date();
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const to = fmt.format(now);
+    const from = fmt.format(new Date(now.getTime() - 6 * 86400_000));
+    return { dateFrom: from, dateTo: to };
+  });
   const [mlResumoPeriodo, setMlResumoPeriodo] =
     useState<MlResumoPeriodoResponse | null>(null);
   const [mlResumoLoading, setMlResumoLoading] = useState(false);
+  const [mlApiError, setMlApiError] = useState('');
 
   // Estado do formulário do modal de novo anúncio / importação de catálogo
   const [addMode, setAddMode] = useState<CatalogImportMode>('anuncio_unico');
@@ -448,6 +461,7 @@ export default function App() {
     setMlRealMetricsRefreshing(false);
     setLastUpdatedBr('');
     setWorkspaceError('');
+    setMlApiError('');
     setCollectFeedback(null);
     setCatalogAuditResult(null);
     setRescuePrefill(null);
@@ -543,6 +557,7 @@ export default function App() {
           const resMeta = await safeFetchJson<{
             ok?: boolean;
             meta?: { tipo: 'pct' | 'brl'; valor: number; atualizadoEm?: string } | null;
+            error?: string;
           }>('/api/metas/lucro', {
             headers: {
               Authorization: `Bearer ${session.token}`,
@@ -551,9 +566,15 @@ export default function App() {
           });
           if (resMeta.ok && resMeta.data?.ok) {
             setProfitTarget(resMeta.data.meta ?? null);
+          } else {
+            setMlApiError(
+              resMeta.data?.error ||
+                resMeta.error ||
+                'Não foi possível carregar a meta de lucro da conta.'
+            );
           }
         } catch {
-          // silencioso
+          setMlApiError('Erro de comunicação ao carregar a meta de lucro da conta.');
         }
       } catch {
         setWorkspaceError(
@@ -842,6 +863,7 @@ export default function App() {
           params.set('contaId', targetContaId);
         }
         if (force) {
+          params.set('force', 'true');
           params.set('refresh', '1');
         }
         const endpoint = force
@@ -862,9 +884,17 @@ export default function App() {
         }
         if (res.ok && res.data?.ok) {
           setMlRealMetrics(res.data);
+          setMlApiError('');
+        } else {
+          setMlApiError(
+            res.error ||
+              'Não foi possível atualizar as métricas oficiais do Mercado Livre.'
+          );
         }
       } catch {
-        // Falha silenciosa para não bloquear a tela principal
+        setMlApiError(
+          'Erro de comunicação ao consultar métricas oficiais do Mercado Livre.'
+        );
       } finally {
         setMlRealMetricsLoading(false);
         setMlRealMetricsRefreshing(false);
@@ -880,21 +910,30 @@ export default function App() {
         force?: boolean;
         periodo?: MlDashboardPeriodKey;
         contaId?: string;
+        dateFrom?: string;
+        dateTo?: string;
       }
     ) => {
       const force = Boolean(options?.force);
       const periodo = options?.periodo ?? mlDashboardPeriod;
       const targetContaId =
         options?.contaId !== undefined ? options.contaId : selectedAccountId;
+      const effectiveFrom = options?.dateFrom ?? mlCustomDateRange.dateFrom;
+      const effectiveTo = options?.dateTo ?? mlCustomDateRange.dateTo;
 
       setMlResumoLoading(true);
       try {
         const params = new URLSearchParams();
         params.set('periodo', periodo);
+        if (periodo === 'custom' && effectiveFrom && effectiveTo) {
+          params.set('dateFrom', effectiveFrom);
+          params.set('dateTo', effectiveTo);
+        }
         if (targetContaId && targetContaId !== 'all') {
           params.set('contaId', targetContaId);
         }
         if (force) {
+          params.set('force', 'true');
           params.set('refresh', '1');
         }
         const res = await safeFetchJson<MlResumoPeriodoResponse>(
@@ -912,20 +951,33 @@ export default function App() {
         }
         if (res.ok && res.data?.ok) {
           setMlResumoPeriodo(res.data);
+          setMlApiError('');
+        } else {
+          setMlApiError(
+            res.error ||
+              'Não foi possível carregar o resumo financeiro do período no Mercado Livre.'
+          );
         }
       } catch {
-        // Falha silenciosa para não bloquear a tela principal
+        setMlApiError(
+          'Erro de comunicação ao consultar o resumo do período no Mercado Livre.'
+        );
       } finally {
         setMlResumoLoading(false);
       }
     },
-    [mlDashboardPeriod, selectedAccountId, handleLogout]
+    [mlDashboardPeriod, mlCustomDateRange.dateFrom, mlCustomDateRange.dateTo, selectedAccountId, handleLogout]
   );
 
   const handleChangeDashboardPeriod = useCallback(
-    (next: MlDashboardPeriodKey) => {
+    (next: MlDashboardPeriodKey, customRange?: CustomDateRange) => {
+      if (next === 'custom' && customRange?.dateFrom && customRange?.dateTo) {
+        setMlCustomDateRange(customRange);
+      }
       setMlDashboardPeriod(next);
-      setMlRealMetricsPeriod(mapDashboardPeriodToMetricsKey(next));
+      if (next !== 'custom') {
+        setMlRealMetricsPeriod(mapDashboardPeriodToMetricsKey(next));
+      }
     },
     []
   );
@@ -954,12 +1006,16 @@ export default function App() {
       force: false,
       periodo: mlDashboardPeriod,
       contaId: selectedAccountId,
+      dateFrom: mlCustomDateRange.dateFrom,
+      dateTo: mlCustomDateRange.dateTo,
     });
   }, [
     authSession,
     hasConnectedOAuth,
     mlRealMetricsPeriod,
     mlDashboardPeriod,
+    mlCustomDateRange.dateFrom,
+    mlCustomDateRange.dateTo,
     selectedAccountId,
     fetchMlRealMetrics,
     fetchMlResumoPeriodo,
@@ -978,6 +1034,8 @@ export default function App() {
         force: true,
         periodo: mlDashboardPeriod,
         contaId: selectedAccountId,
+        dateFrom: mlCustomDateRange.dateFrom,
+        dateTo: mlCustomDateRange.dateTo,
       });
     }, 300_000);
     return () => window.clearInterval(timer);
@@ -986,6 +1044,8 @@ export default function App() {
     hasConnectedOAuth,
     mlRealMetricsPeriod,
     mlDashboardPeriod,
+    mlCustomDateRange.dateFrom,
+    mlCustomDateRange.dateTo,
     selectedAccountId,
     fetchMlRealMetrics,
     fetchMlResumoPeriodo,
@@ -1630,7 +1690,13 @@ export default function App() {
       });
       if (res.ok && Array.isArray(res.data?.favorites)) {
         setFavorites(res.data.favorites);
+      } else {
+        setMlApiError(
+          res.data?.error || res.error || 'Não foi possível atualizar os favoritos.'
+        );
       }
+    } catch {
+      setMlApiError('Erro de comunicação ao atualizar favoritos.');
     } finally {
       setFavoriteBusyUrl((prev) => (prev === normUrl ? null : prev));
     }
@@ -2320,6 +2386,8 @@ export default function App() {
             realConversion30dPct={mlRealMetrics?.resumo?.d30.taxaConversaoPct}
             mlResumoPeriodo={mlResumoPeriodo}
             dashboardPeriod={mlDashboardPeriod}
+            customDateRange={mlCustomDateRange}
+            onChangeDashboardPeriod={handleChangeDashboardPeriod}
           />
 
           {/* Conteúdo do Módulo */}
@@ -2375,6 +2443,26 @@ export default function App() {
                 className="mb-5 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200"
               >
                 {workspaceError}
+              </div>
+            )}
+
+            {mlApiError && (
+              <div
+                role="alert"
+                className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                  <span>{mlApiError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMlApiError('')}
+                  className="rounded-lg p-1 text-amber-200/80 hover:bg-white/10 hover:text-white"
+                  aria-label="Dispensar aviso da API ML"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             )}
 

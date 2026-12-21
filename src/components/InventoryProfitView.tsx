@@ -640,9 +640,17 @@ export function InventoryProfitView({
           setTargetFormType(nextMeta.tipo);
           setTargetFormValue(String(nextMeta.valor));
         }
+      } else {
+        setFeedback({
+          type: 'error',
+          text: res.data?.error || res.error || 'Falha ao carregar meta de lucro da conta.',
+        });
       }
     } catch {
-      // silencioso
+      setFeedback({
+        type: 'error',
+        text: 'Erro de conexão ao carregar meta de lucro da conta.',
+      });
     } finally {
       setProfitTargetLoading(false);
     }
@@ -655,6 +663,7 @@ export function InventoryProfitView({
   const loadOperationalExpenses = useCallback(async () => {
     if (!authToken) return;
     setExpensesLoading(true);
+    setExpenseError('');
     try {
       const params = new URLSearchParams();
       if (
@@ -677,9 +686,15 @@ export function InventoryProfitView({
       if (res.ok && res.data?.ok) {
         setOperationalExpenses(Array.isArray(res.data.gastos) ? res.data.gastos : []);
         setExpensesTotalMonthly(Number(res.data.totalMensal) || 0);
+      } else {
+        setExpenseError(
+          res.data?.error ||
+            res.error ||
+            'Falha ao carregar gastos operacionais mensais.'
+        );
       }
     } catch {
-      // silencioso no carregamento inicial
+      setExpenseError('Erro de comunicação ao carregar gastos operacionais mensais.');
     } finally {
       setExpensesLoading(false);
     }
@@ -1624,6 +1639,13 @@ export function InventoryProfitView({
       }
       if (pricingRes.ok && pricingRes.data?.advice) {
         setOptPricing(pricingRes.data.advice);
+      } else if (!pricingRes.ok) {
+        setOptError((prev) =>
+          prev ||
+          pricingRes.data?.error ||
+          pricingRes.error ||
+          'Não foi possível calcular recomendação de preço agora.'
+        );
       }
     } catch {
       setOptError('Erro de comunicação ao otimizar oferta deste SKU.');
@@ -1963,6 +1985,12 @@ export function InventoryProfitView({
           </button>
         </div>
 
+        {!expensePanelOpen && expenseError && (
+          <p role="alert" className="mt-2 text-xs font-medium text-rose-400">
+            {expenseError}
+          </p>
+        )}
+
         {expensePanelOpen && (
           <div className="mt-4 space-y-3 border-t border-[#334155]/70 pt-4">
             <form
@@ -2076,7 +2104,7 @@ export function InventoryProfitView({
 
       {/* 5 KPIs Consolidados com Somas Exatas */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium leading-snug text-slate-400">
             Total de Unidades Físicas
           </div>
@@ -2092,7 +2120,7 @@ export function InventoryProfitView({
           </p>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium leading-snug text-slate-400">
             Capital Investido em Estoque
           </div>
@@ -2108,7 +2136,7 @@ export function InventoryProfitView({
           </p>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium leading-snug text-slate-400">
             Valor Total de Referência de Venda
           </div>
@@ -2124,7 +2152,7 @@ export function InventoryProfitView({
           </p>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium leading-snug text-slate-400">
             Lucro Real do Estoque
           </div>
@@ -2144,7 +2172,7 @@ export function InventoryProfitView({
           </p>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium leading-snug text-slate-400">
             Canal Líder de Impulsionamento
           </div>
@@ -2703,7 +2731,7 @@ export function InventoryProfitView({
             return (
               <article
                 key={item.id}
-                className={`glass-card rounded-2xl p-5 transition ${
+                className={`glass-card listing-card-interactive rounded-2xl p-5 ${
                   isSelected
                     ? 'border-sky-400/70 bg-sky-500/5'
                     : 'hover:border-sky-500/40'

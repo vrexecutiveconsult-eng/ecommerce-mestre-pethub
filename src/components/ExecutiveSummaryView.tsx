@@ -669,13 +669,19 @@ export function ExecutiveSummaryView({
 
   const periodTotais = mlResumoPeriodo?.totais;
   const activePeriodLabel =
-    dashboardPeriod === 'hoje'
-      ? 'Hoje'
-      : dashboardPeriod === '7d'
-        ? '7d'
-        : dashboardPeriod === '15d'
-          ? '15d'
-          : '30d';
+    dashboardPeriod === 'custom' &&
+    mlResumoPeriodo?.dateFrom &&
+    mlResumoPeriodo?.dateTo
+      ? `${mlResumoPeriodo.dateFrom.slice(8, 10)}/${mlResumoPeriodo.dateFrom.slice(5, 7)}–${mlResumoPeriodo.dateTo.slice(8, 10)}/${mlResumoPeriodo.dateTo.slice(5, 7)}`
+      : dashboardPeriod === 'hoje'
+        ? 'Hoje'
+        : dashboardPeriod === '7d'
+          ? '7d'
+          : dashboardPeriod === '15d'
+            ? '15d'
+            : dashboardPeriod === 'custom'
+              ? 'Customizado'
+              : '30d';
 
   const transitionToken = `${selectedAccountId ?? ''}::${mlResumoPeriodo?.contaId ?? ''}::${activePeriodLabel}`;
   const prevTransitionTokenRef = useRef<string>(transitionToken);
@@ -841,6 +847,11 @@ export function ExecutiveSummaryView({
                     </button>
                   );
                 })}
+                {dashboardPeriod === 'custom' && (
+                  <span className="inline-flex min-h-[32px] items-center rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-1 text-xs font-bold text-emerald-300 whitespace-nowrap">
+                    {activePeriodLabel}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -852,7 +863,7 @@ export function ExecutiveSummaryView({
                   mlResumoLoading ? 'opacity-75' : 'opacity-100'
                 } ${fadeActive ? 'stats-bar-fade-enter' : ''}`}
               >
-                <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Faturamento ({activePeriodLabel})
                   </div>
@@ -863,7 +874,7 @@ export function ExecutiveSummaryView({
                     />
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Pedidos Pagos
                   </div>
@@ -874,7 +885,7 @@ export function ExecutiveSummaryView({
                     />
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Unidades Vendidas
                   </div>
@@ -885,7 +896,7 @@ export function ExecutiveSummaryView({
                     />
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Visitas / Cliques
                   </div>
@@ -897,7 +908,7 @@ export function ExecutiveSummaryView({
                     />
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Conversão Real
                   </div>
@@ -908,7 +919,7 @@ export function ExecutiveSummaryView({
                     />
                   </div>
                 </div>
-                <div className="rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
+                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
                   <div className="font-sans text-[11px] text-slate-400">
                     Ticket Médio
                   </div>
@@ -934,7 +945,7 @@ export function ExecutiveSummaryView({
               <section
                 aria-label="Anúncio Vencedor Real"
                 data-testid="card-anuncio-vencedor"
-                className="relative overflow-hidden rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-emerald-950/45 via-slate-900/90 to-slate-950/95 p-6 shadow-[0_14px_40px_rgba(16,185,129,0.14)]"
+                className="listing-card-interactive relative overflow-hidden rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-emerald-950/45 via-slate-900/90 to-slate-950/95 p-6 shadow-[0_14px_40px_rgba(16,185,129,0.14)]"
               >
                 <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="flex min-w-0 flex-1 items-start gap-4">
@@ -1069,7 +1080,7 @@ export function ExecutiveSummaryView({
               <section
                 aria-label="Anúncio Vencedor"
                 data-testid="card-anuncio-vencedor"
-                className="relative overflow-hidden rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-emerald-950/45 via-slate-900/90 to-slate-950/95 p-6 shadow-[0_14px_40px_rgba(16,185,129,0.14)]"
+                className="listing-card-interactive relative overflow-hidden rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-emerald-950/45 via-slate-900/90 to-slate-950/95 p-6 shadow-[0_14px_40px_rgba(16,185,129,0.14)]"
               >
                 <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="min-w-0 flex-1 space-y-2">

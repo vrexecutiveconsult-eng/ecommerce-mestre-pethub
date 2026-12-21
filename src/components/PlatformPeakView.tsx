@@ -330,7 +330,10 @@ export function PlatformPeakView({
         if (selectedAccountId && selectedAccountId !== 'all') {
           params.set('contaId', selectedAccountId);
         }
-        if (force) params.set('refresh', '1');
+        if (force) {
+          params.set('force', 'true');
+          params.set('refresh', '1');
+        }
         const res = await safeFetchJson<MlBuyerPeakResponse>(
           `/api/ml/pico-compradores?${params.toString()}`,
           {

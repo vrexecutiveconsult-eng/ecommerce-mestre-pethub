@@ -244,6 +244,7 @@ export function MyStoreAdsView({
 
   const [mlAnuncios, setMlAnuncios] = useState<MlItemRealMetrics[]>([]);
   const [mlAnunciosLoading, setMlAnunciosLoading] = useState(false);
+  const [mlAnunciosError, setMlAnunciosError] = useState('');
 
   const [savedRoasItems, setSavedRoasItems] = useState<MlRoasItemRecord[]>([]);
   const [savingRoas, setSavingRoas] = useState(false);
@@ -262,29 +263,43 @@ export function MyStoreAdsView({
     async (force = false) => {
       if (!authToken || !hasConnectedOAuth) {
         setMlAnuncios([]);
+        setMlAnunciosError('');
         return;
       }
       setMlAnunciosLoading(true);
+      setMlAnunciosError('');
       try {
         const params = new URLSearchParams();
         if (selectedAccountId && selectedAccountId !== 'all') {
           params.set('contaId', selectedAccountId);
         }
-        if (force) params.set('refresh', '1');
+        if (force) {
+          params.set('force', 'true');
+          params.set('refresh', '1');
+        }
         const res = await safeFetchJson<{
           ok?: boolean;
           items?: MlItemRealMetrics[];
+          error?: string;
         }>(`/api/ml/anuncios?${params.toString()}`, {
           headers: {
             Authorization: `Bearer ${authToken}`,
             'Accept-Language': 'pt-BR,pt;q=0.9',
           },
         });
-        if (res.ok && Array.isArray(res.data?.items)) {
+        if (!res.ok || !res.data?.ok) {
+          setMlAnunciosError(
+            res.data?.error ||
+              res.error ||
+              'Falha ao consultar anúncios e custos reais do Mercado Livre.'
+          );
+          return;
+        }
+        if (Array.isArray(res.data?.items)) {
           setMlAnuncios(res.data.items);
         }
       } catch {
-        // Silencioso para não bloquear a calculadora
+        setMlAnunciosError('Erro de comunicação ao carregar anúncios do Mercado Livre.');
       } finally {
         setMlAnunciosLoading(false);
       }
@@ -302,17 +317,26 @@ export function MyStoreAdsView({
       const res = await safeFetchJson<{
         ok?: boolean;
         items?: MlRoasItemRecord[];
+        error?: string;
       }>(`/api/ml/roas-item?${params.toString()}`, {
         headers: {
           Authorization: `Bearer ${authToken}`,
           'Accept-Language': 'pt-BR,pt;q=0.9',
         },
       });
-      if (res.ok && Array.isArray(res.data?.items)) {
+      if (!res.ok || !res.data?.ok) {
+        setMlAnunciosError((prev) =>
+          prev || res.data?.error || res.error || 'Falha ao carregar metas de ROAS salvas.'
+        );
+        return;
+      }
+      if (Array.isArray(res.data?.items)) {
         setSavedRoasItems(res.data.items);
       }
     } catch {
-      // Silencioso
+      setMlAnunciosError((prev) =>
+        prev || 'Erro de comunicação ao carregar metas de ROAS salvas.'
+      );
     }
   }, [authToken, selectedAccountId]);
 
@@ -331,7 +355,10 @@ export function MyStoreAdsView({
         if (selectedAccountId && selectedAccountId !== 'all') {
           params.set('contaId', selectedAccountId);
         }
-        if (force) params.set('refresh', '1');
+        if (force) {
+          params.set('force', 'true');
+          params.set('refresh', '1');
+        }
         const res = await safeFetchJson<MlAdsCampanhasResponse>(
           `/api/ml/ads-campanhas?${params.toString()}`,
           {
@@ -1115,6 +1142,22 @@ export function MyStoreAdsView({
         </span>
       </div>
 
+      {mlAnunciosError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200"
+        >
+          <span>{mlAnunciosError}</span>
+          <button
+            type="button"
+            onClick={() => setMlAnunciosError('')}
+            className="rounded-lg px-2 py-0.5 text-[11px] font-semibold hover:bg-white/10"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       {/* ================================================================= */}
       {/* SUB-ABA 1: MEUS ANÚNCIOS (MARGEM REAL, ACOS IDEAL, ROAS OBJETIVO) */}
       {/* ================================================================= */}
@@ -1821,6 +1864,7 @@ export function MyStoreAdsView({
       {/* ================================================================= */}
       {subTab === 'gestao_campanhas' && (
         <AdsExecutiveDashboard
+          authToken={authToken}
           hasConnectedOAuth={hasConnectedOAuth}
           campaignsData={campaignsData}
           campaignsLoading={campaignsLoading}

@@ -3,6 +3,7 @@ import {
   Clock,
   ExternalLink,
   Eye,
+  ImageOff,
   LifeBuoy,
   RefreshCw,
   ShoppingBag,
@@ -38,6 +39,29 @@ const PERIOD_OPTIONS: Array<{ id: MlMetricsPeriodKey; label: string }> = [
   { id: '15d', label: '15d' },
   { id: '30d', label: '30d' },
 ];
+
+function HourlyRankThumbnail({ src, alt }: { src?: string; alt: string }) {
+  const [broken, setBroken] = useState(false);
+  if (!src || broken) {
+    return (
+      <div
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#334155] bg-slate-900/90 text-slate-500"
+        title={alt}
+      >
+        <ImageOff className="h-4 w-4" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setBroken(true)}
+      className="h-11 w-11 shrink-0 rounded-xl border border-[#334155] bg-slate-950 object-cover"
+    />
+  );
+}
 
 export function PurchaseHistorySparkline({
   historicoDiario,
@@ -147,7 +171,7 @@ export function HourlyRankingsPanel({
           <div className="flex flex-wrap items-center gap-2">
             <Trophy className="h-4 w-4 text-amber-400" />
             <h3 className="font-display text-base font-bold text-slate-100">
-              Ranking Horário da Loja Conectada (atualizado a cada 1h)
+              Ranking Horário da Loja Conectada (atualizado a cada 5 min)
             </h3>
             <DataOriginBadge origin="leitura_direta" detail="API Oficial ML" />
           </div>
@@ -277,7 +301,7 @@ export function HourlyRankingsPanel({
               <article
                 key={`${activeTab}-${item.itemId}`}
                 data-testid={`hourly-rank-item-${item.itemId}`}
-                className="flex flex-col gap-3 rounded-xl border border-[#334155]/80 bg-slate-900/65 p-3.5 transition hover:border-sky-400/50 lg:flex-row lg:items-center lg:justify-between"
+                className="listing-card-interactive flex flex-col gap-3 rounded-xl border border-[#334155]/80 bg-slate-900/65 p-3.5 lg:flex-row lg:items-center lg:justify-between"
               >
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <span
@@ -293,6 +317,8 @@ export function HourlyRankingsPanel({
                   >
                     #{idx + 1}
                   </span>
+
+                  <HourlyRankThumbnail src={item.thumbnail} alt={item.titulo} />
 
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">

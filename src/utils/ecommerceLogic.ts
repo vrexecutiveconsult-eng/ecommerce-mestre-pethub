@@ -2159,6 +2159,9 @@ export interface MyStoreGlobalStats {
   ticketMedio: number;
   pctFull: number;
   pctCatalogo: number;
+  custosTotais?: number | null;
+  taxasMarketplaceTotais?: number | null;
+  faturamentoComCusto?: number;
 }
 
 export interface AuditedListing {
@@ -2260,12 +2263,19 @@ export function computeMyStoreGlobalStats(
       ticketMedio: 0,
       pctFull: 0,
       pctCatalogo: 0,
+      custosTotais: null,
+      taxasMarketplaceTotais: null,
+      faturamentoComCusto: 0,
     };
   }
 
   let vendasHoje = 0;
   let faturamentoBruto = 0;
   let lucroLiquidoReal = 0;
+  let custosTotais = 0;
+  let taxasMarketplaceTotais = 0;
+  let faturamentoComCusto = 0;
+  let itensComCustoEVenda = 0;
   let fullCount = 0;
   let catalogoCount = 0;
 
@@ -2284,6 +2294,13 @@ export function computeMyStoreGlobalStats(
         freteEstimado: item.freteEstimado,
       });
       lucroLiquidoReal += vendas * breakdown.lucroLiquido;
+      if (vendas > 0) {
+        itensComCustoEVenda += 1;
+        faturamentoComCusto += vendas * preco;
+        custosTotais += vendas * (item.meuCusto + breakdown.impostoRs);
+        taxasMarketplaceTotais +=
+          vendas * (breakdown.comissaoRs + item.taxaFixa + item.freteEstimado);
+      }
     }
     if (item.full) fullCount += 1;
     if (item.catalogo) catalogoCount += 1;
@@ -2301,6 +2318,13 @@ export function computeMyStoreGlobalStats(
     ticketMedio: Number(ticketMedio.toFixed(2)),
     pctFull: Number(pctFull.toFixed(1)),
     pctCatalogo: Number(pctCatalogo.toFixed(1)),
+    custosTotais:
+      itensComCustoEVenda > 0 ? Number(custosTotais.toFixed(2)) : null,
+    taxasMarketplaceTotais:
+      itensComCustoEVenda > 0
+        ? Number(taxasMarketplaceTotais.toFixed(2))
+        : null,
+    faturamentoComCusto: Number(faturamentoComCusto.toFixed(2)),
   };
 }
 
@@ -13361,6 +13385,191 @@ export function evaluateRealProfitWithOperationalExpenses(params: {
   };
 }
 
+export interface StoreRevenueDistribution {
+  hasData: boolean;
+  faturamentoBase: number;
+  custosRs: number;
+  custosPct: number;
+  taxasMarketplaceRs: number;
+  taxasMarketplacePct: number;
+  lucroLiquidoRs: number;
+  lucroLiquidoPositivoRs: number;
+  lucroLiquidoPct: number;
+  isNegativeProfit: boolean;
+}
 
+export function computeStoreRevenueDistribution(params: {
+  faturamentoComCusto: number | null | undefined;
+  custosTotais: number | null | undefined;
+  taxasMarketplaceTotais: number | null | undefined;
+  lucroLiquidoReal: number | null | undefined;
+}): StoreRevenueDistribution {
+  const custosRs =
+    typeof params.custosTotais === 'number' && Number.isFinite(params.custosTotais)
+      ? Number(Math.max(0, params.custosTotais).toFixed(2))
+      : null;
+  const taxasMarketplaceRs =
+    typeof params.taxasMarketplaceTotais === 'number' &&
+    Number.isFinite(params.taxasMarketplaceTotais)
+      ? Number(Math.max(0, params.taxasMarketplaceTotais).toFixed(2))
+      : null;
+  const lucroLiquidoRs =
+    typeof params.lucroLiquidoReal === 'number' &&
+    Number.isFinite(params.lucroLiquidoReal)
+      ? Number(params.lucroLiquidoReal.toFixed(2))
+      : null;
 
+  if (custosRs === null || taxasMarketplaceRs === null || lucroLiquidoRs === null) {
+    return {
+      hasData: false,
+      faturamentoBase: 0,
+      custosRs: 0,
+      custosPct: 0,
+      taxasMarketplaceRs: 0,
+      taxasMarketplacePct: 0,
+      lucroLiquidoRs: 0,
+      lucroLiquidoPositivoRs: 0,
+      lucroLiquidoPct: 0,
+      isNegativeProfit: false,
+    };
+  }
+
+  const lucroLiquidoPositivoRs = Number(Math.max(0, lucroLiquidoRs).toFixed(2));
+  const totalSlices = custosRs + taxasMarketplaceRs + lucroLiquidoPositivoRs;
+  const rawBase =
+    typeof params.faturamentoComCusto === 'number' &&
+    Number.isFinite(params.faturamentoComCusto) &&
+    params.faturamentoComCusto > 0
+      ? Number(params.faturamentoComCusto.toFixed(2))
+      : Number(totalSlices.toFixed(2));
+
+  if (totalSlices <= 0) {
+    return {
+      hasData: false,
+      faturamentoBase: rawBase,
+      custosRs,
+      custosPct: 0,
+      taxasMarketplaceRs,
+      taxasMarketplacePct: 0,
+      lucroLiquidoRs,
+      lucroLiquidoPositivoRs: 0,
+      lucroLiquidoPct: 0,
+      isNegativeProfit: lucroLiquidoRs < 0,
+    };
+  }
+
+  const custosPct = Number(((custosRs / totalSlices) * 100).toFixed(1));
+  const taxasMarketplacePct = Number(
+    ((taxasMarketplaceRs / totalSlices) * 100).toFixed(1)
+  );
+  const lucroLiquidoPct =
+    lucroLiquidoPositivoRs > 0
+      ? Number(Math.max(0, 100 - custosPct - taxasMarketplacePct).toFixed(1))
+      : 0;
+
+  return {
+    hasData: true,
+    faturamentoBase: rawBase,
+    custosRs,
+    custosPct,
+    taxasMarketplaceRs,
+    taxasMarketplacePct,
+    lucroLiquidoRs,
+    lucroLiquidoPositivoRs,
+    lucroLiquidoPct,
+    isNegativeProfit: lucroLiquidoRs < 0,
+  };
+}
+
+export function parseMlAdvertiserIdFromResponse(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '';
+  const list = Array.isArray(payload)
+    ? (payload as Array<Record<string, unknown>>)
+    : Array.isArray((payload as { advertisers?: unknown[] }).advertisers)
+      ? ((payload as { advertisers: Array<Record<string, unknown>> }).advertisers)
+      : [];
+  if (list.length === 0) return '';
+  const mlbFirst =
+    list.find((a) => String(a?.site_id || '').trim().toUpperCase() === 'MLB') ||
+    list[0];
+  if (!mlbFirst || typeof mlbFirst !== 'object') return '';
+  const rawId = mlbFirst.advertiser_id ?? mlbFirst.id ?? '';
+  const trimmed = String(rawId || '').trim();
+  return trimmed && trimmed !== 'undefined' && trimmed !== 'null' ? trimmed : '';
+}
+
+export function isValidMlOrderStatus(status: unknown): boolean {
+  const norm = String(status || '').trim().toLowerCase();
+  if (!norm) return false;
+  return norm !== 'cancelled' && norm !== 'invalid';
+}
+
+export function formatDateKeyInBrasilia(nowMs: number = Date.now()): string {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const parts = Object.fromEntries(
+    fmt.formatToParts(new Date(nowMs)).map((p) => [p.type, p.value])
+  );
+  return `${parts.year || '2026'}-${parts.month || '01'}-${parts.day || '01'}`;
+}
+
+export function getBrasiliaOrderDateRange(
+  daysBack: number = 0,
+  nowMs: number = Date.now()
+): {
+  hojeYYYYMMDD: string;
+  fromYYYYMMDD: string;
+  fromHojeIso: string;
+  toHojeIso: string;
+  fromRangeIso: string;
+  toRangeIso: string;
+} {
+  const safeDaysBack = Math.max(0, Math.floor(daysBack));
+  const hojeYYYYMMDD = formatDateKeyInBrasilia(nowMs);
+  const fromYYYYMMDD =
+    safeDaysBack === 0
+      ? hojeYYYYMMDD
+      : formatDateKeyInBrasilia(nowMs - safeDaysBack * 86400_000);
+  const fromHojeIso = `${hojeYYYYMMDD}T00:00:00.000-03:00`;
+  const toHojeIso = `${hojeYYYYMMDD}T23:59:59.999-03:00`;
+  return {
+    hojeYYYYMMDD,
+    fromYYYYMMDD,
+    fromHojeIso,
+    toHojeIso,
+    fromRangeIso: `${fromYYYYMMDD}T00:00:00.000-03:00`,
+    toRangeIso: toHojeIso,
+  };
+}
+
+export function buildMlOrdersSearchUrl(params: {
+  sellerId: string;
+  fromIso: string;
+  toIso: string;
+  limit?: number;
+  offset?: number;
+}): string {
+  const limit = Math.max(1, Math.min(50, Math.round(params.limit ?? 50)));
+  const offset = Math.max(0, Math.round(params.offset ?? 0));
+  return `https://api.mercadolibre.com/orders/search?seller=${encodeURIComponent(
+    params.sellerId
+  )}&sort=date_desc&order.date_created.from=${params.fromIso}&order.date_created.to=${params.toIso}&limit=${limit}&offset=${offset}`;
+}
+
+export function computeTodayVisitsMerged(params: {
+  dayMapValue: number;
+  timeWindowLast1Value: number;
+  dateRangeTodayValue: number;
+}): number {
+  return Math.max(
+    0,
+    Math.round(params.dayMapValue || 0),
+    Math.round(params.timeWindowLast1Value || 0),
+    Math.round(params.dateRangeTodayValue || 0)
+  );
+}
 

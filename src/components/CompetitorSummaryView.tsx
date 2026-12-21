@@ -417,32 +417,44 @@ export function CompetitorSummaryView({
       }
 
       // Envia também atualização de métricas (estoque, vendas30d, fotos, full, catalogo, tipoAnuncio)
-      await safeFetchJson('/api/listings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          sheetRow: src.sheetRow,
-          originalUrl: cleanUrl,
-          originalGrupo: cleanName,
-          tipo: 'Concorrente',
-          grupoProduto: cleanName,
-          marketplace:
-            detectBrazilMarketplaceFromUrl(cleanUrl) || editMarketplace,
-          url: cleanUrl,
-          titulo: editingCard.winningItem.titulo,
-          preco: Number(editPreco) || 0,
-          estoqueAtual: Number(editEstoque) || 0,
-          vendas30d: Number(editVendas30d) || 0,
-          qtdFotos: Number(editFotos) || 4,
-          full: editFull,
-          catalogo: editCatalogo,
-          tipoAnuncio: editTipoAnuncio,
-          vendedor: cleanName,
-        }),
-      });
+      const metricsRes = await safeFetchJson<{ ok?: boolean; error?: string }>(
+        '/api/listings',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            sheetRow: src.sheetRow,
+            originalUrl: cleanUrl,
+            originalGrupo: cleanName,
+            tipo: 'Concorrente',
+            grupoProduto: cleanName,
+            marketplace:
+              detectBrazilMarketplaceFromUrl(cleanUrl) || editMarketplace,
+            url: cleanUrl,
+            titulo: editingCard.winningItem.titulo,
+            preco: Number(editPreco) || 0,
+            estoqueAtual: Number(editEstoque) || 0,
+            vendas30d: Number(editVendas30d) || 0,
+            qtdFotos: Number(editFotos) || 4,
+            full: editFull,
+            catalogo: editCatalogo,
+            tipoAnuncio: editTipoAnuncio,
+            vendedor: cleanName,
+          }),
+        }
+      );
+      if (!metricsRes.ok) {
+        setSavingEdit(false);
+        setEditError(
+          metricsRes.data?.error ||
+            metricsRes.error ||
+            'Falha ao atualizar métricas do concorrente na planilha.'
+        );
+        return;
+      }
       await onReloadWorkspace();
       setSavingEdit(false);
       setEditingCard(null);
@@ -734,7 +746,7 @@ export function CompetitorSummaryView({
 
       {/* KPIs Consolidados no Período Selecionado */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium text-slate-400">
             Concorrentes Monitorados
           </div>
@@ -746,7 +758,7 @@ export function CompetitorSummaryView({
           </div>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
             <span>Quantidade Estimada Vendida ({periodLabel})</span>
             <DataOriginBadge origin="estimativa" detail="Período & Taxas" />
@@ -759,7 +771,7 @@ export function CompetitorSummaryView({
           </div>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium text-slate-400">
             Vendas Brutas dos Rivais ({periodLabel})
           </div>
@@ -771,7 +783,7 @@ export function CompetitorSummaryView({
           </div>
         </div>
 
-        <div className="glass-card rounded-2xl p-4">
+        <div className="glass-card stat-card-interactive rounded-2xl p-4">
           <div className="text-xs font-medium text-slate-400">
             Lucro Estimado Líquido ({periodLabel})
           </div>
@@ -815,7 +827,7 @@ export function CompetitorSummaryView({
                   }
                 }}
                 data-testid={`competitor-card-${card.id}`}
-                className="glass-card cursor-pointer rounded-2xl p-5 transition hover:border-sky-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="glass-card listing-card-interactive cursor-pointer rounded-2xl p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
                 {/* Topo Limpo (Zero-Pill Metadata + Ações) */}
                 <div className="flex items-start justify-between gap-3">

@@ -1,10 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
-import { formatBrl, type MyStoreGlobalStats } from '../utils/ecommerceLogic';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, Check } from 'lucide-react';
+import {
+  computeStoreRevenueDistribution,
+  formatBrl,
+  formatDateKeyInBrasilia,
+  type MyStoreGlobalStats,
+  type StoreRevenueDistribution,
+} from '../utils/ecommerceLogic';
 import type {
   MlDashboardPeriodKey,
   MlResumoPeriodoResponse,
 } from '../types/mlMetrics';
 import { DataOriginBadge } from './DataOriginBadge';
+
+export interface CustomDateRange {
+  dateFrom: string;
+  dateTo: string;
+}
 
 interface MyStoreStatsBarProps {
   storeName: string;
@@ -16,12 +28,45 @@ interface MyStoreStatsBarProps {
   realConversion30dPct?: number;
   mlResumoPeriodo?: MlResumoPeriodoResponse | null;
   dashboardPeriod?: MlDashboardPeriodKey;
+  customDateRange?: CustomDateRange;
+  onChangeDashboardPeriod?: (
+    period: MlDashboardPeriodKey,
+    customRange?: CustomDateRange
+  ) => void;
 }
 
-function formatDashboardPeriodBadge(p: MlDashboardPeriodKey): string {
+function getBrasiliaTodayDateStr(): string {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    return fmt.format(new Date());
+  } catch {
+    return formatDateKeyInBrasilia();
+  }
+}
+
+function formatBrShortDate(isoDate?: string): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+  const [, m, d] = isoDate.split('-');
+  return `${d}/${m}`;
+}
+
+function formatDashboardPeriodBadge(
+  p: MlDashboardPeriodKey,
+  dateFrom?: string,
+  dateTo?: string
+): string {
+  if (p === 'custom' && dateFrom && dateTo) {
+    return `${formatBrShortDate(dateFrom)}–${formatBrShortDate(dateTo)}`;
+  }
   if (p === 'hoje') return 'Hoje';
   if (p === '7d') return '7d';
   if (p === '15d') return '15d';
+  if (p === 'custom') return 'Custom';
   return '30d';
 }
 
@@ -52,7 +97,11 @@ export function AnimatedMetricNumber({
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    if (prefersReduced || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    if (
+      prefersReduced ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
       currentRef.current = safeTarget;
       setDisplayValue(safeTarget);
       return;
@@ -88,6 +137,164 @@ export function AnimatedMetricNumber({
   return <>{format(displayValue)}</>;
 }
 
+type DonutSliceKey = 'custos' | 'taxas' | 'lucro';
+
+function StoreStatsDistributionDonut({
+  distribution,
+  periodLabel,
+}: {
+  distribution: StoreRevenueDistribution;
+  periodLabel: string;
+}) {
+  const [hoveredKey, setHoveredKey] = useState<DonutSliceKey | null>(null);
+
+  const slices: Array<{
+    key: DonutSliceKey;
+    label: string;
+    pct: number;
+    valueRs: number;
+    color: string;
+    textCls: string;
+  }> = [
+    {
+      key: 'custos',
+      label: 'Custos',
+      pct: distribution.custosPct,
+      valueRs: distribution.custosRs,
+      color: '#6366F1',
+      textCls: 'text-indigo-300',
+    },
+    {
+      key: 'taxas',
+      label: 'Taxas ML',
+      pct: distribution.taxasMarketplacePct,
+      valueRs: distribution.taxasMarketplaceRs,
+      color: '#38BDF8',
+      textCls: 'text-sky-300',
+    },
+    {
+      key: 'lucro',
+      label: 'Lucro Líq.',
+      pct: distribution.lucroLiquidoPct,
+      valueRs: distribution.lucroLiquidoRs,
+      color: distribution.isNegativeProfit ? '#F43F5E' : '#10B981',
+      textCls: distribution.isNegativeProfit ? 'text-rose-400' : 'text-emerald-400',
+    },
+  ];
+
+  const radius = 22;
+  const strokeW = 7.5;
+  const circumference = 2 * Math.PI * radius;
+  let cumulative = 0;
+
+  const activeSlice = hoveredKey
+    ? slices.find((s) => s.key === hoveredKey) || null
+    : null;
+  const centerPct = activeSlice
+    ? activeSlice.pct
+    : distribution.lucroLiquidoPct;
+  const centerColorCls = activeSlice
+    ? activeSlice.textCls
+    : distribution.isNegativeProfit
+      ? 'text-rose-400'
+      : 'text-emerald-400';
+
+  return (
+    <div
+      data-testid="store-stats-donut-breakdown"
+      className="flex items-center gap-3 border-t border-[#334155]/70 pt-2 lg:border-t-0 lg:border-l lg:border-[#334155]/80 lg:pt-0 lg:pl-4 shrink-0"
+    >
+      <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+        <svg
+          viewBox="0 0 60 60"
+          className="h-full w-full -rotate-90"
+          role="img"
+          aria-label={`Distribuição percentual (${periodLabel}): Custos ${distribution.custosPct.toFixed(1)}%, Taxas do Marketplace ${distribution.taxasMarketplacePct.toFixed(1)}%, Lucro Líquido Real ${distribution.lucroLiquidoPct.toFixed(1)}%`}
+        >
+          <circle
+            cx="30"
+            cy="30"
+            r={radius}
+            fill="none"
+            stroke="#1E293B"
+            strokeWidth={strokeW}
+          />
+          {distribution.hasData &&
+            slices.map((s) => {
+              const effectivePct = s.key === 'lucro' && distribution.isNegativeProfit ? 0 : s.pct;
+              if (effectivePct <= 0) return null;
+              const segLen = (effectivePct / 100) * circumference;
+              const offset = -cumulative;
+              cumulative += segLen;
+              const isDimmed = hoveredKey !== null && hoveredKey !== s.key;
+              return (
+                <circle
+                  key={s.key}
+                  cx="30"
+                  cy="30"
+                  r={radius}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth={hoveredKey === s.key ? strokeW + 1.5 : strokeW}
+                  strokeOpacity={isDimmed ? 0.35 : 1}
+                  strokeDasharray={`${segLen.toFixed(2)} ${circumference.toFixed(2)}`}
+                  strokeDashoffset={offset.toFixed(2)}
+                  className="cursor-pointer transition-all duration-150"
+                  onMouseEnter={() => setHoveredKey(s.key)}
+                  onMouseLeave={() => setHoveredKey(null)}
+                />
+              );
+            })}
+        </svg>
+        <div className="font-tabular pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center leading-none">
+          <span className={`text-[10px] font-bold ${distribution.hasData ? centerColorCls : 'text-slate-500'}`}>
+            {distribution.hasData ? `${Math.round(centerPct)}%` : '—'}
+          </span>
+        </div>
+      </div>
+
+      {!distribution.hasData ? (
+        <div className="text-[11px] leading-tight text-slate-400">
+          <div className="font-semibold text-slate-300">Distribuição ({periodLabel})</div>
+          <div className="text-[10px] text-slate-500">
+            Cadastre custos ou aguarde vendas
+          </div>
+        </div>
+      ) : (
+        <div className="font-tabular flex flex-col gap-0.5 text-[11px] leading-4">
+          {slices.map((s) => {
+            const isHighlighted = hoveredKey === s.key;
+            return (
+              <div
+                key={s.key}
+                onMouseEnter={() => setHoveredKey(s.key)}
+                onMouseLeave={() => setHoveredKey(null)}
+                className={`flex cursor-default items-center justify-between gap-2.5 rounded px-1 transition-colors duration-150 ${
+                  isHighlighted ? 'bg-slate-800/80' : ''
+                }`}
+              >
+                <span className="flex items-center gap-1.5 text-slate-300 whitespace-nowrap">
+                  <span
+                    className="inline-block h-2 w-2 shrink-0 rounded-[2px]"
+                    style={{ backgroundColor: s.color }}
+                  />
+                  <span>{s.label}</span>
+                </span>
+                <span className="flex items-center gap-1.5 whitespace-nowrap">
+                  <strong className={s.textCls}>{s.pct.toFixed(1)}%</strong>
+                  <span className="text-[10px] text-slate-400">
+                    ({formatBrl(s.valueRs)})
+                  </span>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MyStoreStatsBar({
   storeName,
   accountKey,
@@ -98,13 +305,68 @@ export function MyStoreStatsBar({
   realConversion30dPct,
   mlResumoPeriodo,
   dashboardPeriod = '30d',
+  customDateRange,
+  onChangeDashboardPeriod,
 }: MyStoreStatsBarProps) {
+  const todayBr = getBrasiliaTodayDateStr();
   const useStrictMlTotals = Boolean(
     hasConnectedOAuth && mlResumoPeriodo?.ok && mlResumoPeriodo.hasConnectedOAuth
   );
+  const effectivePeriod = mlResumoPeriodo?.periodo ?? dashboardPeriod;
+  const effectiveDateFrom =
+    mlResumoPeriodo?.dateFrom ?? customDateRange?.dateFrom;
+  const effectiveDateTo = mlResumoPeriodo?.dateTo ?? customDateRange?.dateTo;
   const periodLabel = formatDashboardPeriodBadge(
-    mlResumoPeriodo?.periodo ?? dashboardPeriod
+    effectivePeriod,
+    effectiveDateFrom,
+    effectiveDateTo
   );
+
+  const [showCustomPicker, setShowCustomPicker] = useState(
+    dashboardPeriod === 'custom'
+  );
+  const [draftFrom, setDraftFrom] = useState<string>(
+    customDateRange?.dateFrom || todayBr
+  );
+  const [draftTo, setDraftTo] = useState<string>(
+    customDateRange?.dateTo || todayBr
+  );
+  const [rangeError, setRangeError] = useState<string>('');
+
+  useEffect(() => {
+    if (customDateRange?.dateFrom) setDraftFrom(customDateRange.dateFrom);
+    if (customDateRange?.dateTo) setDraftTo(customDateRange.dateTo);
+  }, [customDateRange?.dateFrom, customDateRange?.dateTo]);
+
+  useEffect(() => {
+    if (dashboardPeriod === 'custom') {
+      setShowCustomPicker(true);
+    }
+  }, [dashboardPeriod]);
+
+  const handleApplyCustomRange = () => {
+    if (!draftFrom || !draftTo) {
+      setRangeError('Selecione data inicial e final.');
+      return;
+    }
+    if (draftFrom > draftTo) {
+      setRangeError('Data inicial maior que a data final.');
+      return;
+    }
+    const diffDays =
+      (Date.parse(`${draftTo}T12:00:00Z`) -
+        Date.parse(`${draftFrom}T12:00:00Z`)) /
+      86400_000;
+    if (diffDays > 180) {
+      setRangeError('Máximo de 180 dias.');
+      return;
+    }
+    setRangeError('');
+    onChangeDashboardPeriod?.('custom', {
+      dateFrom: draftFrom,
+      dateTo: draftTo,
+    });
+  };
 
   const transitionToken = `${accountKey ?? storeName}::${
     mlResumoPeriodo?.contaId ?? ''
@@ -120,7 +382,10 @@ export function MyStoreStatsBar({
 
     let rafId: number | null = null;
     setFadeActive(false);
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
       rafId = window.requestAnimationFrame(() => {
         setFadeActive(true);
       });
@@ -166,6 +431,27 @@ export function MyStoreStatsBar({
     ? mlResumoPeriodo!.totais.pctCatalogo
     : stats.pctCatalogo;
 
+  const custosTotais = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.custosTotais
+    : stats.custosTotais;
+  const taxasMarketplaceTotais = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.taxasMarketplaceTotais
+    : stats.taxasMarketplaceTotais;
+  const faturamentoComCusto = useStrictMlTotals
+    ? mlResumoPeriodo!.totais.faturamentoComCusto
+    : stats.faturamentoComCusto;
+
+  const revenueDistribution = useMemo(
+    () =>
+      computeStoreRevenueDistribution({
+        faturamentoComCusto,
+        custosTotais,
+        taxasMarketplaceTotais,
+        lucroLiquidoReal,
+      }),
+    [faturamentoComCusto, custosTotais, taxasMarketplaceTotais, lucroLiquidoReal]
+  );
+
   const profitClass =
     lucroLiquidoReal === null
       ? 'text-amber-300'
@@ -181,141 +467,257 @@ export function MyStoreStatsBar({
     >
       <div
         onAnimationEnd={() => setFadeActive(false)}
-        className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-x-5 gap-y-2 transition-opacity duration-200 ${
+        className={`mx-auto flex max-w-[1200px] flex-col gap-2 transition-opacity duration-200 ${
           loading ? 'opacity-75' : 'opacity-100'
         } ${fadeActive ? 'stats-bar-fade-enter' : ''}`}
       >
-        <div className="flex flex-wrap items-center gap-2 text-xs font-bold tracking-tight text-slate-100 whitespace-nowrap">
-          <span>🏪 Minha Loja (Estatísticas Gerais) · {storeName}</span>
-          {hasConnectedOAuth && (
-            <DataOriginBadge
-              origin="leitura_direta"
-              detail={`OAuth ML · ${periodLabel}`}
-            />
-          )}
-          {loading && (
-            <span className="text-[11px] font-normal text-sky-300">
-              · Sincronizando...
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold tracking-tight text-slate-100 whitespace-nowrap">
+            <span>🏪 Minha Loja (Estatísticas Gerais) · {storeName}</span>
+            {hasConnectedOAuth && (
+              <DataOriginBadge
+                origin="leitura_direta"
+                detail={`OAuth ML · ${periodLabel}`}
+              />
+            )}
+            {loading && (
+              <span className="text-[11px] font-normal text-sky-300">
+                · Sincronizando...
+              </span>
+            )}
+          </div>
+
+          {hasConnectedOAuth && onChangeDashboardPeriod && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Filtro de período da barra de estatísticas da loja"
+                className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/85 p-0.5"
+              >
+                {(
+                  [
+                    { id: 'hoje', label: 'Hoje' },
+                    { id: '7d', label: '7d' },
+                    { id: '15d', label: '15d' },
+                    { id: '30d', label: '30d' },
+                  ] as Array<{ id: MlDashboardPeriodKey; label: string }>
+                ).map((opt) => {
+                  const isActive = dashboardPeriod === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setShowCustomPicker(false);
+                        setRangeError('');
+                        onChangeDashboardPeriod(opt.id);
+                      }}
+                      data-testid={`statsbar-period-${opt.id}`}
+                      className={`min-h-[28px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'bg-sky-500 text-slate-950 shadow-sm'
+                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomPicker((prev) => !prev)}
+                  data-testid="statsbar-period-custom-toggle"
+                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+                    dashboardPeriod === 'custom' || showCustomPicker
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Calendar className="h-3 w-3 shrink-0" />
+                  <span>
+                    {dashboardPeriod === 'custom' &&
+                    effectiveDateFrom &&
+                    effectiveDateTo
+                      ? `${formatBrShortDate(effectiveDateFrom)}–${formatBrShortDate(effectiveDateTo)}`
+                      : 'Personalizado'}
+                  </span>
+                </button>
+              </div>
+
+              {showCustomPicker && (
+                <div
+                  data-testid="statsbar-custom-date-range"
+                  className="card-enter-smooth flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-slate-900/90 px-2.5 py-1 text-[11px]"
+                >
+                  <label className="flex items-center gap-1 text-slate-400">
+                    <span>De</span>
+                    <input
+                      type="date"
+                      value={draftFrom}
+                      max={draftTo || todayBr}
+                      onChange={(e) => setDraftFrom(e.target.value)}
+                      aria-label="Data inicial"
+                      data-testid="statsbar-date-from"
+                      className="font-tabular rounded-lg border border-[#334155] bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 focus:border-sky-400 focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-slate-400">
+                    <span>Até</span>
+                    <input
+                      type="date"
+                      value={draftTo}
+                      min={draftFrom}
+                      max={todayBr}
+                      onChange={(e) => setDraftTo(e.target.value)}
+                      aria-label="Data final"
+                      data-testid="statsbar-date-to"
+                      className="font-tabular rounded-lg border border-[#334155] bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 focus:border-sky-400 focus:outline-none"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleApplyCustomRange}
+                    data-testid="statsbar-date-apply"
+                    className="inline-flex min-h-[26px] items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 transition-all duration-150 hover:bg-emerald-400 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <Check className="h-3 w-3" />
+                    Aplicar
+                  </button>
+                  {rangeError && (
+                    <span className="text-[11px] font-medium text-rose-400">
+                      {rangeError}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
-        <div className="font-tabular flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">Anúncios Ativos:</span>
-            <strong
-              data-testid="store-stat-anuncios"
-              className="text-slate-100"
-            >
-              <AnimatedMetricNumber
-                value={anunciosAtivos}
-                format={(n) => Math.round(n).toLocaleString('pt-BR')}
-              />
-            </strong>
-          </div>
-
-          {typeof visitasPeriodo === 'number' && hasConnectedOAuth && (
-            <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">
-                Visitas ({useStrictMlTotals ? periodLabel : '24h'}):
-              </span>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="font-tabular flex flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs">
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-slate-400">Anúncios Ativos:</span>
               <strong
-                data-testid="store-stat-visitas-24h"
-                className="text-sky-300"
+                data-testid="store-stat-anuncios"
+                className="text-slate-100"
               >
                 <AnimatedMetricNumber
-                  value={visitasPeriodo}
+                  value={anunciosAtivos}
                   format={(n) => Math.round(n).toLocaleString('pt-BR')}
                 />
               </strong>
             </div>
-          )}
 
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">
-              Vendas ({useStrictMlTotals ? periodLabel : '24h'}):
-            </span>
-            <strong data-testid="store-stat-vendas" className="text-emerald-300">
-              <AnimatedMetricNumber
-                value={vendasPeriodo}
-                format={(n) => `${Math.round(n)} un.`}
-              />
-            </strong>
-          </div>
+            {typeof visitasPeriodo === 'number' && hasConnectedOAuth && (
+              <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+                <span className="text-slate-400">
+                  Visitas ({useStrictMlTotals ? periodLabel : '24h'}):
+                </span>
+                <strong
+                  data-testid="store-stat-visitas-24h"
+                  className="text-sky-300"
+                >
+                  <AnimatedMetricNumber
+                    value={visitasPeriodo}
+                    format={(n) => Math.round(n).toLocaleString('pt-BR')}
+                  />
+                </strong>
+              </div>
+            )}
 
-          {typeof conversaoPeriodo === 'number' && hasConnectedOAuth && (
-            <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
               <span className="text-slate-400">
-                Conversão ({useStrictMlTotals ? periodLabel : '30d'}):
+                Vendas ({useStrictMlTotals ? periodLabel : '24h'}):
               </span>
-              <strong
-                data-testid="store-stat-conversao-30d"
-                className="text-amber-300"
-              >
+              <strong data-testid="store-stat-vendas" className="text-emerald-300">
                 <AnimatedMetricNumber
-                  value={conversaoPeriodo}
-                  format={(n) => `${n.toFixed(2)}%`}
+                  value={vendasPeriodo}
+                  format={(n) => `${Math.round(n)} un.`}
                 />
               </strong>
             </div>
-          )}
 
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">Faturamento ({periodLabel}):</span>
-            <strong
-              data-testid="store-stat-faturamento"
-              className="text-slate-100"
-            >
-              <AnimatedMetricNumber
-                value={faturamentoBruto}
-                format={formatBrl}
-              />
-            </strong>
-          </div>
+            {typeof conversaoPeriodo === 'number' && hasConnectedOAuth && (
+              <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+                <span className="text-slate-400">
+                  Conversão ({useStrictMlTotals ? periodLabel : '30d'}):
+                </span>
+                <strong
+                  data-testid="store-stat-conversao-30d"
+                  className="text-amber-300"
+                >
+                  <AnimatedMetricNumber
+                    value={conversaoPeriodo}
+                    format={(n) => `${n.toFixed(2)}%`}
+                  />
+                </strong>
+              </div>
+            )}
 
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">Lucro Líquido Real:</span>
-            <strong data-testid="store-stat-lucro" className={profitClass}>
-              {lucroLiquidoReal === null ? (
-                'Cadastrar Custos'
-              ) : (
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-slate-400">Faturamento ({periodLabel}):</span>
+              <strong
+                data-testid="store-stat-faturamento"
+                className="text-slate-100"
+              >
                 <AnimatedMetricNumber
-                  value={lucroLiquidoReal}
+                  value={faturamentoBruto}
                   format={formatBrl}
                 />
-              )}
-            </strong>
+              </strong>
+            </div>
+
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-slate-400">Lucro Líquido Real:</span>
+              <strong data-testid="store-stat-lucro" className={profitClass}>
+                {lucroLiquidoReal === null ? (
+                  'Cadastrar Custos'
+                ) : (
+                  <AnimatedMetricNumber
+                    value={lucroLiquidoReal}
+                    format={formatBrl}
+                  />
+                )}
+              </strong>
+            </div>
+
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-slate-400">Ticket Médio:</span>
+              <strong data-testid="store-stat-ticket" className="text-slate-100">
+                <AnimatedMetricNumber value={ticketMedio} format={formatBrl} />
+              </strong>
+            </div>
+
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-slate-400">% no Full:</span>
+              <strong data-testid="store-stat-full" className="text-emerald-300">
+                <AnimatedMetricNumber
+                  value={pctFull}
+                  format={(n) => `${n.toFixed(1)}%`}
+                />
+              </strong>
+            </div>
+
+            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-slate-400">% Catálogo (Buy Box):</span>
+              <strong
+                data-testid="store-stat-catalogo"
+                className="text-sky-300"
+              >
+                <AnimatedMetricNumber
+                  value={pctCatalogo}
+                  format={(n) => `${n.toFixed(1)}%`}
+                />
+              </strong>
+            </div>
           </div>
 
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">Ticket Médio:</span>
-            <strong data-testid="store-stat-ticket" className="text-slate-100">
-              <AnimatedMetricNumber value={ticketMedio} format={formatBrl} />
-            </strong>
-          </div>
-
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">% no Full:</span>
-            <strong data-testid="store-stat-full" className="text-emerald-300">
-              <AnimatedMetricNumber
-                value={pctFull}
-                format={(n) => `${n.toFixed(1)}%`}
-              />
-            </strong>
-          </div>
-
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-slate-400">% Catálogo (Buy Box):</span>
-            <strong
-              data-testid="store-stat-catalogo"
-              className="text-sky-300"
-            >
-              <AnimatedMetricNumber
-                value={pctCatalogo}
-                format={(n) => `${n.toFixed(1)}%`}
-              />
-            </strong>
-          </div>
+          <StoreStatsDistributionDonut
+            distribution={revenueDistribution}
+            periodLabel={periodLabel}
+          />
         </div>
       </div>
     </section>
