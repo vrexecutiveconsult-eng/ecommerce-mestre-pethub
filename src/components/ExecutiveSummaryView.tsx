@@ -29,9 +29,11 @@ import {
   type ExecutiveSummaryData,
   type ExecutiveSummaryHistoryPoint,
   type MarketSweepSummaryRow,
+  type ModuleId,
   type WinningListingSummary,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
+import { ReputationAndActionCenter } from './ReputationAndActionCenter';
 import {
   HourlyRankingsPanel,
   PurchaseHistorySparkline,
@@ -88,6 +90,9 @@ interface ExecutiveSummaryViewProps {
   onOpenAddModal: () => void;
   onOptimizeListing: (payload: RescuePrefillPayload) => void;
   onCloneWinner: (payload: FactoryPrefillPayload) => void;
+  authToken?: string;
+  actionRefreshSignal?: number;
+  onNavigateModule?: (moduleId: ModuleId) => void;
 }
 
 function ProductThumbnail({
@@ -652,6 +657,9 @@ export function ExecutiveSummaryView({
   onOpenAddModal,
   onOptimizeListing,
   onCloneWinner,
+  authToken = '',
+  actionRefreshSignal = 0,
+  onNavigateModule,
 }: ExecutiveSummaryViewProps) {
   const prefersReducedMotion = useReducedMotion();
   const [execTab, setExecTab] = useState<'painel' | 'auditoria'>('painel');
@@ -909,6 +917,14 @@ export function ExecutiveSummaryView({
       {/* ======================== GUIA PAINEL ======================== */}
       {execTab === 'painel' && (
         <div className="space-y-6">
+          <ReputationAndActionCenter
+            authToken={authToken}
+            selectedAccountId={selectedAccountId}
+            hasConnectedOAuth={hasConnectedOAuth}
+            refreshSignal={actionRefreshSignal}
+            onNavigateModule={onNavigateModule}
+          />
+
           {/* Painel de Vendas (R$ e un.), Visitas Reais e Cliques com Filtro de Período */}
           <section
             aria-label="Painel de Vendas, Visitas e Cliques Reais"

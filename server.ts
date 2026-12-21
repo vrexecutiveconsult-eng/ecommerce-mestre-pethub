@@ -83,6 +83,7 @@ import {
   isTitleRepeatingOriginal,
   isValidEpochTimestampMs,
   isValidMlOrderStatus,
+  evaluateCriticalTitleCompatibility,
   matchMlListingWithUpSellerAndMap,
   matchesRadarPlatformUrl,
   matchesSearchQueryStrictly,
@@ -117,7 +118,12 @@ import {
   selectStrictRealWinningListing,
   stripCatalogPrefixFromTitle,
   summarizeHourlyCurveStats,
+  aggregateClaimsBySku,
+  buildDailyActionQueue,
+  computeMlReputationSafety,
   truncateSeoTitle60,
+  type ClaimSkuConcentrationEntry,
+  type DailyActionQueueItem,
   type AdFactoryQualityScoreBreakdown,
   type AdFactoryStrategyOutput,
   type AdRescueBottleneckTag,
@@ -12015,6 +12021,7 @@ async function handleGetCustosMapeamento(
         acos_ideal: econ.acos_ideal,
         roas_objetivo: econ.roas_objetivo,
         sugestoes,
+        conflitoAutoBloqueado: match.conflitoAutoBloqueado || [],
       };
     });
 
@@ -12228,6 +12235,90 @@ async function propagateLinkedCostToSheets(params: {
   return { margem_real: margemReal, lucro_liquido: lucroLiquido, custo_real: custoReal };
 }
 
+async function clearCatalogCostFieldsForMlbs(params: {
+  accessToken: string;
+  spreadsheetId: string;
+  usuario: string;
+  contaId?: string;
+  mlbIds: string[];
+}): Promise<number> {
+  const { accessToken, spreadsheetId, usuario, contaId = '', mlbIds } = params;
+  const targetMlbs = new Set(
+    mlbIds
+      .map((m) => normalizeMlAdId(m) || String(m || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  if (targetMlbs.size === 0) return 0;
+
+  const userNorm = usuario.trim().toLowerCase();
+  const contaNorm = contaId.trim().toLowerCase();
+  const filterByConta =
+    Boolean(contaNorm) && contaNorm !== 'todos' && contaNorm !== 'all';
+
+  try {
+    const catalogoHeaders = await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS,
+      HEADERS_CATALOGO_LOJAS
+    );
+    const catalogoRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_CATALOGO_LOJAS,
+      catalogoHeaders
+    );
+    const { dateTimeBr } = getBrasiliaDateParts();
+    let clearedCount = 0;
+
+    for (const catRow of catalogoRows) {
+      if (String(catRow.Usuario || '').trim().toLowerCase() !== userNorm) continue;
+      if (Number(catRow.__sheetRow) < 2) continue;
+      const rMlb =
+        normalizeMlAdId(catRow.ID_Anuncio || '') ||
+        extractMlbItemIdFromUrl(String(catRow.URL_Produto || ''));
+      if (!rMlb || !targetMlbs.has(rMlb)) continue;
+      if (filterByConta) {
+        const rConta = String(catRow.Conta_ID || '').trim().toLowerCase();
+        if (rConta && rConta !== contaNorm) continue;
+      }
+
+      const hasAnyLinkedData = Boolean(
+        String(catRow.SKU_UpSeller || '').trim() ||
+          String(catRow.Custo_Medio || '').trim() ||
+          String(catRow.Margem_Pct || '').trim() ||
+          String(catRow.Lucro_Liquido || '').trim()
+      );
+      if (!hasAnyLinkedData) continue;
+
+      const updatedCatValues = alignRecordToHeaders(catalogoHeaders, {
+        ...catRow,
+        SKU_UpSeller: '',
+        Custo_Medio: '',
+        Margem_Pct: '',
+        Lucro_Liquido: '',
+        Data_Hora: dateTimeBr,
+      });
+      await updateSheetRowValues(
+        accessToken,
+        spreadsheetId,
+        TAB_CATALOGO_LOJAS,
+        Number(catRow.__sheetRow),
+        updatedCatValues
+      ).catch(() => {});
+      clearedCount += 1;
+    }
+
+    return clearedCount;
+  } catch (err) {
+    console.warn(
+      '[SKU Map] Aviso ao limpar campos de custo em Catalogo_Lojas:',
+      err instanceof Error ? err.message.slice(0, 120) : String(err)
+    );
+    return 0;
+  }
+}
+
 async function handleLinkCustoMl(
   req: AuthenticatedRequest,
   res: Response
@@ -12242,6 +12333,12 @@ async function handleLinkCustoMl(
   const mlbId =
     normalizeMlAdId(body.mlbId ?? body.itemId ?? body.MLB_ID ?? '') ||
     String(body.mlbId ?? body.itemId ?? '').trim().toUpperCase();
+  const mlbIdAnteriorRaw = String(
+    body.mlbIdAnterior ?? body.previousMlbId ?? ''
+  ).trim();
+  const mlbIdAnterior = mlbIdAnteriorRaw
+    ? normalizeMlAdId(mlbIdAnteriorRaw) || mlbIdAnteriorRaw.toUpperCase()
+    : '';
   const skuUpSeller = String(
     body.skuUpSeller ?? body.sku ?? body.SKU_UpSeller ?? ''
   ).trim();
@@ -12362,6 +12459,40 @@ async function handleLinkCustoMl(
       ]);
     }
 
+    // Se o usuário trocou o anúncio vinculado a este SKU específico, remove o vínculo antigo daquele SKU
+    let previousMlbIdRemoved: string | null = null;
+    if (mlbIdAnterior && mlbIdAnterior !== mlbId) {
+      const oldRowsForSku = skuMapRelRows
+        .filter((r) => {
+          if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+          const rMlb =
+            normalizeMlAdId(r.MLB_ID || '') || String(r.MLB_ID || '').trim().toUpperCase();
+          if (rMlb !== mlbIdAnterior) return false;
+          const rSkuNorm = normalizeSkuKey(r.SKU_UpSeller || '');
+          if (rSkuNorm !== skuTargetNorm) return false;
+          const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+          return !contaNorm || !rConta || rConta === contaNorm;
+        })
+        .map((r) => Number(r.__sheetRow))
+        .filter((n) => Number.isInteger(n) && n >= 2);
+      if (oldRowsForSku.length > 0) {
+        await deleteSheetRowsDescending(
+          accessToken,
+          spreadsheetId,
+          TAB_SKU_MAP_RELATIONSHIP,
+          oldRowsForSku
+        );
+        await clearCatalogCostFieldsForMlbs({
+          accessToken,
+          spreadsheetId,
+          usuario: user.usuario,
+          contaId: effectiveContaId,
+          mlbIds: [mlbIdAnterior],
+        });
+        previousMlbIdRemoved = mlbIdAnterior;
+      }
+    }
+
     const syncedEcon = await propagateLinkedCostToSheets({
       accessToken,
       spreadsheetId,
@@ -12388,18 +12519,25 @@ async function handleLinkCustoMl(
       skuMapRelationships.find(
         (rel) =>
           normalizeMlAdId(rel.mlbId) === mlbId &&
+          normalizeSkuKey(rel.skuUpSeller) === skuTargetNorm &&
           (!contaNorm || !rel.contaId || rel.contaId.toLowerCase() === contaNorm)
       ) || null;
 
     res.status(200).json({
       ok: true,
+      savedPair: {
+        skuUpSeller: custoVinculado.sku,
+        mlbId,
+        contaId: effectiveContaId,
+      },
+      previousMlbIdRemoved,
       relacao: savedRel,
       custoVinculado: { ...custoVinculado, titulo: cleanUpTitle },
       margem_real: syncedEcon.margem_real,
       lucro_liquido: syncedEcon.lucro_liquido,
       custo_real: syncedEcon.custo_real,
       skuMapRelationships,
-      message: `Vínculo salvo: ${mlbId} -> ${custoVinculado.sku} (${custoVinculado.statusCusto || (custoVinculado.custoCompra > 0 ? 'Com Custo' : 'Sem Custo')})${syncedEcon.margem_real !== null ? ` · Margem ${syncedEcon.margem_real.toFixed(1)}%` : ''}.`,
+      message: `Vínculo confirmado: ${custoVinculado.sku} ↔ ${mlbId} (${custoVinculado.statusCusto || (custoVinculado.custoCompra > 0 ? 'Com Custo' : 'Sem Custo')})${syncedEcon.margem_real !== null ? ` · Margem ${syncedEcon.margem_real.toFixed(1)}%` : ''}.`,
     });
   } catch (err) {
     res.status(503).json({
@@ -12571,6 +12709,14 @@ async function handleAutoMapCustosSku(
     const { dateTimeBr } = getBrasiliaDateParts();
     const newRelRows: Array<Array<string | number>> = [];
     const matchedPairs: Array<{ ml: SyncedMlBrief; inv: InventoryCostItem }> = [];
+    const skippedConflicts: Array<{
+      mlbId: string;
+      contaId: string;
+      skuUpSeller: string;
+      tituloUpSeller: string;
+      tituloMl: string;
+      motivos: string[];
+    }> = [];
     let skippedAlreadyMapped = 0;
 
     for (const inv of inventoryItems) {
@@ -12578,6 +12724,7 @@ async function handleAutoMapCustosSku(
       if (!skuNorm) continue;
       const mlMatches = mlBySku.get(skuNorm);
       if (!mlMatches || mlMatches.length === 0) continue;
+      const cleanUpTitle = stripCatalogPrefixFromTitle(inv.titulo || inv.sku);
 
       for (const ml of mlMatches) {
         if (
@@ -12592,8 +12739,27 @@ async function handleAutoMapCustosSku(
           skippedAlreadyMapped += 1;
           continue;
         }
+
+        // Trava estrita de gramatura/peso, quantidade e sabor antes de vincular automaticamente
+        const compat = evaluateCriticalTitleCompatibility({
+          upSellerTitle: cleanUpTitle,
+          upSellerSku: inv.sku,
+          mlTitle: ml.titulo || '',
+          mlSku: ml.sellerSku || '',
+        });
+        if (!compat.compatible) {
+          skippedConflicts.push({
+            mlbId: ml.mlbId,
+            contaId: ml.contaId,
+            skuUpSeller: inv.sku,
+            tituloUpSeller: cleanUpTitle,
+            tituloMl: ml.titulo || ml.mlbId,
+            motivos: compat.conflictReasons,
+          });
+          continue;
+        }
+
         existingRelKeys.add(relKey);
-        const cleanUpTitle = stripCatalogPrefixFromTitle(inv.titulo || inv.sku);
         newRelRows.push(
           alignRecordToHeaders(skuMapHeaders, {
             Usuario: user.usuario,
@@ -12691,10 +12857,17 @@ async function handleAutoMapCustosSku(
       user.usuario
     );
 
+    const conflictSuffix =
+      skippedConflicts.length > 0
+        ? ` ${skippedConflicts.length} item(ns) bloqueado(s) pela trava de gramatura/quantidade/sabor e mantido(s) como Pendente(s).`
+        : '';
+
     res.status(200).json({
       ok: true,
       mappedCount: matchedPairs.length,
       skippedAlreadyMapped,
+      conflictCount: skippedConflicts.length,
+      skippedConflicts,
       vinculosCriados: matchedPairs.map((p) => ({
         mlbId: p.ml.mlbId,
         contaId: p.ml.contaId,
@@ -12704,10 +12877,12 @@ async function handleAutoMapCustosSku(
       skuMapRelationships,
       message:
         matchedPairs.length > 0
-          ? `⚡ ${matchedPairs.length} vínculo(s) criado(s) automaticamente por SKU exato em SKU_Map_Relationship.`
-          : skippedAlreadyMapped > 0
-            ? `Todos os ${skippedAlreadyMapped} anúncio(s) com SKU idêntico já estavam mapeados.`
-            : 'Nenhum novo SKU exato encontrado entre os itens UpSeller e os anúncios sincronizados da conta.',
+          ? `⚡ ${matchedPairs.length} vínculo(s) compatível(is) criado(s) automaticamente em SKU_Map_Relationship.${conflictSuffix}`
+          : skippedConflicts.length > 0
+            ? `Nenhum novo vínculo seguro criado.${conflictSuffix}`
+            : skippedAlreadyMapped > 0
+              ? `Todos os ${skippedAlreadyMapped} anúncio(s) com SKU idêntico já estavam mapeados.`
+              : 'Nenhum novo SKU exato compatível encontrado entre os itens UpSeller e os anúncios sincronizados da conta.',
     });
   } catch (err) {
     res.status(503).json({
@@ -12730,18 +12905,35 @@ async function handleUnlinkCustoMl(
   }
 
   const body = (req.body || {}) as Record<string, unknown>;
+  const limparAutomaticos =
+    body.limparAutomaticos === true ||
+    body.limpar_automaticos === true ||
+    body.modo === 'limpar_automaticos' ||
+    req.query.limparAutomaticos === '1' ||
+    req.query.limparAutomaticos === 'true';
   const mlbId =
     normalizeMlAdId(
-      body.mlbId ?? body.itemId ?? req.query.mlbId ?? req.query.itemId ?? ''
+      body.mlbId ?? body.itemId ?? body.MLB_ID ?? req.query.mlbId ?? req.query.itemId ?? ''
     ) ||
-    String(body.mlbId ?? body.itemId ?? req.query.mlbId ?? req.query.itemId ?? '')
+    String(
+      body.mlbId ?? body.itemId ?? body.MLB_ID ?? req.query.mlbId ?? req.query.itemId ?? ''
+    )
       .trim()
       .toUpperCase();
-  const contaId = String(body.contaId ?? req.query.contaId ?? '').trim();
+  const skuUpSeller = String(
+    body.skuUpSeller ?? body.sku ?? body.SKU_UpSeller ?? req.query.skuUpSeller ?? ''
+  ).trim();
+  const skuTargetNorm = normalizeSkuKey(skuUpSeller);
+  const contaId = String(body.contaId ?? body.conta_id ?? req.query.contaId ?? '').trim();
   const contaNorm = contaId.toLowerCase();
+  const filterByConta =
+    Boolean(contaNorm) && contaNorm !== 'todos' && contaNorm !== 'all';
 
-  if (!mlbId) {
-    res.status(400).json({ error: 'Informe mlbId/itemId para desfazer o vínculo.' });
+  if (!limparAutomaticos && !mlbId && !skuTargetNorm) {
+    res.status(400).json({
+      error:
+        'Informe mlbId ou skuUpSeller para desvincular um item, ou limparAutomaticos: true para resetar vínculos automáticos.',
+    });
     return;
   }
 
@@ -12762,20 +12954,60 @@ async function handleUnlinkCustoMl(
     );
 
     const userNorm = user.usuario.trim().toLowerCase();
-    const rowsToDelete = existingRows
-      .filter((r) => {
-        if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
-        const rMlb =
-          normalizeMlAdId(r.MLB_ID || '') || String(r.MLB_ID || '').trim().toUpperCase();
-        if (rMlb !== mlbId) return false;
-        if (contaNorm && contaNorm !== 'todos' && contaNorm !== 'all') {
-          const rConta = String(r.Conta_ID || '').trim().toLowerCase();
-          if (rConta && rConta !== contaNorm) return false;
-        }
-        return true;
-      })
+    const isManualConfirmedType = (rawType: string): boolean => {
+      const norm = rawType.trim().toLowerCase();
+      return norm === 'manual' || norm === 'troca_manual';
+    };
+
+    const userScopedRows = existingRows.filter((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      if (filterByConta) {
+        const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+        if (rConta && rConta !== contaNorm) return false;
+      }
+      return true;
+    });
+
+    const matchedRows = limparAutomaticos
+      ? userScopedRows.filter((r) => !isManualConfirmedType(String(r.Tipo_Vinculo || '')))
+      : userScopedRows.filter((r) => {
+          const rMlb =
+            normalizeMlAdId(r.MLB_ID || '') || String(r.MLB_ID || '').trim().toUpperCase();
+          const rSkuNorm = normalizeSkuKey(r.SKU_UpSeller || '');
+          if (mlbId && skuTargetNorm) {
+            return rMlb === mlbId && rSkuNorm === skuTargetNorm;
+          }
+          if (mlbId) return rMlb === mlbId;
+          return rSkuNorm === skuTargetNorm;
+        });
+
+    const preservedManualCount = limparAutomaticos
+      ? userScopedRows.filter((r) => isManualConfirmedType(String(r.Tipo_Vinculo || ''))).length
+      : 0;
+
+    const rowsToDelete = matchedRows
       .map((r) => Number(r.__sheetRow))
       .filter((n) => Number.isInteger(n) && n >= 2);
+
+    const unlinkedMlbIds = Array.from(
+      new Set(
+        [
+          ...matchedRows.map(
+            (r) =>
+              normalizeMlAdId(r.MLB_ID || '') || String(r.MLB_ID || '').trim().toUpperCase()
+          ),
+          ...(!limparAutomaticos && mlbId ? [mlbId] : []),
+        ].filter(Boolean)
+      )
+    );
+    const unlinkedSkus = Array.from(
+      new Set(
+        [
+          ...matchedRows.map((r) => String(r.SKU_UpSeller || '').trim()),
+          ...(!limparAutomaticos && skuUpSeller ? [skuUpSeller] : []),
+        ].filter(Boolean)
+      )
+    );
 
     const deletedCount =
       rowsToDelete.length > 0
@@ -12787,7 +13019,15 @@ async function handleUnlinkCustoMl(
           )
         : 0;
 
-    if (contaId) {
+    const clearedCatalogCount = await clearCatalogCostFieldsForMlbs({
+      accessToken,
+      spreadsheetId,
+      usuario: user.usuario,
+      contaId: filterByConta ? contaId : '',
+      mlbIds: unlinkedMlbIds,
+    });
+
+    if (filterByConta) {
       invalidateMlCachesForAccount(user.usuario, contaId);
     } else {
       invalidateUserMlResponseCaches(user.usuario);
@@ -12799,20 +13039,38 @@ async function handleUnlinkCustoMl(
       TAB_SKU_MAP_RELATIONSHIP,
       skuMapHeaders
     );
+    const skuMapRelationships = mapSkuMapRelationshipRowsForUser(
+      refreshedRows,
+      user.usuario
+    );
+
+    const message = limparAutomaticos
+      ? deletedCount > 0
+        ? `🧹 ${deletedCount} vínculo(s) automático(s) removido(s) de SKU_Map_Relationship.${preservedManualCount > 0 ? ` ${preservedManualCount} vínculo(s) manual(is) confirmado(s) preservado(s).` : ''}`
+        : `Nenhum vínculo automático antigo encontrado para limpar.${preservedManualCount > 0 ? ` ${preservedManualCount} vínculo(s) manual(is) preservado(s).` : ''}`
+      : deletedCount > 0
+        ? `Vínculo removido: ${unlinkedSkus.join(', ') || skuUpSeller || mlbId} ↔ ${unlinkedMlbIds.join(', ') || mlbId}.`
+        : clearedCatalogCount > 0
+          ? `Campos de custo limpos no catálogo para ${unlinkedMlbIds.join(', ')}.`
+          : `Nenhum vínculo salvo em SKU_Map_Relationship encontrado para ${mlbId || skuUpSeller}.`;
+
     res.status(200).json({
       ok: true,
+      mode: limparAutomaticos ? 'limpar_automaticos' : 'single',
       deletedCount,
-      skuMapRelationships: mapSkuMapRelationshipRowsForUser(
-        refreshedRows,
-        user.usuario
-      ),
+      preservedManualCount,
+      clearedCatalogCount,
+      unlinkedMlbIds,
+      unlinkedSkus,
+      skuMapRelationships,
+      message,
     });
   } catch (err) {
     res.status(503).json({
       error:
         err instanceof Error
           ? err.message
-          : 'Erro ao remover vínculo manual em SKU_Map_Relationship.',
+          : 'Erro ao remover vínculo(s) em SKU_Map_Relationship.',
     });
   }
 }
@@ -16539,17 +16797,24 @@ async function handleMlWebhooks(req: Request, res: Response): Promise<void> {
     `[ML Webhook] Recebido topic: ${topic}, resource: ${resource}, user_id: ${userId}`
   );
 
-  if (topic.toLowerCase() === 'orders_v2' && userId) {
+  const normalizedTopic = topic.toLowerCase();
+  const shouldInvalidateCache =
+    normalizedTopic === 'orders_v2' ||
+    normalizedTopic === 'items' ||
+    normalizedTopic === 'items_prices' ||
+    normalizedTopic === 'stock-locations';
+
+  if (shouldInvalidateCache && userId) {
     try {
       const cleared = await invalidateMlOrderCachesBySellerId(userId);
       console.log(
-        `[ML Webhook] Cache de pedidos/métricas invalidado imediatamente para seller_id=${userId} (${cleared} conta(s)).`
+        `[ML Webhook] Cache invalidado imediatamente para topic=${topic} seller_id=${userId} (${cleared} conta(s)).`
       );
     } catch (err) {
       const reason = (err instanceof Error ? err.message : String(err))
         .replace(/\s+/g, ' ')
         .slice(0, 120);
-      console.warn(`[ML Webhook] Erro ao invalidar cache de orders_v2 (${reason}).`);
+      console.warn(`[ML Webhook] Erro ao invalidar cache de ${topic} (${reason}).`);
     }
   }
 }
@@ -16562,12 +16827,15 @@ function parseBrasiliaDateToTimestamp(dateStr: string): number {
   );
   if (m) {
     const day = Number(m[1]);
-    const month = Number(m[2]) - 1;
+    const month = Number(m[2]);
     const year = Number(m[3]);
     const hours = Number(m[4] || 0);
     const minutes = Number(m[5] || 0);
     const seconds = Number(m[6] || 0);
-    return new Date(year, month, day, hours, minutes, seconds).getTime();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const brIso = `${year}-${pad(month)}-${pad(day)}T${pad(hours)}:${pad(minutes)}:${pad(seconds)}-03:00`;
+    const parsedBr = Date.parse(brIso);
+    return Number.isNaN(parsedBr) ? 0 : parsedBr;
   }
   const parsed = Date.parse(clean);
   return isNaN(parsed) ? 0 : parsed;
@@ -16608,16 +16876,20 @@ async function fetchMlSellerPromotionCampaigns(
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 7000);
-    const resp = await fetch(
-      `https://api.mercadolibre.com/seller-promotions/users/${encodeURIComponent(
-        sellerId
-      )}?app_version=v2`,
-      {
-        headers: buildMlPromotionsHeaders(accessToken),
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timeout);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(
+        `https://api.mercadolibre.com/seller-promotions/users/${encodeURIComponent(
+          sellerId
+        )}?app_version=v2`,
+        {
+          headers: buildMlPromotionsHeaders(accessToken),
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
 
     if (resp.status === 401 || resp.status === 403) {
       return { campaigns: [], permissionDenied: true };
@@ -16679,16 +16951,20 @@ async function fetchMlPromotionCampaignItems(
 
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 7000);
-      const resp = await fetch(
-        `https://api.mercadolibre.com/seller-promotions/promotions/${encodeURIComponent(
-          campaign.id
-        )}/items?${qs.toString()}`,
-        {
-          headers: buildMlPromotionsHeaders(accessToken),
-          signal: controller.signal,
-        }
-      );
-      clearTimeout(timeout);
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(
+          `https://api.mercadolibre.com/seller-promotions/promotions/${encodeURIComponent(
+            campaign.id
+          )}/items?${qs.toString()}`,
+          {
+            headers: buildMlPromotionsHeaders(accessToken),
+            signal: controller.signal,
+          }
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
 
       if (resp.status === 401 || resp.status === 403) {
         return { items: out, permissionDenied: true };
@@ -16744,16 +17020,20 @@ async function fetchMlItemPromotionsRaw(
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch(
-      `https://api.mercadolibre.com/seller-promotions/items/${encodeURIComponent(
-        itemId
-      )}?app_version=v2`,
-      {
-        headers: buildMlPromotionsHeaders(accessToken),
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timeout);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(
+        `https://api.mercadolibre.com/seller-promotions/items/${encodeURIComponent(
+          itemId
+        )}?app_version=v2`,
+        {
+          headers: buildMlPromotionsHeaders(accessToken),
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
     if (resp.status === 401 || resp.status === 403) {
       return { items: [], permissionDenied: true };
     }
@@ -19010,43 +19290,45 @@ async function fetchMlItemVisitsWindows(
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 9000);
-      const [resp30, resp1, respRangeToday] = await Promise.all([
-        fetch(
-          `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=30&unit=day&ending=${encodeURIComponent(
-            endingTodayIso
-          )}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-            },
-            signal: controller.signal,
-          }
-        ).catch(() => null),
-        fetch(
-          `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=1&unit=day`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-            },
-            signal: controller.signal,
-          }
-        ).catch(() => null),
-        fetch(
-          `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${encodeURIComponent(
-            fromHojeIso
-          )}&date_to=${encodeURIComponent(toHojeIso)}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-            },
-            signal: controller.signal,
-          }
-        ).catch(() => null),
-      ]);
-      clearTimeout(timeout);
+      let resp30: globalThis.Response | null;
+      let resp1: globalThis.Response | null;
+      let respRangeToday: globalThis.Response | null;
+      try {
+        [resp30, resp1, respRangeToday] = await Promise.all([
+          fetch(
+            `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=30&unit=day&ending=${endingTodayIso}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+              signal: controller.signal,
+            }
+          ).catch(() => null),
+          fetch(
+            `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=1&unit=day`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+              signal: controller.signal,
+            }
+          ).catch(() => null),
+          fetch(
+            `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${fromHojeIso}&date_to=${toHojeIso}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+              },
+              signal: controller.signal,
+            }
+          ).catch(() => null),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
 
       if (resp30 && resp30.ok) {
         const data = (await resp30.json().catch(() => null)) as unknown;
@@ -19115,29 +19397,34 @@ async function fetchMlItemVisitsWindows(
         try {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 5000);
-          const [single30Resp, single1Resp] = await Promise.all([
-            fetch(
-              `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=30&unit=day`,
-              {
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  Accept: 'application/json',
-                },
-                signal: controller.signal,
-              }
-            ).catch(() => null),
-            fetch(
-              `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=1&unit=day`,
-              {
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  Accept: 'application/json',
-                },
-                signal: controller.signal,
-              }
-            ).catch(() => null),
-          ]);
-          clearTimeout(timeout);
+          let single30Resp: globalThis.Response | null;
+          let single1Resp: globalThis.Response | null;
+          try {
+            [single30Resp, single1Resp] = await Promise.all([
+              fetch(
+                `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=30&unit=day`,
+                {
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    Accept: 'application/json',
+                  },
+                  signal: controller.signal,
+                }
+              ).catch(() => null),
+              fetch(
+                `https://api.mercadolibre.com/items/${singleId}/visits/time_window?last=1&unit=day`,
+                {
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    Accept: 'application/json',
+                  },
+                  signal: controller.signal,
+                }
+              ).catch(() => null),
+            ]);
+          } finally {
+            clearTimeout(timeout);
+          }
           if (single30Resp && single30Resp.ok) {
             const singleJson = (await single30Resp.json().catch(() => null)) as Record<
               string,
@@ -19397,14 +19684,17 @@ async function fetchMlPaidOrdersMetrics(
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 9000);
-        resp = await fetch(ordersUrl, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/json',
-          },
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
+        try {
+          resp = await fetch(ordersUrl, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
       } catch (fetchErr) {
         hadHttpError = true;
         httpStatus = httpStatus ?? 503;
@@ -21887,14 +22177,17 @@ async function fetchMlPaidOrdersWindowTotals(
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 9000);
-      resp = await fetch(ordersUrl, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
+      try {
+        resp = await fetch(ordersUrl, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
     } catch {
       break;
     }
@@ -23824,14 +24117,17 @@ async function fetchMlCustomRangeMetrics(params: {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 9000);
-      resp = await fetch(ordersUrl, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
+      try {
+        resp = await fetch(ordersUrl, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
     } catch (fetchErr) {
       ordersError = {
         status: 503,
@@ -23962,19 +24258,21 @@ async function fetchMlCustomRangeMetrics(params: {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
-      const twResp = await fetch(
-        `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=${spanDays}&unit=day&ending=${encodeURIComponent(
-          endingIso
-        )}`,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/json',
-          },
-          signal: controller.signal,
-        }
-      );
-      clearTimeout(timeout);
+      let twResp: globalThis.Response;
+      try {
+        twResp = await fetch(
+          `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=${spanDays}&unit=day&ending=${endingIso}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          }
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
       if (twResp.ok) {
         const raw = (await twResp.json().catch(() => null)) as unknown;
         const arr = Array.isArray(raw)
@@ -24019,28 +24317,36 @@ async function fetchMlCustomRangeMetrics(params: {
     const { hojeYYYYMMDD, fromHojeIso, toHojeIso } = getBrasiliaOrderDateRange(0);
     if (dateSlotSet.has(hojeYYYYMMDD)) {
       try {
-        const [tw1Resp, rangeTodayResp] = await Promise.all([
-          fetch(
-            `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=1&unit=day`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-            }
-          ).catch(() => null),
-          fetch(
-            `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${encodeURIComponent(
-              fromHojeIso
-            )}&date_to=${encodeURIComponent(toHojeIso)}`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-            }
-          ).catch(() => null),
-        ]);
+        const todayController = new AbortController();
+        const todayTimeout = setTimeout(() => todayController.abort(), 8000);
+        let tw1Resp: globalThis.Response | null;
+        let rangeTodayResp: globalThis.Response | null;
+        try {
+          [tw1Resp, rangeTodayResp] = await Promise.all([
+            fetch(
+              `https://api.mercadolibre.com/items/visits/time_window?ids=${chunk.join(',')}&last=1&unit=day`,
+              {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                },
+                signal: todayController.signal,
+              }
+            ).catch(() => null),
+            fetch(
+              `https://api.mercadolibre.com/items/visits?ids=${chunk.join(',')}&date_from=${fromHojeIso}&date_to=${toHojeIso}`,
+              {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                },
+                signal: todayController.signal,
+              }
+            ).catch(() => null),
+          ]);
+        } finally {
+          clearTimeout(todayTimeout);
+        }
 
         const tw1ById = new Map<string, number>();
         const rangeById = new Map<string, number>();
@@ -26257,6 +26563,1226 @@ async function handleMlAdsAiAnalysis(
   }
 }
 
+interface MlOpenClaimEnriched {
+  claimId: string;
+  resource: string;
+  resourceId: string;
+  orderId: string;
+  itemId: string;
+  titulo: string;
+  sku: string;
+  thumbnail: string;
+  url: string;
+  precoItem: number;
+  tipo: string;
+  status: string;
+  stage: string;
+  reasonId: string;
+  dateCreated: string;
+}
+
+interface MlItemBasicMeta {
+  itemId: string;
+  titulo: string;
+  sku: string;
+  thumbnail: string;
+  url: string;
+  preco: number;
+}
+
+async function fetchMlUserReputationRaw(
+  accessToken: string,
+  sellerId: string
+): Promise<{
+  sellerReputation: Record<string, unknown> | null;
+  nickname: string;
+  permalink: string;
+  permissionDenied: boolean;
+  httpStatus: number | null;
+  errorMessage: string | null;
+}> {
+  const cleanSellerId = String(sellerId || '').trim();
+  if (!cleanSellerId) {
+    return {
+      sellerReputation: null,
+      nickname: '',
+      permalink: '',
+      permissionDenied: false,
+      httpStatus: 400,
+      errorMessage: 'Seller ID ausente para consultar reputação no Mercado Livre.',
+    };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(
+        `https://api.mercadolibre.com/users/${encodeURIComponent(cleanSellerId)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (resp.status === 401 || resp.status === 403) {
+      return {
+        sellerReputation: null,
+        nickname: '',
+        permalink: '',
+        permissionDenied: true,
+        httpStatus: resp.status,
+        errorMessage:
+          'Permissão recusada (HTTP ' +
+          resp.status +
+          ') ao consultar reputação (/users/{seller_id}). Reconecte a conta do Mercado Livre autorizando a permissão de leitura da conta e reputação (read).',
+      };
+    }
+
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      return {
+        sellerReputation: null,
+        nickname: '',
+        permalink: '',
+        permissionDenied: false,
+        httpStatus: resp.status,
+        errorMessage: `GET /users/${cleanSellerId} retornou HTTP ${resp.status}${
+          errTxt ? `: ${errTxt.replace(/\s+/g, ' ').trim().slice(0, 160)}` : ''
+        }`,
+      };
+    }
+
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    const rep =
+      data.seller_reputation && typeof data.seller_reputation === 'object'
+        ? (data.seller_reputation as Record<string, unknown>)
+        : null;
+
+    return {
+      sellerReputation: rep,
+      nickname: String(data.nickname || '').trim(),
+      permalink: String(data.permalink || '').trim(),
+      permissionDenied: false,
+      httpStatus: resp.status,
+      errorMessage: null,
+    };
+  } catch (err) {
+    return {
+      sellerReputation: null,
+      nickname: '',
+      permalink: '',
+      permissionDenied: false,
+      httpStatus: 503,
+      errorMessage: `Falha de rede ao consultar reputação (/users/${cleanSellerId}): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+  }
+}
+
+async function fetchMlOpenClaimsForSeller(params: {
+  accessToken: string;
+  sellerId: string;
+  itemMetaById: Map<string, MlItemBasicMeta>;
+}): Promise<{
+  claims: MlOpenClaimEnriched[];
+  totalOpened: number;
+  permissionDenied: boolean;
+  httpStatus: number | null;
+  errorMessage: string | null;
+}> {
+  const { accessToken, sellerId, itemMetaById } = params;
+  const cleanSellerId = String(sellerId || '').trim();
+  if (!cleanSellerId) {
+    return {
+      claims: [],
+      totalOpened: 0,
+      permissionDenied: false,
+      httpStatus: 400,
+      errorMessage: 'Seller ID ausente para consultar reclamações no Mercado Livre.',
+    };
+  }
+
+  const rawClaims: Array<Record<string, unknown>> = [];
+  let totalOpened = 0;
+  let offset = 0;
+  const limit = 50;
+  let permissionDenied = false;
+  let httpStatus: number | null = null;
+  let errorMessage: string | null = null;
+
+  try {
+    for (let page = 0; page < 4; page += 1) {
+      const url = `https://api.mercadolibre.com/post-purchase/v1/claims/search?seller_id=${encodeURIComponent(
+        cleanSellerId
+      )}&status=opened&limit=${limit}&offset=${offset}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(url, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (resp.status === 401 || resp.status === 403) {
+        permissionDenied = true;
+        httpStatus = resp.status;
+        errorMessage =
+          'Permissão recusada (HTTP ' +
+          resp.status +
+          ') ao consultar reclamações abertas (/post-purchase/v1/claims/search). Reconecte a conta do Mercado Livre autorizando as permissões de Pós-Venda / Reclamações e Pedidos (read / claims / orders).';
+        break;
+      }
+
+      if (!resp.ok) {
+        httpStatus = resp.status;
+        const errTxt = await resp.text().catch(() => '');
+        errorMessage = `GET /post-purchase/v1/claims/search retornou HTTP ${resp.status}${
+          errTxt ? `: ${errTxt.replace(/\s+/g, ' ').trim().slice(0, 160)}` : ''
+        }`;
+        break;
+      }
+
+      httpStatus = resp.status;
+      const json = (await resp.json().catch(() => ({}))) as {
+        data?: Array<Record<string, unknown>>;
+        results?: Array<Record<string, unknown>>;
+        paging?: { total?: number; offset?: number; limit?: number };
+      };
+      const pageItems = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.results)
+          ? json.results
+          : [];
+      rawClaims.push(...pageItems);
+      totalOpened = Math.max(
+        rawClaims.length,
+        Number(json.paging?.total) || 0
+      );
+      offset += limit;
+      if (pageItems.length === 0 || offset >= totalOpened) {
+        break;
+      }
+    }
+  } catch (err) {
+    httpStatus = httpStatus ?? 503;
+    errorMessage = `Falha de rede ao consultar reclamações abertas: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
+  }
+
+  if (rawClaims.length === 0) {
+    return {
+      claims: [],
+      totalOpened,
+      permissionDenied,
+      httpStatus,
+      errorMessage,
+    };
+  }
+
+  // Resolve item_id a partir de resource_id / related_entities ou consultando /orders/{id} em lote limitado
+  const orderItemLookup = new Map<
+    string,
+    { itemId: string; title: string; sku: string; price: number }
+  >();
+  const orderIdsToFetch = Array.from(
+    new Set(
+      rawClaims
+        .map((c) => {
+          const resource = String(c.resource || '').trim().toLowerCase();
+          const resourceId = String(c.resource_id || '').trim();
+          const directItemId = String(
+            c.item_id || (resource === 'item' ? resourceId : '')
+          ).trim();
+          if (directItemId && /^ML[A-Z]\d+$/i.test(directItemId)) return '';
+          if (resource === 'order' && /^\d+$/.test(resourceId)) return resourceId;
+          return '';
+        })
+        .filter(Boolean)
+    )
+  ).slice(0, 25);
+
+  for (let i = 0; i < orderIdsToFetch.length; i += 5) {
+    const chunk = orderIdsToFetch.slice(i, i + 5);
+    await Promise.all(
+      chunk.map(async (orderId) => {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 6000);
+          let oResp: globalThis.Response;
+          try {
+            oResp = await fetch(
+              `https://api.mercadolibre.com/orders/${encodeURIComponent(orderId)}`,
+              {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                },
+                signal: controller.signal,
+              }
+            );
+          } finally {
+            clearTimeout(timeout);
+          }
+          if (!oResp.ok) return;
+          const oJson = (await oResp.json().catch(() => ({}))) as {
+            order_items?: Array<{
+              item?: { id?: string; title?: string; seller_sku?: string };
+              unit_price?: number;
+            }>;
+          };
+          const first = Array.isArray(oJson.order_items) ? oJson.order_items[0] : null;
+          const itemId = String(first?.item?.id || '').trim().toUpperCase();
+          if (itemId) {
+            orderItemLookup.set(orderId, {
+              itemId,
+              title: String(first?.item?.title || '').trim(),
+              sku: String(first?.item?.seller_sku || '').trim(),
+              price: Math.max(0, Number(first?.unit_price) || 0),
+            });
+          }
+        } catch {
+          // Segue sem interromper as demais reclamações
+        }
+      })
+    );
+  }
+
+  // Coleta IDs MLB que ainda não estão no cache de métricas da conta para buscar título e foto reais
+  const missingItemIds = Array.from(
+    new Set(
+      rawClaims
+        .map((c) => {
+          const resource = String(c.resource || '').trim().toLowerCase();
+          const resourceId = String(c.resource_id || '').trim();
+          const fromDirect = String(
+            c.item_id || (resource === 'item' ? resourceId : '')
+          )
+            .trim()
+            .toUpperCase();
+          const fromOrder =
+            resource === 'order' ? orderItemLookup.get(resourceId)?.itemId || '' : '';
+          const candidate = /^ML[A-Z]\d+$/i.test(fromDirect)
+            ? fromDirect
+            : /^ML[A-Z]\d+$/i.test(fromOrder)
+              ? fromOrder
+              : '';
+          return candidate && !itemMetaById.has(candidate) ? candidate : '';
+        })
+        .filter(Boolean)
+    )
+  ).slice(0, 60);
+
+  for (let i = 0; i < missingItemIds.length; i += 20) {
+    const chunk = missingItemIds.slice(i, i + 20);
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      let mResp: globalThis.Response;
+      try {
+        mResp = await fetch(
+          `https://api.mercadolibre.com/items?ids=${chunk.join(',')}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          }
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!mResp.ok) continue;
+      const mData = (await mResp.json().catch(() => [])) as Array<{
+        code?: number;
+        body?: Record<string, unknown>;
+      }>;
+      if (!Array.isArray(mData)) continue;
+      for (const entry of mData) {
+        if (entry.code !== 200 || !entry.body) continue;
+        const b = entry.body;
+        const id = String(b.id || '').trim().toUpperCase();
+        if (!id) continue;
+        const pics = Array.isArray(b.pictures)
+          ? (b.pictures as Array<Record<string, unknown>>)
+          : [];
+        const thumb = String(
+          pics[0]?.secure_url ||
+            pics[0]?.url ||
+            b.secure_thumbnail ||
+            b.thumbnail ||
+            ''
+        ).replace(/^http:\/\//i, 'https://');
+        itemMetaById.set(id, {
+          itemId: id,
+          titulo: String(b.title || id).trim(),
+          sku: extractMlSellerSkuFromItemBody(b),
+          thumbnail: thumb,
+          url: resolveMlOfficialPermalink(b.permalink, id),
+          preco: Number((Number(b.price) || 0).toFixed(2)),
+        });
+      }
+    } catch {
+      // Ignora falha pontual de enriquecimento de foto
+    }
+  }
+
+  const enriched: MlOpenClaimEnriched[] = rawClaims.map((c) => {
+    const claimId = String(c.id || '').trim();
+    const resource = String(c.resource || '').trim().toLowerCase();
+    const resourceId = String(c.resource_id || '').trim();
+    const orderInfo = resource === 'order' ? orderItemLookup.get(resourceId) : undefined;
+    const directItemId = String(
+      c.item_id || (resource === 'item' ? resourceId : '')
+    )
+      .trim()
+      .toUpperCase();
+    const itemId = /^ML[A-Z]\d+$/i.test(directItemId)
+      ? directItemId
+      : orderInfo?.itemId || '';
+    const meta = itemId ? itemMetaById.get(itemId) : undefined;
+    const title = meta?.titulo || orderInfo?.title || itemId || `Recurso ${resourceId}`;
+    const sku = meta?.sku || orderInfo?.sku || '';
+    const thumbnail = meta?.thumbnail || '';
+    const url = meta?.url || (itemId ? resolveMlOfficialPermalink('', itemId) : '');
+    const precoItem = meta?.preco || orderInfo?.price || 0;
+
+    return {
+      claimId,
+      resource,
+      resourceId,
+      orderId: resource === 'order' ? resourceId : String(c.order_id || '').trim(),
+      itemId,
+      titulo: title,
+      sku,
+      thumbnail,
+      url,
+      precoItem: Number(precoItem.toFixed(2)),
+      tipo: String(c.type || '').trim() || 'mediations',
+      status: String(c.status || 'opened').trim(),
+      stage: String(c.stage || '').trim(),
+      reasonId: String(c.reason_id || '').trim(),
+      dateCreated: String(c.date_created || '').trim(),
+    };
+  });
+
+  return {
+    claims: enriched,
+    totalOpened: Math.max(totalOpened, enriched.length),
+    permissionDenied,
+    httpStatus,
+    errorMessage,
+  };
+}
+
+async function handleMlReputationHealth(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
+  const forceRefresh = isForceRefreshRequest(req);
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::reputacao_saude::${reqContaId.toLowerCase() || 'todos'}`;
+
+  if (!forceRefresh) {
+    const cached = getCachedMlPayload<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.status(200).json({ ...cached, cacheHit: true });
+      return;
+    }
+  }
+
+  try {
+    const { oauthAccounts, targetAccounts } = await resolveTargetOAuthAccountsForUser(
+      user.usuario,
+      reqContaId
+    );
+
+    if (oauthAccounts.length === 0) {
+      res.status(200).json({
+        ok: true,
+        hasConnectedOAuth: false,
+        origemDados: 'leitura_direta',
+        seloOrigem: '🟢 Leitura Direta',
+        cacheHit: false,
+        atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+        contas: [],
+        reclamacoesAbertas: [],
+        concentracaoPorSku: [],
+        avisosPermissao: [],
+        resumo: {
+          totalContas: 0,
+          totalReclamacoesAbertas: 0,
+          skusComConcentracao: 0,
+          contasEmAlerta: 0,
+          contasComPermissaoNegada: 0,
+        },
+        message: 'Nenhuma conta do Mercado Livre conectada via OAuth.',
+      });
+      return;
+    }
+
+    if (targetAccounts.length === 0) {
+      res.status(404).json({
+        error: `Conta "${reqContaId}" não encontrada nas conexões OAuth do usuário.`,
+      });
+      return;
+    }
+
+    const contasResultado: Array<Record<string, unknown>> = [];
+    const todasReclamacoes: Array<
+      MlOpenClaimEnriched & { contaId: string; nomeConta: string }
+    > = [];
+    const avisosPermissao: string[] = [];
+    let contasEmAlerta = 0;
+    let contasComPermissaoNegada = 0;
+
+    for (const acc of targetAccounts) {
+      const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, acc.contaId);
+      if (!tokenInfo?.accessToken) {
+        const msg = `Token OAuth expirado ou inválido para a conta "${acc.nomeConta || acc.contaId}". Reconecte a conta do Mercado Livre.`;
+        avisosPermissao.push(msg);
+        contasComPermissaoNegada += 1;
+        contasResultado.push({
+          contaId: acc.contaId,
+          nomeConta: acc.nomeConta || acc.contaId,
+          sellerId: acc.sellerId || '',
+          reputacao: null,
+          reclamacoesAbertas: [],
+          totalReclamacoesAbertas: 0,
+          concentracaoPorSku: [],
+          permissoes: {
+            reputacaoOk: false,
+            reclamacoesOk: false,
+            mensagem: msg,
+          },
+          avisos: [msg],
+        });
+        continue;
+      }
+
+      const nomeConta = acc.nomeConta || tokenInfo.nickname || acc.contaId;
+      const [repRaw, accountMetrics] = await Promise.all([
+        fetchMlUserReputationRaw(tokenInfo.accessToken, tokenInfo.sellerId),
+        computeAndCacheMlAccountRealMetrics(
+          user.usuario,
+          acc.contaId,
+          forceRefresh
+        ).catch(() => null),
+      ]);
+
+      const itemMetaById = new Map<string, MlItemBasicMeta>();
+      if (accountMetrics?.items) {
+        for (const it of accountMetrics.items) {
+          itemMetaById.set(it.itemId.toUpperCase(), {
+            itemId: it.itemId,
+            titulo: it.titulo,
+            sku: it.sellerSku || '',
+            thumbnail: it.thumbnail || '',
+            url: it.url,
+            preco: it.preco,
+          });
+        }
+      }
+
+      const claimsRes = await fetchMlOpenClaimsForSeller({
+        accessToken: tokenInfo.accessToken,
+        sellerId: tokenInfo.sellerId,
+        itemMetaById,
+      });
+
+      const safety = repRaw.sellerReputation
+        ? computeMlReputationSafety(repRaw.sellerReputation)
+        : null;
+      const skuConcentration: ClaimSkuConcentrationEntry[] = aggregateClaimsBySku(
+        claimsRes.claims
+      );
+
+      const accountWarnings: string[] = [];
+      if (repRaw.errorMessage) accountWarnings.push(repRaw.errorMessage);
+      if (claimsRes.errorMessage) accountWarnings.push(claimsRes.errorMessage);
+      if (repRaw.permissionDenied || claimsRes.permissionDenied) {
+        contasComPermissaoNegada += 1;
+        for (const w of accountWarnings) {
+          avisosPermissao.push(`[${nomeConta}] ${w}`);
+        }
+      }
+      if (safety && (safety.overallStatus === 'critico' || safety.overallStatus === 'atencao')) {
+        contasEmAlerta += 1;
+      }
+
+      for (const cl of claimsRes.claims) {
+        todasReclamacoes.push({
+          ...cl,
+          contaId: acc.contaId,
+          nomeConta,
+        });
+      }
+
+      contasResultado.push({
+        contaId: acc.contaId,
+        nomeConta,
+        sellerId: tokenInfo.sellerId,
+        nickname: repRaw.nickname || tokenInfo.nickname || '',
+        permalink: repRaw.permalink || '',
+        reputacao: safety,
+        reclamacoesAbertas: claimsRes.claims,
+        totalReclamacoesAbertas: claimsRes.totalOpened,
+        concentracaoPorSku: skuConcentration,
+        skusComConcentracao: skuConcentration.filter((s) => s.concentrado),
+        permissoes: {
+          reputacaoOk: !repRaw.permissionDenied && repRaw.sellerReputation !== null,
+          reclamacoesOk: !claimsRes.permissionDenied && !claimsRes.errorMessage,
+          reputacaoStatusHttp: repRaw.httpStatus,
+          reclamacoesStatusHttp: claimsRes.httpStatus,
+        },
+        avisos: accountWarnings,
+      });
+    }
+
+    const globalSkuConcentration = aggregateClaimsBySku(todasReclamacoes);
+    const payload = {
+      ok: true,
+      hasConnectedOAuth: true,
+      origemDados: 'leitura_direta',
+      seloOrigem: '🟢 Leitura Direta',
+      cacheHit: false,
+      cacheTtlMinutos: 5,
+      atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+      contas: contasResultado,
+      reclamacoesAbertas: todasReclamacoes,
+      concentracaoPorSku: globalSkuConcentration,
+      skusComConcentracao: globalSkuConcentration.filter((s) => s.concentrado),
+      avisosPermissao: Array.from(new Set(avisosPermissao)),
+      resumo: {
+        totalContas: contasResultado.length,
+        totalReclamacoesAbertas: todasReclamacoes.length,
+        skusComConcentracao: globalSkuConcentration.filter((s) => s.concentrado).length,
+        contasEmAlerta,
+        contasComPermissaoNegada,
+      },
+    };
+
+    setCachedMlPayload(cacheKey, payload);
+    res.status(200).json(payload);
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao consultar reputação e reclamações no Mercado Livre.',
+    });
+  }
+}
+
+async function handleMlDailyActionQueue(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
+  const forceRefresh = isForceRefreshRequest(req);
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::acao_diaria::${reqContaId.toLowerCase() || 'todos'}`;
+
+  if (!forceRefresh) {
+    const cached = getCachedMlPayload<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      res.status(200).json({ ...cached, cacheHit: true });
+      return;
+    }
+  }
+
+  try {
+    const [
+      {
+        oauthAccounts,
+        targetAccounts,
+        inventoryItems,
+        upsellerSkuMap,
+        skuMapRelationships,
+      },
+      userExpenses,
+      profitTarget,
+    ] = await Promise.all([
+      resolveTargetOAuthAccountsForUser(user.usuario, reqContaId),
+      readUserOperationalExpenses(user.usuario).catch(() => []),
+      readUserProfitTarget(user.usuario).catch(() => null),
+    ]);
+
+    if (oauthAccounts.length === 0) {
+      const emptyQueue = buildDailyActionQueue({
+        estancarPrejuizo: [],
+        evitarRuptura: [],
+        oportunidadeLucro: [],
+        atencaoPosVenda: [],
+      });
+      res.status(200).json({
+        ok: true,
+        hasConnectedOAuth: false,
+        origemDados: 'leitura_direta',
+        seloOrigem: '🟢 Leitura Direta',
+        cacheHit: false,
+        atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+        metaLucro: profitTarget,
+        avisosPermissao: [],
+        ...emptyQueue,
+        message: 'Nenhuma conta do Mercado Livre conectada via OAuth.',
+      });
+      return;
+    }
+
+    if (targetAccounts.length === 0) {
+      res.status(404).json({
+        error: `Conta "${reqContaId}" não encontrada nas conexões OAuth do usuário.`,
+      });
+      return;
+    }
+
+    const { hojeYYYYMMDD: dateTo, fromYYYYMMDD: dateFrom } = getBrasiliaOrderDateRange(29);
+    const estancarPrejuizo: DailyActionQueueItem[] = [];
+    const evitarRuptura: DailyActionQueueItem[] = [];
+    const oportunidadeLucro: DailyActionQueueItem[] = [];
+    const atencaoPosVenda: DailyActionQueueItem[] = [];
+    const avisosPermissao: string[] = [];
+
+    for (const acc of targetAccounts) {
+      const tokenInfo = await getValidMlOAuthTokenForAccount(user.usuario, acc.contaId);
+      if (!tokenInfo?.accessToken) {
+        avisosPermissao.push(
+          `Token OAuth expirado ou inválido para "${acc.nomeConta || acc.contaId}". Reconecte a conta do Mercado Livre.`
+        );
+        continue;
+      }
+
+      const { accessToken, sellerId } = tokenInfo;
+      const nomeConta = acc.nomeConta || tokenInfo.nickname || acc.contaId;
+      const accountMonthlyExpenses = sumOperationalExpensesForAccount(
+        userExpenses,
+        acc.contaId
+      );
+
+      const [accountMetrics, adsData, promoCampaignsRes] = await Promise.all([
+        computeAndCacheMlAccountRealMetrics(user.usuario, acc.contaId, forceRefresh),
+        fetchMlProductAdsForSeller({
+          accessToken,
+          sellerId,
+          dateFrom,
+          dateTo,
+          includeDailySeries: false,
+        }).catch(() => null),
+        fetchMlSellerPromotionCampaigns(accessToken, sellerId).catch(() => ({
+          campaigns: [],
+          permissionDenied: true,
+        })),
+      ]);
+
+      if (adsData?.apiWarning) {
+        avisosPermissao.push(`[${nomeConta}] Ads: ${adsData.apiWarning}`);
+      }
+      if (promoCampaignsRes.permissionDenied) {
+        avisosPermissao.push(`[${nomeConta}] ${ML_PROMOTIONS_PERMISSION_WARNING}`);
+      }
+
+      const itemMetaById = new Map<string, MlItemBasicMeta>();
+      const itemByIdUpper = new Map<string, (typeof accountMetrics.items)[number]>();
+      const contaFaturamento30d = accountMetrics.items.reduce(
+        (sum, it) => sum + Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
+        0
+      );
+
+      for (const it of accountMetrics.items) {
+        const idUpper = it.itemId.toUpperCase();
+        itemByIdUpper.set(idUpper, it);
+        itemMetaById.set(idUpper, {
+          itemId: it.itemId,
+          titulo: it.titulo,
+          sku: it.sellerSku || '',
+          thumbnail: it.thumbnail || '',
+          url: it.url,
+          preco: it.preco,
+        });
+      }
+
+      const claimsRes = await fetchMlOpenClaimsForSeller({
+        accessToken,
+        sellerId,
+        itemMetaById,
+      });
+      if (claimsRes.errorMessage) {
+        avisosPermissao.push(`[${nomeConta}] ${claimsRes.errorMessage}`);
+      }
+
+      // 1) Anúncios: Ruptura (< 7 dias) e Sem Custo com vendas ativas nos últimos 30d
+      for (const it of accountMetrics.items) {
+        const vendas30d = Math.max(0, Math.round(Number(it.janelas?.d30?.unidades) || 0));
+        const faturamento30d = Math.max(0, Number(it.janelas?.d30?.faturamento) || 0);
+        const isActive = String(it.status || '').toLowerCase() === 'active';
+
+        const costEcon = resolveListingRealCostEconomics({
+          precoVenda: it.preco,
+          sellerSku: it.sellerSku,
+          itemId: it.itemId,
+          contaId: acc.contaId,
+          titulo: it.titulo,
+          listingTypeId: it.listingTypeId,
+          catalogListing: it.catalogo,
+          inventoryItems,
+          upsellerSkuMap,
+          skuMapRelationships,
+        });
+
+        // 1a) Evitar Ruptura (< 7 dias)
+        if (isActive && vendas30d > 0) {
+          const coverage = calculateStockCoverageStats({
+            estoqueDisponivel: it.estoqueAtual,
+            vendas30d,
+            hasSalesData: true,
+          });
+          if (coverage.alertaCobertura === 'urgente' && coverage.diasCobertura !== null) {
+            const diasSemEstoque = Math.max(0, 30 - coverage.diasCobertura);
+            const receitaEmRiscoRs = Number(
+              (coverage.giroDiarioReal * diasSemEstoque * it.preco).toFixed(2)
+            );
+            evitarRuptura.push({
+              id: `ruptura::${acc.contaId}::${it.itemId}`,
+              categoria: 'evitar_ruptura',
+              categoriaLabel: 'Evitar Ruptura (< 7 dias)',
+              prioridade: 2,
+              contaId: acc.contaId,
+              nomeConta,
+              itemId: it.itemId,
+              sku: it.sellerSku || '',
+              titulo: it.titulo,
+              thumbnail: it.thumbnail || '',
+              url: it.url,
+              subtipo: 'ruptura_estoque',
+              impactoFinanceiroRs: receitaEmRiscoRs,
+              resumoAcao: `Estoque (${it.estoqueAtual} un.) dura ${coverage.diasCobertura} dia(s) no ritmo de ${coverage.giroDiarioReal} un./dia.`,
+              acaoRecomendada: `Repor ${coverage.sugestaoRecompra30d} unidade(s) para cobrir 30 dias de vendas reais.`,
+              detalhes: {
+                estoqueAtual: it.estoqueAtual,
+                vendas30d,
+                giroDiarioReal: coverage.giroDiarioReal,
+                diasCobertura: coverage.diasCobertura,
+                sugestaoRecompra30d: coverage.sugestaoRecompra30d,
+                precoAtual: it.preco,
+                faturamento30d,
+              },
+            });
+          }
+        }
+
+        // 1b) Atenção Pós-Venda: Anúncio com vendas ativas sem custo cadastrado
+        if (vendas30d > 0 && costEcon.status_custo === 'Sem Custo') {
+          atencaoPosVenda.push({
+            id: `sem_custo::${acc.contaId}::${it.itemId}`,
+            categoria: 'atencao_pos_venda',
+            categoriaLabel: 'Atenção Pós-Venda',
+            prioridade: 3,
+            contaId: acc.contaId,
+            nomeConta,
+            itemId: it.itemId,
+            sku: it.sellerSku || '',
+            titulo: it.titulo,
+            thumbnail: it.thumbnail || '',
+            url: it.url,
+            subtipo: 'sem_custo_com_venda',
+            impactoFinanceiroRs: Number(faturamento30d.toFixed(2)),
+            resumoAcao: `${vendas30d} venda(s) em 30 dias (${formatBrl(faturamento30d)}) sem custo real do UpSeller vinculado.`,
+            acaoRecomendada: 'Vincular SKU no Mapeamento de Estoque para calcular lucro líquido e margem real.',
+            detalhes: {
+              vendas30d,
+              faturamento30d,
+              precoAtual: it.preco,
+              estoqueAtual: it.estoqueAtual,
+            },
+          });
+        }
+      }
+
+      // 2) Atenção Pós-Venda: Reclamações / mediações abertas
+      for (const cl of claimsRes.claims) {
+        atencaoPosVenda.push({
+          id: `claim::${acc.contaId}::${cl.claimId}`,
+          categoria: 'atencao_pos_venda',
+          categoriaLabel: 'Atenção Pós-Venda',
+          prioridade: 3,
+          contaId: acc.contaId,
+          nomeConta,
+          itemId: cl.itemId,
+          sku: cl.sku,
+          titulo: cl.titulo,
+          thumbnail: cl.thumbnail,
+          url: cl.url,
+          subtipo: 'reclamacao_aberta',
+          impactoFinanceiroRs: Number(Math.max(0, cl.precoItem).toFixed(2)),
+          resumoAcao: `Reclamação #${cl.claimId} aberta (${cl.stage || cl.tipo}).`,
+          acaoRecomendada: 'Responder o comprador imediatamente para proteger o termômetro de reputação.',
+          detalhes: {
+            claimId: cl.claimId,
+            orderId: cl.orderId,
+            stage: cl.stage,
+            tipo: cl.tipo,
+            reasonId: cl.reasonId,
+            dateCreated: cl.dateCreated,
+          },
+        });
+      }
+
+      // 3) Estancar Prejuízo: Campanhas de Product Ads
+      if (adsData && adsData.adsEntries.length > 0) {
+        for (const adEntry of adsData.adsEntries) {
+          const idUpper = adEntry.itemId.toUpperCase();
+          const item = itemByIdUpper.get(idUpper);
+          const itemTitle = item?.titulo || adEntry.title || idUpper;
+          const itemPrice = item?.preco || (adEntry.units > 0 ? adEntry.revenue / adEntry.units : 0);
+          const itemSku = item?.sellerSku || '';
+          const itemThumb = item?.thumbnail || adEntry.thumbnail || '';
+          const itemUrl = item?.url || resolveMlOfficialPermalink('', idUpper);
+          const vendas30d = item ? Math.max(0, Number(item.janelas?.d30?.unidades) || 0) : adEntry.units;
+          const fat30d = item ? Math.max(0, Number(item.janelas?.d30?.faturamento) || 0) : adEntry.revenue;
+
+          if (adEntry.spend > 0 && adEntry.units === 0) {
+            estancarPrejuizo.push({
+              id: `ads_sem_venda::${acc.contaId}::${adEntry.campaignId}::${idUpper}`,
+              categoria: 'estancar_prejuizo',
+              categoriaLabel: 'Estancar Prejuízo',
+              prioridade: 1,
+              contaId: acc.contaId,
+              nomeConta,
+              itemId: idUpper,
+              sku: itemSku,
+              titulo: itemTitle,
+              thumbnail: itemThumb,
+              url: itemUrl,
+              subtipo: 'ads_prejuizo',
+              impactoFinanceiroRs: Number(adEntry.spend.toFixed(2)),
+              resumoAcao: `Ads gastou ${formatBrl(adEntry.spend)} nos últimos 30 dias com 0 vendas atribuídas (${adEntry.clicks} cliques).`,
+              acaoRecomendada: 'Pausar ou retirar o anúncio da campanha de Ads até revisar preço, foto ou título.',
+              detalhes: {
+                campaignId: adEntry.campaignId,
+                campaignName: adEntry.campaignName,
+                gastoAds: adEntry.spend,
+                receitaAds: adEntry.revenue,
+                unidadesAds: adEntry.units,
+                cliques: adEntry.clicks,
+                roas: adEntry.roas,
+              },
+            });
+            continue;
+          }
+
+          if (itemPrice <= 0) continue;
+          const costEcon = resolveListingRealCostEconomics({
+            precoVenda: itemPrice,
+            sellerSku: itemSku,
+            itemId: idUpper,
+            contaId: acc.contaId,
+            titulo: itemTitle,
+            listingTypeId: item?.listingTypeId,
+            catalogListing: item?.catalogo,
+            inventoryItems,
+            upsellerSkuMap,
+            skuMapRelationships,
+          });
+          if (costEcon.status_custo === 'Sem Custo') continue;
+
+          const expenseAlloc = calculateOperationalExpenseAllocation({
+            totalGastosMensais: accountMonthlyExpenses,
+            faturamentoConta30d: contaFaturamento30d,
+            faturamentoItem30d: fat30d,
+            unidadesItem30d: vendas30d,
+            precoAtual: itemPrice,
+          });
+          const unitAdsCost =
+            adEntry.units > 0 ? adEntry.spend / adEntry.units : 0;
+          const evalReal = evaluateRealProfitWithOperationalExpenses({
+            precoVenda: itemPrice,
+            econ: costEcon,
+            gastoOperacionalUnitario: expenseAlloc.gastoUnitarioRateado + unitAdsCost,
+            profitTarget,
+          });
+
+          if (
+            evalReal.lucroLiquidoReal !== null &&
+            (evalReal.lucroLiquidoReal < 0 || evalReal.emPrejuizo)
+          ) {
+            const unitsRef = Math.max(1, adEntry.units);
+            const targetUnitProfit =
+              profitTarget && profitTarget.valor > 0
+                ? profitTarget.tipo === 'pct'
+                  ? itemPrice * (profitTarget.valor / 100)
+                  : profitTarget.valor
+                : 0;
+            const gapUnit = Math.max(
+              evalReal.lucroLiquidoReal < 0 ? Math.abs(evalReal.lucroLiquidoReal) : 0,
+              Math.max(0, targetUnitProfit - evalReal.lucroLiquidoReal)
+            );
+            const impacto = Number((gapUnit * unitsRef).toFixed(2));
+            estancarPrejuizo.push({
+              id: `ads_margem::${acc.contaId}::${adEntry.campaignId}::${idUpper}`,
+              categoria: 'estancar_prejuizo',
+              categoriaLabel: 'Estancar Prejuízo',
+              prioridade: 1,
+              contaId: acc.contaId,
+              nomeConta,
+              itemId: idUpper,
+              sku: itemSku,
+              titulo: itemTitle,
+              thumbnail: itemThumb,
+              url: itemUrl,
+              subtipo: 'ads_prejuizo',
+              impactoFinanceiroRs: impacto,
+              resumoAcao:
+                evalReal.lucroLiquidoReal < 0
+                  ? `Prejuízo líquido de ${formatBrl(Math.abs(evalReal.lucroLiquidoReal))}/un. após Ads (gasto ${formatBrl(adEntry.spend)}).`
+                  : `Lucro líquido após Ads (${formatBrl(evalReal.lucroLiquidoReal)}/un.) abaixo da Meta (${evalReal.metaLucroLabel}).`,
+              acaoRecomendada: 'Reduzir investimento em Ads, ajustar ACOS alvo ou subir preço de venda.',
+              detalhes: {
+                campaignId: adEntry.campaignId,
+                campaignName: adEntry.campaignName,
+                gastoAds: adEntry.spend,
+                receitaAds: adEntry.revenue,
+                unidadesAds: adEntry.units,
+                lucroUnitarioComAds: evalReal.lucroLiquidoReal,
+                margemComAdsPct: evalReal.margemRealPct,
+                metaLucroLabel: evalReal.metaLucroLabel,
+                precoIdeal: evalReal.precoIdeal,
+              },
+            });
+          }
+        }
+      }
+
+      // 4) Promoções ativas em prejuízo/abaixo da meta + Promoções elegíveis lucrativas
+      const promoEntries: Array<{
+        itemId: string;
+        rawPromo: Record<string, unknown>;
+      }> = [];
+      const activeIdsForPromo = accountMetrics.items
+        .filter((it) => String(it.status || '').toLowerCase() === 'active')
+        .map((it) => it.itemId.toUpperCase())
+        .slice(0, 120);
+
+      for (let i = 0; i < activeIdsForPromo.length; i += 10) {
+        const chunkIds = activeIdsForPromo.slice(i, i + 10);
+        const batchPromos = await Promise.all(
+          chunkIds.map((id) => fetchMlItemPromotionsRaw(accessToken, id))
+        );
+        for (let j = 0; j < chunkIds.length; j += 1) {
+          const id = chunkIds[j];
+          const resP = batchPromos[j];
+          if (resP.permissionDenied && !promoCampaignsRes.permissionDenied) {
+            avisosPermissao.push(`[${nomeConta}] ${ML_PROMOTIONS_PERMISSION_WARNING}`);
+          }
+          for (const rawPromo of resP.items) {
+            promoEntries.push({ itemId: id, rawPromo });
+          }
+        }
+      }
+
+      const seenPromoAction = new Set<string>();
+      for (const { itemId, rawPromo } of promoEntries) {
+        const normalizedStatus = normalizeMlPromotionStatus(rawPromo.status);
+        if (!normalizedStatus) continue;
+        const promoId = String(rawPromo.id || rawPromo.__campaignId || '').trim();
+        const promoNome = String(
+          rawPromo.name ||
+            rawPromo.__campaignName ||
+            rawPromo.type ||
+            (normalizedStatus === 'started' ? 'Promoção Ativa' : 'Promoção Elegível')
+        ).trim();
+        const dedupeKey = `${acc.contaId}::${itemId}::${promoId || promoNome}`;
+        if (seenPromoAction.has(dedupeKey)) continue;
+        seenPromoAction.add(dedupeKey);
+
+        const item = itemByIdUpper.get(itemId);
+        if (!item) continue;
+        const priced = extractMlPromotionPriceAndDiscount({
+          rawPromo,
+          fallbackPrice: item.preco,
+          fallbackOriginalPrice: item.originalPrice,
+        });
+        if (priced.dealPrice <= 0) continue;
+
+        const promoEcon = resolveListingRealCostEconomics({
+          precoVenda: priced.dealPrice,
+          sellerSku: item.sellerSku,
+          itemId: item.itemId,
+          contaId: acc.contaId,
+          titulo: item.titulo,
+          listingTypeId: item.listingTypeId,
+          catalogListing: item.catalogo,
+          inventoryItems,
+          upsellerSkuMap,
+          skuMapRelationships,
+        });
+        if (promoEcon.status_custo === 'Sem Custo') continue;
+
+        const vendas30d = Math.max(0, Number(item.janelas?.d30?.unidades) || 0);
+        const fat30d = Math.max(0, Number(item.janelas?.d30?.faturamento) || 0);
+        const expenseAlloc = calculateOperationalExpenseAllocation({
+          totalGastosMensais: accountMonthlyExpenses,
+          faturamentoConta30d: contaFaturamento30d,
+          faturamentoItem30d: fat30d,
+          unidadesItem30d: vendas30d,
+          precoAtual: priced.dealPrice,
+        });
+        const promoEval = evaluateRealProfitWithOperationalExpenses({
+          precoVenda: priced.dealPrice,
+          econ: promoEcon,
+          gastoOperacionalUnitario: expenseAlloc.gastoUnitarioRateado,
+          profitTarget,
+        });
+        if (promoEval.lucroLiquidoReal === null) continue;
+
+        const unitsRef = Math.max(1, vendas30d);
+
+        if (
+          normalizedStatus === 'started' &&
+          (promoEval.lucroLiquidoReal < 0 || promoEval.emPrejuizo)
+        ) {
+          const targetUnitProfit =
+            profitTarget && profitTarget.valor > 0
+              ? profitTarget.tipo === 'pct'
+                ? priced.dealPrice * (profitTarget.valor / 100)
+                : profitTarget.valor
+              : 0;
+          const gapUnit = Math.max(
+            promoEval.lucroLiquidoReal < 0 ? Math.abs(promoEval.lucroLiquidoReal) : 0,
+            Math.max(0, targetUnitProfit - promoEval.lucroLiquidoReal)
+          );
+          estancarPrejuizo.push({
+            id: `promo_loss::${acc.contaId}::${item.itemId}::${promoId || promoNome}`,
+            categoria: 'estancar_prejuizo',
+            categoriaLabel: 'Estancar Prejuízo',
+            prioridade: 1,
+            contaId: acc.contaId,
+            nomeConta,
+            itemId: item.itemId,
+            sku: item.sellerSku || '',
+            titulo: item.titulo,
+            thumbnail: item.thumbnail || '',
+            url: item.url,
+            subtipo: 'promocao_prejuizo',
+            impactoFinanceiroRs: Number((gapUnit * unitsRef).toFixed(2)),
+            resumoAcao:
+              promoEval.lucroLiquidoReal < 0
+                ? `Promoção "${promoNome}" (${formatBrl(priced.dealPrice)}) gera prejuízo de ${formatBrl(Math.abs(promoEval.lucroLiquidoReal))}/un.`
+                : `Promoção "${promoNome}" (${formatBrl(priced.dealPrice)}) lucra ${formatBrl(promoEval.lucroLiquidoReal)}/un., abaixo da Meta (${promoEval.metaLucroLabel}).`,
+            acaoRecomendada: 'Sair da promoção ou ajustar o preço promocional para atingir o Preço Ideal.',
+            detalhes: {
+              promocaoId: promoId,
+              promocaoNome: promoNome,
+              precoPromocional: priced.dealPrice,
+              precoOriginal: priced.originalPrice,
+              descontoPct: priced.descontoPct,
+              lucroLiquidoReal: promoEval.lucroLiquidoReal,
+              margemRealPct: promoEval.margemRealPct,
+              metaLucroLabel: promoEval.metaLucroLabel,
+              precoIdeal: promoEval.precoIdeal,
+              vendas30d,
+            },
+          });
+        } else if (
+          normalizedStatus === 'candidate' &&
+          promoEval.lucroLiquidoReal > 0 &&
+          promoEval.atingeMeta
+        ) {
+          oportunidadeLucro.push({
+            id: `promo_ok::${acc.contaId}::${item.itemId}::${promoId || promoNome}`,
+            categoria: 'oportunidade_lucro',
+            categoriaLabel: 'Oportunidade de Lucro (Promoção Válida)',
+            prioridade: 4,
+            contaId: acc.contaId,
+            nomeConta,
+            itemId: item.itemId,
+            sku: item.sellerSku || '',
+            titulo: item.titulo,
+            thumbnail: item.thumbnail || '',
+            url: item.url,
+            subtipo: 'promocao_elegivel',
+            impactoFinanceiroRs: Number(
+              (promoEval.lucroLiquidoReal * unitsRef).toFixed(2)
+            ),
+            resumoAcao: `Promoção elegível "${promoNome}" (${formatBrl(priced.dealPrice)}, -${priced.descontoPct}%) mantém lucro de ${formatBrl(promoEval.lucroLiquidoReal)}/un. (${promoEval.margemRealPct}%).`,
+            acaoRecomendada: 'Ativar promoção no painel do Mercado Livre para ganhar exposição com margem segura.',
+            detalhes: {
+              promocaoId: promoId,
+              promocaoNome: promoNome,
+              precoPromocional: priced.dealPrice,
+              precoOriginal: priced.originalPrice,
+              descontoPct: priced.descontoPct,
+              lucroLiquidoReal: promoEval.lucroLiquidoReal,
+              margemRealPct: promoEval.margemRealPct,
+              metaLucroLabel: promoEval.metaLucroLabel,
+              vendas30d,
+            },
+          });
+        }
+      }
+    }
+
+    const queue = buildDailyActionQueue({
+      estancarPrejuizo,
+      evitarRuptura,
+      oportunidadeLucro,
+      atencaoPosVenda,
+    });
+
+    const payload = {
+      ok: true,
+      hasConnectedOAuth: true,
+      origemDados: 'leitura_direta',
+      seloOrigem: '🟢 Leitura Direta',
+      cacheHit: false,
+      cacheTtlMinutos: 5,
+      atualizadoEmBr: getBrasiliaDateParts().dateTimeBr,
+      periodoReferencia: `${dateFrom} a ${dateTo}`,
+      metaLucro: profitTarget,
+      avisosPermissao: Array.from(new Set(avisosPermissao)),
+      ...queue,
+    };
+
+    setCachedMlPayload(cacheKey, payload);
+    res.status(200).json(payload);
+  } catch (err) {
+    res.status(502).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Falha ao montar fila diária de ações reais do Mercado Livre.',
+    });
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
@@ -26328,6 +27854,7 @@ async function startServer(): Promise<void> {
   app.get('/api/custos/mapeamento', requireAuthOrIntegrationToken, handleGetCustosMapeamento);
   app.post('/api/custos/mapear-automatico', requireAuthOrIntegrationToken, handleAutoMapCustosSku);
   app.post('/api/custos/vincular', requireAuthOrIntegrationToken, handleLinkCustoMl);
+  app.post('/api/custos/desvincular', requireAuthOrIntegrationToken, handleUnlinkCustoMl);
   app.delete('/api/custos/vincular', requireAuthOrIntegrationToken, handleUnlinkCustoMl);
   app.put('/api/custos/:sku', requireAuthOrIntegrationToken, handleUpdateCustoBySku);
   app.delete('/api/custos/:id', requireAuthOrIntegrationToken, handleDeleteCustos);
@@ -26414,6 +27941,16 @@ async function startServer(): Promise<void> {
   app.post('/api/ml/ads-analise-ia', requireAuthOrIntegrationToken, handleMlAdsAiAnalysis);
   app.get('/api/ml/pico-compradores', requireAuthOrIntegrationToken, handleMlBuyerPeak);
   app.get('/api/ml/radar', requireAuthOrIntegrationToken, handleMlDirectRadar);
+  app.get(
+    '/api/ml/reputacao-saude',
+    requireAuthOrIntegrationToken,
+    handleMlReputationHealth
+  );
+  app.get(
+    '/api/ml/acao-diaria',
+    requireAuthOrIntegrationToken,
+    handleMlDailyActionQueue
+  );
   app.get('/api/metas/lucro', requireAuth, handleGetProfitTarget);
   app.post('/api/metas/lucro', requireAuth, handleSetProfitTarget);
   app.put('/api/metas/lucro', requireAuth, handleSetProfitTarget);

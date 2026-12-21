@@ -3977,10 +3977,10 @@ test('rankUpSellerSuggestionsForMlListing ranks matching quantities, weights, an
     limit: 3,
   });
 
-  assert.ok(suggestions.length >= 2 && suggestions.length <= 3);
+  // Trava estrita: P24-FRANGO (qtd 24 != 54 e sabor) e P54-CORDEIRO (sabor cordeiro != carne) são bloqueados
+  assert.equal(suggestions.length, 1);
   assert.equal(suggestions[0].sku, 'P54-CARNE');
   assert.equal(suggestions[0].titulo, 'P54 Carne Molho 100g');
-  assert.ok(suggestions[0].score > suggestions[1].score);
 });
 
 test('matchMlListingWithUpSellerAndMap and resolveListingRealCostEconomics follow exact SKU -> SKU_Map_Relationship -> troca_manual -> top 3 suggestions', () => {
@@ -4973,11 +4973,122 @@ test('rankMlSuggestionsForUpSellerItem prioriza SKU exato e semelhança de títu
     limit: 3,
   });
 
-  assert.equal(suggestions.length, 3);
+  // Trava estrita: MLB1003 (Frango != Carne) e MLB1001 (15kg != 85g) são excluídos
+  assert.equal(suggestions.length, 2);
   assert.equal(suggestions[0].mlbId, 'MLB1004');
   assert.equal(suggestions[0].score, 99);
   assert.equal(suggestions[1].mlbId, 'MLB1002');
-  assert.ok(suggestions[1].score > suggestions[2].score);
+  assert.ok(suggestions[0].score >= suggestions[1].score);
+});
+
+test('evaluateCriticalTitleCompatibility bloqueia divergências de gramatura (110g/45g/180g), quantidade (10/7/24) e sabor', async () => {
+  const {
+    evaluateCriticalTitleCompatibility,
+    rankMlSuggestionsForUpSellerItem,
+    matchMlListingWithUpSellerAndMap,
+  } = await import('./ecommerceLogic.js');
+
+  // 110g != 45g != 180g
+  const diffWeight1 = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Biscoito Natural Dog 110g',
+    mlTitle: 'Biscoito Natural Dog 45g',
+  });
+  assert.equal(diffWeight1.compatible, false);
+  assert.equal(diffWeight1.weightStatus, 'conflict');
+
+  const diffWeight2 = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Biscoito Natural Dog 110g',
+    mlTitle: 'Biscoito Natural Dog 180g',
+  });
+  assert.equal(diffWeight2.compatible, false);
+  assert.equal(diffWeight2.weightStatus, 'conflict');
+
+  // 1,5kg === 1500g
+  const sameWeightEquiv = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Ração Golden 1,5kg Carne',
+    mlTitle: 'Ração Golden Carne 1500g',
+  });
+  assert.equal(sameWeightEquiv.compatible, true);
+  assert.equal(sameWeightEquiv.weightStatus, 'exact');
+  assert.equal(sameWeightEquiv.flavorStatus, 'exact');
+
+  // "Kit 110g" NÃO deve extrair quantidade 110
+  const kitWeightNoFalseQty = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Kit 110g Biscoito Carne',
+    mlTitle: 'Biscoito Carne 110g',
+  });
+  assert.equal(kitWeightNoFalseQty.compatible, true);
+  assert.deepEqual(kitWeightNoFalseQty.upQuantities, []);
+
+  // 10 != 7 != 24
+  const diffQty1 = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Kit 10 Ossinhos Bovino 110g',
+    mlTitle: 'Kit 7 Ossinhos Bovino 110g',
+  });
+  assert.equal(diffQty1.compatible, false);
+  assert.equal(diffQty1.quantityStatus, 'conflict');
+
+  const diffQty2 = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Kit 10 Ossinhos Bovino 110g',
+    mlTitle: 'Kit 24 Ossinhos Bovino 110g',
+  });
+  assert.equal(diffQty2.compatible, false);
+  assert.equal(diffQty2.quantityStatus, 'conflict');
+
+  // Sabor divergente
+  const diffFlavor = evaluateCriticalTitleCompatibility({
+    upSellerTitle: 'Petisco Palito Carne 110g',
+    mlTitle: 'Petisco Palito Frango 110g',
+  });
+  assert.equal(diffFlavor.compatible, false);
+  assert.equal(diffFlavor.flavorStatus, 'conflict');
+
+  // Sugestões e auto-vínculo por SKU exato bloqueiam gramatura divergente
+  const ranked = rankMlSuggestionsForUpSellerItem({
+    upSellerSku: 'BISC-110',
+    upSellerTitle: 'Biscoito Dog Carne 110g Kit 10',
+    mlListings: [
+      { mlbId: 'MLB-45G', contaId: 'c1', titulo: 'Biscoito Dog Carne 45g Kit 10', sellerSku: 'BISC-110' },
+      { mlbId: 'MLB-180G', contaId: 'c1', titulo: 'Biscoito Dog Carne 180g Kit 10', sellerSku: 'OUTRO' },
+      { mlbId: 'MLB-7UN', contaId: 'c1', titulo: 'Biscoito Dog Carne 110g Kit 7', sellerSku: 'OUTRO2' },
+      { mlbId: 'MLB-FRANGO', contaId: 'c1', titulo: 'Biscoito Dog Frango 110g Kit 10', sellerSku: 'OUTRO3' },
+      { mlbId: 'MLB-OK', contaId: 'c1', titulo: 'Biscoito Dog Carne 110g 10 unidades', sellerSku: 'OUTRO4' },
+    ],
+    limit: 3,
+  });
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].mlbId, 'MLB-OK');
+
+  const blockedExactSku = matchMlListingWithUpSellerAndMap({
+    contaId: 'c1',
+    itemId: 'MLB-45G',
+    sellerSku: 'BISC-110',
+    mlTitle: 'Biscoito Dog Carne 45g Kit 10',
+    upSellerItems: [
+      {
+        id: '1',
+        usuario: 'PlacePet',
+        contaId: 'c1',
+        sku: 'BISC-110',
+        titulo: 'Biscoito Dog Carne 110g Kit 10',
+        categoria: 'Ração',
+        marketplace: 'Mercado Livre',
+        estoqueAtual: 20,
+        custoCompra: 19.9,
+        statusCusto: 'Com Custo',
+        pesoKg: 0.11,
+        impostoPct: 6,
+        precoVendaAtual: 0,
+        url: '',
+        imagem: '',
+        atualizadoEmBr: '21/12/2026 06:00',
+      },
+    ],
+    skuMapRelationships: [],
+  });
+  assert.equal(blockedExactSku.vinculado, false);
+  assert.equal(blockedExactSku.tipoVinculo, 'sem_vinculo');
+  assert.ok((blockedExactSku.conflitoAutoBloqueado || []).length > 0);
 });
 
 test('buildStrictDailyOrderSeries mantém zero estrito em dias sem pedidos reais e soma literal sem estimativas', async () => {
@@ -5035,4 +5146,278 @@ test('buildStrictDailyOrderSeries mantém zero estrito em dias sem pedidos reais
   assert.equal(emptyResult.totals.pedidos, 0);
   assert.equal(emptyResult.totals.ticketMedio, 0);
 });
+
+test('rankUpSellerSuggestionsForMlListing bloqueia medicamento para cobertor e matchesMultiWordNormalizedSearch ignora acentos e ordem', async () => {
+  const {
+    matchesMultiWordNormalizedSearch,
+    rankUpSellerSuggestionsForMlListing,
+  } = await import('./ecommerceLogic.js');
+
+  const suggestions = rankUpSellerSuggestionsForMlListing({
+    mlTitle: 'Cobertor Manta Soft Pet Cães e Gatos 100g 1 unidade',
+    upSellerItems: [
+      {
+        id: 'med-1',
+        usuario: 'PlacePet',
+        contaId: 'c1',
+        sku: 'MED-ANTIPULGAS',
+        titulo: 'Medicamento Antipulgas Cães e Gatos 100g 1 unidade',
+        categoria: 'Tapete Higiênico',
+        marketplace: 'Mercado Livre',
+        estoqueAtual: 10,
+        custoCompra: 89.9,
+        statusCusto: 'Com Custo',
+        pesoKg: 0.1,
+        impostoPct: 6,
+        precoVendaAtual: 0,
+        url: '',
+        imagem: '',
+        atualizadoEmBr: '21/12/2026 06:55',
+      },
+      {
+        id: 'manta-1',
+        usuario: 'PlacePet',
+        contaId: 'c1',
+        sku: 'MANTA-SOFT-AZ',
+        titulo: 'Manta Microfibra Pet Cães e Gatos Azul 100g 1 unidade',
+        categoria: 'Tapete Higiênico',
+        marketplace: 'Mercado Livre',
+        estoqueAtual: 25,
+        custoCompra: 24.5,
+        statusCusto: 'Com Custo',
+        pesoKg: 0.1,
+        impostoPct: 6,
+        precoVendaAtual: 0,
+        url: '',
+        imagem: '',
+        atualizadoEmBr: '21/12/2026 06:55',
+      },
+    ],
+    limit: 3,
+  });
+
+  // Medicamento compartilha apenas "caes", "gatos", "pet", "100g", "1 unidade" -> deve ser bloqueado!
+  assert.equal(suggestions.length, 1);
+  assert.equal(suggestions[0].sku, 'MANTA-SOFT-AZ');
+
+  // Busca sem acentos, case-insensitive e fora de ordem
+  assert.equal(
+    matchesMultiWordNormalizedSearch('Ração Golden Cães Carne 15kg', 'racao carne'),
+    true
+  );
+  assert.equal(
+    matchesMultiWordNormalizedSearch('Cobertor Manta Soft Pet Azul', 'manta'),
+    true
+  );
+  assert.equal(
+    matchesMultiWordNormalizedSearch('Cobertor Manta Soft Pet Azul', 'azul cobertor'),
+    true
+  );
+  assert.equal(
+    matchesMultiWordNormalizedSearch('Medicamento Antipulgas Cães', 'cobertor'),
+    false
+  );
+});
+
+test('computeMlReputationSafety calcula margem de segurança exata do termômetro verde e aggregateClaimsBySku identifica concentração', async () => {
+  const { computeMlReputationSafety, aggregateClaimsBySku } = await import(
+    './ecommerceLogic'
+  );
+
+  const result = computeMlReputationSafety({
+    level_id: '5_green',
+    power_seller_status: 'platinum',
+    transactions: { completed: 1200 },
+    metrics: {
+      sales: { period: '60 days', completed: 500 },
+      claims: { period: '60 days', rate: 0.014, value: 7 },
+      delayed_handling_time: { period: '60 days', rate: 0.04, value: 20 },
+      cancellations: { period: '60 days', rate: 0.006, value: 3 },
+    },
+  });
+
+  assert.equal(result.levelId, '5_green');
+  assert.equal(result.powerSellerStatus, 'platinum');
+  assert.equal(result.salesWindowCompleted, 500);
+  // 500 * 2% = 10 reclamações máx no verde; 10 - 7 = 3 restantes
+  assert.equal(result.metrics.claims.limiteMaximoVerde, 10);
+  assert.equal(result.metrics.claims.faltamParaAlertaVerde, 3);
+  assert.equal(result.metrics.claims.emAlertaVerde, false);
+  // 500 * 10% = 50 atrasos máx no verde; 50 - 20 = 30 restantes
+  assert.equal(result.metrics.delayed_handling_time.limiteMaximoVerde, 50);
+  assert.equal(result.metrics.delayed_handling_time.faltamParaAlertaVerde, 30);
+  // 500 * 1.5% = 7 cancelamentos máx no verde; 7 - 3 = 4 restantes
+  assert.equal(result.metrics.cancellations.limiteMaximoVerde, 7);
+  assert.equal(result.metrics.cancellations.faltamParaAlertaVerde, 4);
+  assert.equal(result.menorMargem?.key, 'claims');
+  assert.equal(result.menorMargem?.faltamParaAlertaVerde, 3);
+
+  // Sem vendas na janela: não inventa margem fictícia
+  const emptyRep = computeMlReputationSafety({
+    level_id: null,
+    transactions: { completed: 0 },
+    metrics: { sales: { completed: 0 } },
+  });
+  assert.equal(emptyRep.overallStatus, 'sem_dados');
+  assert.equal(emptyRep.metrics.claims.faltamParaAlertaVerde, null);
+
+  // Concentração por SKU
+  const grouped = aggregateClaimsBySku([
+    { claimId: '1', itemId: 'MLB100', sku: 'SKU-A', titulo: 'Produto A' },
+    { claimId: '2', itemId: 'MLB100', sku: 'sku-a', titulo: 'Produto A' },
+    { claimId: '3', itemId: 'MLB200', sku: 'SKU-B', titulo: 'Produto B' },
+  ]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].sku, 'SKU-A');
+  assert.equal(grouped[0].totalReclamacoes, 2);
+  assert.equal(grouped[0].concentrado, true);
+  assert.equal(grouped[1].concentrado, false);
+});
+
+test('buildDailyActionQueue ordena as 4 categorias e filaPriorizada por impacto financeiro real decrescente', async () => {
+  const { buildDailyActionQueue } = await import('./ecommerceLogic');
+
+  const queue = buildDailyActionQueue({
+    estancarPrejuizo: [
+      {
+        id: 'loss-1',
+        categoria: 'estancar_prejuizo',
+        categoriaLabel: 'Estancar Prejuízo',
+        prioridade: 1,
+        contaId: 'c1',
+        nomeConta: 'Loja A',
+        itemId: 'MLB1',
+        sku: 'SKU-1',
+        titulo: 'Item Prejuízo Ads',
+        thumbnail: '',
+        url: '',
+        subtipo: 'ads_prejuizo',
+        impactoFinanceiroRs: 420.5,
+        resumoAcao: 'Gasto sem venda',
+        acaoRecomendada: 'Pausar',
+        detalhes: {},
+      },
+    ],
+    evitarRuptura: [
+      {
+        id: 'rup-1',
+        categoria: 'evitar_ruptura',
+        categoriaLabel: 'Evitar Ruptura (< 7 dias)',
+        prioridade: 2,
+        contaId: 'c1',
+        nomeConta: 'Loja A',
+        itemId: 'MLB2',
+        sku: 'SKU-2',
+        titulo: 'Item Ruptura',
+        thumbnail: '',
+        url: '',
+        subtipo: 'ruptura_estoque',
+        impactoFinanceiroRs: 890,
+        resumoAcao: 'Acaba em 3 dias',
+        acaoRecomendada: 'Repor 60 un.',
+        detalhes: { sugestaoRecompra30d: 60 },
+      },
+    ],
+    oportunidadeLucro: [
+      {
+        id: 'opp-1',
+        categoria: 'oportunidade_lucro',
+        categoriaLabel: 'Oportunidade de Lucro (Promoção Válida)',
+        prioridade: 4,
+        contaId: 'c1',
+        nomeConta: 'Loja A',
+        itemId: 'MLB3',
+        sku: 'SKU-3',
+        titulo: 'Item Promoção Elegível',
+        thumbnail: '',
+        url: '',
+        subtipo: 'promocao_elegivel',
+        impactoFinanceiroRs: 180.25,
+        resumoAcao: 'Lucro acima da meta',
+        acaoRecomendada: 'Ativar promoção',
+        detalhes: {},
+      },
+    ],
+    atencaoPosVenda: [
+      {
+        id: 'pv-1',
+        categoria: 'atencao_pos_venda',
+        categoriaLabel: 'Atenção Pós-Venda',
+        prioridade: 3,
+        contaId: 'c1',
+        nomeConta: 'Loja A',
+        itemId: 'MLB4',
+        sku: 'SKU-4',
+        titulo: 'Item Reclamação',
+        thumbnail: '',
+        url: '',
+        subtipo: 'reclamacao_aberta',
+        impactoFinanceiroRs: 120,
+        resumoAcao: 'Reclamação aberta',
+        acaoRecomendada: 'Responder comprador',
+        detalhes: {},
+      },
+    ],
+  });
+
+  assert.equal(queue.resumo.totalAcoes, 4);
+  assert.equal(queue.resumo.estancarPrejuizoCount, 1);
+  assert.equal(queue.resumo.evitarRupturaCount, 1);
+  assert.equal(queue.resumo.oportunidadeLucroCount, 1);
+  assert.equal(queue.resumo.atencaoPosVendaCount, 1);
+  assert.equal(queue.resumo.impactoTotalFinanceiroRs, 1610.75);
+  assert.deepEqual(
+    queue.filaPriorizada.map((i) => i.id),
+    ['rup-1', 'loss-1', 'opp-1', 'pv-1']
+  );
+});
+
+test('dailyMessages possui 40+ frases curadas e rotaciona por America/Sao_Paulo com offset seguro', async () => {
+  const {
+    DAILY_MESSAGES,
+    EXECUTIVE_GREETINGS,
+    getBrasiliaDayOfYear,
+    getDailyGreeting,
+    getDailyMessageByOffset,
+  } = await import('./dailyMessages');
+
+  assert.ok(DAILY_MESSAGES.length >= 40);
+  assert.ok(EXECUTIVE_GREETINGS.includes('Bem-vindo, Mestre.'));
+  assert.ok(
+    EXECUTIVE_GREETINGS.includes('Pronto para dominar os números, Mestre.')
+  );
+  const refs = new Set(DAILY_MESSAGES.map((m) => m.referencia));
+  for (const requiredRef of [
+    'Salmos 1:3',
+    'Salmos 20:4',
+    'Salmos 37:5',
+    'Salmos 90:17',
+    'Salmos 118:25',
+    'Provérbios 16:3',
+    'Josué 1:9',
+  ]) {
+    assert.ok(refs.has(requiredRef), `Referência obrigatória ausente: ${requiredRef}`);
+  }
+  assert.ok(
+    DAILY_MESSAGES.some((m) =>
+      m.mentalidade.includes('Seja implacável nos resultados e imparável nos ganhos.')
+    )
+  );
+
+  // Virada de ano em UTC (2027-01-01T01:00:00Z ainda é 2026-12-31 22:00 em Brasília -> dia 365)
+  const brNewYearEve = new Date('2027-01-01T01:00:00Z');
+  assert.equal(getBrasiliaDayOfYear(brNewYearEve), 365);
+
+  const g = getDailyGreeting(brNewYearEve);
+  assert.ok(EXECUTIVE_GREETINGS.includes(g));
+
+  const d1 = getDailyMessageByOffset(0, brNewYearEve);
+  const d2 = getDailyMessageByOffset(1, brNewYearEve);
+  const wrapped = getDailyMessageByOffset(DAILY_MESSAGES.length, brNewYearEve);
+  assert.notEqual(d1.id, d2.id);
+  assert.equal(d1.id, wrapped.id);
+});
+
+
+
 

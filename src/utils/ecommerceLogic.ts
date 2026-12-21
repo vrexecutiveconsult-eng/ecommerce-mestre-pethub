@@ -11065,6 +11065,20 @@ export function resolveListingRealCostEconomics(params: {
 
   let matchedInv: InventoryCostItem | undefined;
 
+  const mlTitleClean = stripCatalogPrefixFromTitle(params.titulo || '');
+  const isCompatibleAutoMatch = (inv: InventoryCostItem | undefined): boolean => {
+    if (!inv) return false;
+    const invTitleClean = stripCatalogPrefixFromTitle(inv.titulo || '');
+    if (!mlTitleClean || !invTitleClean) return true;
+    const compat = evaluateCriticalTitleCompatibility({
+      upSellerTitle: invTitleClean,
+      upSellerSku: inv.sku || '',
+      mlTitle: mlTitleClean,
+      mlSku: params.sellerSku || '',
+    });
+    return compat.compatible;
+  };
+
   // Se o usuário trocou manualmente o vínculo para este MLB_ID, aplica a troca explícita primeiro
   if (
     matchingManualRel &&
@@ -11073,14 +11087,21 @@ export function resolveListingRealCostEconomics(params: {
     matchedInv = findInvBySkuPreferConta(normalizeSkuKey(matchingManualRel.skuUpSeller));
   }
 
-  // 1) Primeiro por SKU exato (case-insensitive / trim / espaços normalizados)
+  // 1) Primeiro por SKU exato (case-insensitive / trim / espaços normalizados), com trava de medidas/sabor
   if (!matchedInv && sellerSkuNorm) {
-    matchedInv = findInvBySkuPreferConta(sellerSkuNorm);
+    const candidate = findInvBySkuPreferConta(sellerSkuNorm);
+    if (isCompatibleAutoMatch(candidate)) {
+      matchedInv = candidate;
+    }
   }
 
   // 2) Depois por vínculo manual salvo na aba SKU_Map_Relationship (Usuario, Conta_ID, MLB_ID, SKU_UpSeller)
   if (!matchedInv && matchingManualRel) {
-    matchedInv = findInvBySkuPreferConta(normalizeSkuKey(matchingManualRel.skuUpSeller));
+    const relType = String(matchingManualRel.tipoVinculo || '').trim().toLowerCase();
+    const candidate = findInvBySkuPreferConta(normalizeSkuKey(matchingManualRel.skuUpSeller));
+    if (relType === 'manual' || relType === 'troca_manual' || isCompatibleAutoMatch(candidate)) {
+      matchedInv = candidate;
+    }
   }
 
   // 3) Depois pelo Mapa_SKUs_UpSeller importado ou MLB direto na URL do item
@@ -11109,11 +11130,11 @@ export function resolveListingRealCostEconomics(params: {
         extractMlbItemIdFromUrl(inv.url || '') ||
         normalizeMlAdId(inv.sku || '') ||
         '';
-      if (invSku && candidateSkus.has(invSku)) {
+      if (invSku && candidateSkus.has(invSku) && isCompatibleAutoMatch(inv)) {
         matchedInv = inv;
         break;
       }
-      if (itemMlbUpper && invMlb && invMlb === itemMlbUpper) {
+      if (itemMlbUpper && invMlb && invMlb === itemMlbUpper && isCompatibleAutoMatch(inv)) {
         matchedInv = inv;
         break;
       }
@@ -12184,6 +12205,232 @@ const PT_SIMILARITY_STOPWORDS = new Set([
   'catalog',
 ]);
 
+const GENERIC_SUGGESTION_TOKENS = new Set([
+  'pet',
+  'pets',
+  'cao',
+  'caes',
+  'cachorro',
+  'cachorros',
+  'gato',
+  'gatos',
+  'felino',
+  'felinos',
+  'canino',
+  'caninos',
+  'animal',
+  'animais',
+  'adulto',
+  'adultos',
+  'filhote',
+  'filhotes',
+  'senior',
+  'porte',
+  'pequeno',
+  'pequena',
+  'medio',
+  'media',
+  'grande',
+  'gigante',
+  'mini',
+  'micro',
+  'raca',
+  'racas',
+  'todas',
+  'todos',
+  'toda',
+  'todo',
+  'tam',
+  'tamanho',
+  'tamanhos',
+  'cor',
+  'cores',
+  'azul',
+  'rosa',
+  'preto',
+  'preta',
+  'branco',
+  'branca',
+  'marrom',
+  'cinza',
+  'verde',
+  'bege',
+  'vermelho',
+  'vermelha',
+  'amarelo',
+  'amarela',
+  'roxo',
+  'roxa',
+  'lilas',
+  'dourado',
+  'prata',
+  'estampa',
+  'estampado',
+  'estampada',
+  'liso',
+  'lisa',
+  'premium',
+  'plus',
+  'pro',
+  'max',
+  'ultra',
+  'extra',
+  'linha',
+  'tipo',
+  'uso',
+  'dia',
+  'mais',
+  'alta',
+  'qualidade',
+  'melhor',
+  'top',
+  'casa',
+  'soft',
+  'comfort',
+  'conforto',
+  'macio',
+  'macia',
+  'natural',
+  'tradicional',
+  'classic',
+  'classico',
+  'especial',
+  'care',
+  'vet',
+  'med',
+  'box',
+  'pack',
+  'pote',
+  'lata',
+  'frasco',
+  'refil',
+  'sabor',
+  'sabores',
+  'pct',
+  'pcts',
+  'display',
+  'fardo',
+  'item',
+  'itens',
+  'peca',
+  'pecas',
+  'pcs',
+]);
+
+export function normalizeSearchText(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function matchesMultiWordNormalizedSearch(
+  haystack: string,
+  rawQuery: string
+): boolean {
+  const qNorm = normalizeSearchText(rawQuery);
+  if (!qNorm) return true;
+  const tokens = qNorm.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const hayNorm = normalizeSearchText(haystack);
+  return tokens.every((tk) => hayNorm.includes(tk));
+}
+
+const FLAVOR_CANONICAL_MAP: Record<string, string> = {
+  carne: 'carne',
+  carnes: 'carne',
+  bovino: 'carne',
+  bovina: 'carne',
+  frango: 'frango',
+  frangos: 'frango',
+  galinha: 'frango',
+  ave: 'frango',
+  aves: 'frango',
+  peixe: 'peixe',
+  peixes: 'peixe',
+  salmao: 'salmao',
+  cordeiro: 'cordeiro',
+  atum: 'atum',
+  peru: 'peru',
+  pato: 'pato',
+  figado: 'figado',
+  legume: 'legumes',
+  legumes: 'legumes',
+  vegetal: 'legumes',
+  vegetais: 'legumes',
+  sardinha: 'sardinha',
+  camarao: 'camarao',
+  bacon: 'bacon',
+  queijo: 'queijo',
+  churrasco: 'churrasco',
+  costela: 'costela',
+  picanha: 'picanha',
+  linguica: 'linguica',
+  javali: 'javali',
+  suino: 'suino',
+  suina: 'suino',
+  porco: 'suino',
+  vitela: 'vitela',
+  truta: 'truta',
+  bacalhau: 'bacalhau',
+  presunto: 'presunto',
+  salame: 'salame',
+  calabresa: 'calabresa',
+  morango: 'morango',
+  baunilha: 'baunilha',
+  chocolate: 'chocolate',
+  cacau: 'chocolate',
+  banana: 'banana',
+  menta: 'menta',
+  hortela: 'menta',
+  laranja: 'laranja',
+  limao: 'limao',
+  uva: 'uva',
+  cereja: 'cereja',
+  maca: 'maca',
+  mel: 'mel',
+  coco: 'coco',
+  maracuja: 'maracuja',
+  mamao: 'mamao',
+  amendoim: 'amendoim',
+  canela: 'canela',
+  gengibre: 'gengibre',
+  aveia: 'aveia',
+  cenoura: 'cenoura',
+  batata: 'batata',
+  espinafre: 'espinafre',
+  abobora: 'abobora',
+  misto: 'misto',
+  mistos: 'misto',
+  sortido: 'sortido',
+  sortidos: 'sortido',
+  mix: 'misto',
+  tradicional: 'tradicional',
+  peperoni: 'pepperoni',
+  pepperoni: 'pepperoni',
+  faisao: 'faisao',
+  coelho: 'coelho',
+  lombo: 'lombo',
+  leite: 'leite',
+  iogurte: 'iogurte',
+  cafe: 'cafe',
+  caramelo: 'caramelo',
+  framboesa: 'framboesa',
+  pessego: 'pessego',
+  abacaxi: 'abacaxi',
+  melancia: 'melancia',
+  eucalipto: 'eucalipto',
+  lavanda: 'lavanda',
+  camomila: 'camomila',
+  alecrim: 'alecrim',
+  citronela: 'citronela',
+  aloe: 'aloe',
+  bambu: 'bambu',
+  talco: 'talco',
+};
+
 interface ExtractedTitleSignals {
   normalizedText: string;
   tokens: string[];
@@ -12191,6 +12438,30 @@ interface ExtractedTitleSignals {
   bigrams: Set<string>;
   quantities: Set<number>;
   weightsCanonical: Set<string>;
+  flavors: Set<string>;
+}
+
+export interface CriticalTitleCompatibility {
+  compatible: boolean;
+  weightStatus: 'exact' | 'missing_both' | 'missing_one' | 'conflict';
+  quantityStatus: 'exact' | 'missing_both' | 'missing_one' | 'conflict';
+  flavorStatus: 'exact' | 'missing_both' | 'missing_one' | 'conflict';
+  upWeights: string[];
+  mlWeights: string[];
+  upQuantities: number[];
+  mlQuantities: number[];
+  upFlavors: string[];
+  mlFlavors: string[];
+  conflictReasons: string[];
+  matchReasons: string[];
+}
+
+function areSetsEqual<T>(a: Set<T>, b: Set<T>): boolean {
+  if (a.size !== b.size) return false;
+  for (const val of a) {
+    if (!b.has(val)) return false;
+  }
+  return true;
 }
 
 function extractTitleSimilaritySignals(
@@ -12208,15 +12479,23 @@ function extractTitleSimilaritySignals(
   const combined = `${cleanTitle} ${cleanSku}`.trim();
 
   const quantities = new Set<number>();
-  const qtyPatterns = [
-    /\b(\d{1,4})\s*(?:saches?|un|und|unid|unidades?|potes?|latas?|pacotes?|rolos?|tapetes?|folhas?|capsulas?|comprimidos?|doses?|frascos?|cx|caixas?)\b/gi,
-    /\b(?:kit|combo|pack|cx|caixa)\s*(?:c\/|com|de)?\s*(\d{1,4})\b/gi,
-    /\bc\/\s*(\d{1,4})\b/gi,
-    /\b[pk](?:it)?[-_]?(\d{1,4})\b/gi,
-    /(?:^|[-_\s])(\d{1,4})\s*x(?:\s|$)/gi,
+  const unitNounQtyRe =
+    /\b(\d{1,4})\s*(?:saches?|un|und|unid|unidades?|potes?|latas?|pacotes?|pcts?|rolos?|tapetes?|folhas?|capsulas?|comprimidos?|doses?|frascos?|cx|caixas?|itens?|pcs?|pecas?|displays?|fardos?)\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = unitNounQtyRe.exec(combined)) !== null) {
+    const q = Number(m[1]);
+    if (Number.isInteger(q) && q >= 1 && q <= 2000) {
+      quantities.add(q);
+    }
+  }
+
+  const otherQtyPatterns = [
+    /\b(?:kit|combo|pack|cx|caixa|display|fardo|pct|pacote)\s*(?:c\/|com|de|-|\s)?\s*(\d{1,4})\b(?!\s*(?:kg|g|gr|gramas?|mg|ml|l|lt|litros?|cm|mm)\b)/gi,
+    /\bc\/\s*(\d{1,4})\b(?!\s*(?:kg|g|gr|gramas?|mg|ml|l|lt|litros?|cm|mm)\b)/gi,
+    /\b[pk](?:it)?[-_]?(\d{1,4})\b(?!\s*(?:kg|g|gr|gramas?|mg|ml|l|lt|litros?|cm|mm)\b)/gi,
+    /(?:^|[-_\s])(\d{1,4})\s*x(?=\s*(?:un|und|unid|unidades?|saches?|potes?|latas?|pcts?|pacotes?|frascos?|cx|caixas?|$))/gi,
   ];
-  for (const re of qtyPatterns) {
-    let m: RegExpExecArray | null;
+  for (const re of otherQtyPatterns) {
     while ((m = re.exec(combined)) !== null) {
       const q = Number(m[1]);
       if (Number.isInteger(q) && q >= 2 && q <= 2000) {
@@ -12226,7 +12505,7 @@ function extractTitleSimilaritySignals(
   }
 
   const weightsCanonical = new Set<string>();
-  const weightRe = /(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gramas?|ml|l|lt|litros?|cm|mm)\b/gi;
+  const weightRe = /(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gramas?|mg|ml|l|lt|litros?|cm|mm)\b/gi;
   let wm: RegExpExecArray | null;
   while ((wm = weightRe.exec(combined)) !== null) {
     const val = Number(wm[1].replace(',', '.'));
@@ -12236,6 +12515,8 @@ function extractTitleSimilaritySignals(
       weightsCanonical.add(`${Math.round(val * 1000)}g`);
     } else if (unit === 'g' || unit === 'gr' || unit.startsWith('grama')) {
       weightsCanonical.add(`${Math.round(val)}g`);
+    } else if (unit === 'mg') {
+      weightsCanonical.add(`${Math.round(val)}mg`);
     } else if (unit === 'l' || unit === 'lt' || unit.startsWith('litro')) {
       weightsCanonical.add(`${Math.round(val * 1000)}ml`);
     } else if (unit === 'ml') {
@@ -12253,9 +12534,17 @@ function extractTitleSimilaritySignals(
       if (!t || t.length < 2) return false;
       if (PT_SIMILARITY_STOPWORDS.has(t)) return false;
       // Evita duplicar tokens de gramatura já comparados estruturalmente
-      if (/^\d+(?:g|kg|ml|l|cm|mm)$/.test(t)) return false;
+      if (/^\d+(?:g|kg|gr|mg|ml|l|lt|cm|mm)$/.test(t)) return false;
       return true;
     });
+
+  const flavors = new Set<string>();
+  for (const t of rawTokens) {
+    const canonFlavor = FLAVOR_CANONICAL_MAP[t];
+    if (canonFlavor) {
+      flavors.add(canonFlavor);
+    }
+  }
 
   const dedupedTokens: string[] = [];
   const tokenSet = new Set<string>();
@@ -12280,7 +12569,115 @@ function extractTitleSimilaritySignals(
     bigrams,
     quantities,
     weightsCanonical,
+    flavors,
   };
+}
+
+function compareCriticalSignals(
+  upSignals: ExtractedTitleSignals,
+  mlSignals: ExtractedTitleSignals
+): CriticalTitleCompatibility {
+  const upWeights = Array.from(upSignals.weightsCanonical).sort();
+  const mlWeights = Array.from(mlSignals.weightsCanonical).sort();
+  const upQuantities = Array.from(upSignals.quantities).sort((a, b) => a - b);
+  const mlQuantities = Array.from(mlSignals.quantities).sort((a, b) => a - b);
+  const upFlavors = Array.from(upSignals.flavors).sort();
+  const mlFlavors = Array.from(mlSignals.flavors).sort();
+
+  const conflictReasons: string[] = [];
+  const matchReasons: string[] = [];
+
+  // 1) Gramatura / Peso / Volume / Medida — trava estrita (ex.: 110g != 45g != 180g)
+  let weightStatus: CriticalTitleCompatibility['weightStatus'] = 'missing_both';
+  if (upWeights.length > 0 && mlWeights.length > 0) {
+    if (areSetsEqual(upSignals.weightsCanonical, mlSignals.weightsCanonical)) {
+      weightStatus = 'exact';
+      matchReasons.push(`Gramatura exata: ${upWeights.join(' + ')}`);
+    } else {
+      weightStatus = 'conflict';
+      conflictReasons.push(
+        `Gramatura divergente: ${upWeights.join('/')} ≠ ${mlWeights.join('/')}`
+      );
+    }
+  } else if (upWeights.length > 0 || mlWeights.length > 0) {
+    weightStatus = 'missing_one';
+  }
+
+  // 2) Quantidade de unidades / kit — trava estrita (ex.: 10 != 7 != 24)
+  let quantityStatus: CriticalTitleCompatibility['quantityStatus'] = 'missing_both';
+  if (upQuantities.length > 0 && mlQuantities.length > 0) {
+    if (areSetsEqual(upSignals.quantities, mlSignals.quantities)) {
+      quantityStatus = 'exact';
+      matchReasons.push(`Quantidade exata: ${upQuantities.join('/')} un.`);
+    } else {
+      quantityStatus = 'conflict';
+      conflictReasons.push(
+        `Quantidade divergente: ${upQuantities.join('/')} un. ≠ ${mlQuantities.join('/')} un.`
+      );
+    }
+  } else if (upQuantities.length > 0 || mlQuantities.length > 0) {
+    quantityStatus = 'missing_one';
+  }
+
+  // 3) Sabor / Variante — trava estrita quando ambos especificam sabor
+  let flavorStatus: CriticalTitleCompatibility['flavorStatus'] = 'missing_both';
+  if (upFlavors.length > 0 && mlFlavors.length > 0) {
+    const overlap = upFlavors.filter((f) => mlSignals.flavors.has(f));
+    if (areSetsEqual(upSignals.flavors, mlSignals.flavors)) {
+      flavorStatus = 'exact';
+      matchReasons.push(`Sabor exato: ${upFlavors.join(', ')}`);
+    } else if (overlap.length === 0) {
+      flavorStatus = 'conflict';
+      conflictReasons.push(
+        `Sabor divergente: ${upFlavors.join('/')} ≠ ${mlFlavors.join('/')}`
+      );
+    } else {
+      // Um título traz sabor extra diferente (ex.: Carne vs Carne + Frango) -> alerta/conflito
+      flavorStatus = 'conflict';
+      conflictReasons.push(
+        `Sabores divergentes: ${upFlavors.join('/')} ≠ ${mlFlavors.join('/')}`
+      );
+    }
+  } else if (upFlavors.length > 0 || mlFlavors.length > 0) {
+    flavorStatus = 'missing_one';
+  }
+
+  const compatible =
+    weightStatus !== 'conflict' &&
+    quantityStatus !== 'conflict' &&
+    flavorStatus !== 'conflict';
+
+  return {
+    compatible,
+    weightStatus,
+    quantityStatus,
+    flavorStatus,
+    upWeights,
+    mlWeights,
+    upQuantities,
+    mlQuantities,
+    upFlavors,
+    mlFlavors,
+    conflictReasons,
+    matchReasons,
+  };
+}
+
+export function evaluateCriticalTitleCompatibility(params: {
+  upSellerTitle: string;
+  upSellerSku?: string;
+  mlTitle: string;
+  mlSku?: string;
+}): CriticalTitleCompatibility {
+  const upSignals = extractTitleSimilaritySignals(
+    params.upSellerTitle || '',
+    params.upSellerSku || ''
+  );
+  const mlSignals = extractTitleSimilaritySignals(
+    params.mlTitle || '',
+    params.mlSku || ''
+  );
+  return compareCriticalSignals(upSignals, mlSignals);
 }
 
 export function rankUpSellerSuggestionsForMlListing(params: {
@@ -12298,6 +12695,12 @@ export function rankUpSellerSuggestionsForMlListing(params: {
     const upCleanTitle = stripCatalogPrefixFromTitle(up.titulo || up.sku);
     const upSignals = extractTitleSimilaritySignals(upCleanTitle, up.sku || '');
     if (upSignals.tokens.length === 0 && upSignals.quantities.size === 0) continue;
+
+    // Trava estrita: rejeita qualquer divergência de gramatura, quantidade ou sabor
+    const compat = compareCriticalSignals(upSignals, mlSignals);
+    if (!compat.compatible) {
+      continue;
+    }
 
     const matchedTokens: string[] = [];
     for (const tk of upSignals.tokens) {
@@ -12320,39 +12723,31 @@ export function rankUpSellerSuggestionsForMlListing(params: {
     const jaccard = unionSize > 0 ? matchedTokens.length / unionSize : 0;
 
     let score = upRecall * 44 + jaccard * 18;
-    const motivosMatch: string[] = [];
+    const motivosMatch: string[] = [...compat.matchReasons];
 
-    // Comparação de quantidade de unidades / sachês (ex: 54 sachês -> P54)
-    let matchedQty: number | null = null;
-    for (const q of upSignals.quantities) {
-      if (mlSignals.quantities.has(q)) {
-        matchedQty = q;
-        break;
+    if (compat.quantityStatus === 'exact') {
+      score += 26;
+    } else if (compat.quantityStatus === 'missing_one') {
+      const hasMultiPack =
+        compat.upQuantities.some((q) => q >= 2) ||
+        compat.mlQuantities.some((q) => q >= 2);
+      if (hasMultiPack) {
+        // Evita sugerir kit multipack para anúncio unitário sem quantidade explícita
+        continue;
       }
-    }
-    if (matchedQty !== null) {
-      score += 28;
-      motivosMatch.push(`${matchedQty} unid./sachês`);
-    } else if (upSignals.quantities.size > 0 && mlSignals.quantities.size > 0) {
-      score -= 16;
-    }
-
-    // Comparação de gramatura / litragem
-    let matchedWeight: string | null = null;
-    for (const w of upSignals.weightsCanonical) {
-      if (mlSignals.weightsCanonical.has(w)) {
-        matchedWeight = w;
-        break;
-      }
-    }
-    if (matchedWeight) {
-      score += 18;
-      motivosMatch.push(matchedWeight);
-    } else if (
-      upSignals.weightsCanonical.size > 0 &&
-      mlSignals.weightsCanonical.size > 0
-    ) {
       score -= 10;
+    }
+
+    if (compat.weightStatus === 'exact') {
+      score += 20;
+    } else if (compat.weightStatus === 'missing_one') {
+      score -= 12;
+    }
+
+    if (compat.flavorStatus === 'exact') {
+      score += 12;
+    } else if (compat.flavorStatus === 'missing_one') {
+      score -= 8;
     }
 
     // Bigramas (marca/sabor adjacente, ex: "carne molho")
@@ -12363,24 +12758,26 @@ export function rankUpSellerSuggestionsForMlListing(params: {
       }
     }
     if (bigramHits > 0) {
-      score += Math.min(16, bigramHits * 8);
+      score += Math.min(14, bigramHits * 7);
     }
 
-    if (nonNumericMatched.length > 0) {
+    const specificKeywordsMatched = nonNumericMatched.filter(
+      (t) => t.length >= 3 && !GENERIC_SUGGESTION_TOKENS.has(t)
+    );
+    if (specificKeywordsMatched.length > 0) {
+      motivosMatch.push(`Palavras: ${specificKeywordsMatched.slice(0, 4).join(', ')}`);
+    } else if (nonNumericMatched.length > 0) {
       motivosMatch.push(`Palavras: ${nonNumericMatched.slice(0, 4).join(', ')}`);
     }
 
-    // Exige pelo menos 1 sinal real (palavra não-numérica, quantidade ou peso)
-    if (
-      nonNumericMatched.length === 0 &&
-      matchedQty === null &&
-      matchedWeight === null
-    ) {
+    // Bloqueia sugestões irrelevantes: exige pelo menos 1 palavra-chave específica do produto
+    // (ex.: impede sugerir medicamento só por compartilhar "cães", "gatos", "pet" ou "100g" com um cobertor)
+    if (specificKeywordsMatched.length === 0) {
       continue;
     }
 
     const boundedScore = Math.max(0, Math.min(99, Math.round(score)));
-    if (boundedScore <= 8) continue;
+    if (boundedScore <= 22) continue;
 
     scored.push({
       sku: up.sku,
@@ -12454,8 +12851,14 @@ export function rankMlSuggestionsForUpSellerItem<
       ml.sellerSku || ''
     );
     const mlSkuNorm = normalizeSkuKey(ml.sellerSku || '');
-
     const exactSkuMatch = Boolean(upSkuNorm && mlSkuNorm && upSkuNorm === mlSkuNorm);
+
+    // Trava estrita: exclui qualquer anúncio com divergência de gramatura, quantidade ou sabor
+    const compat = compareCriticalSignals(upSignals, mlSignals);
+    if (!compat.compatible) {
+      continue;
+    }
+
     const matchedTokens: string[] = [];
     for (const tk of upSignals.tokens) {
       if (mlSignals.tokenSet.has(tk)) {
@@ -12481,68 +12884,60 @@ export function rankMlSuggestionsForUpSellerItem<
     if (exactSkuMatch) {
       motivosMatch.push('SKU exato');
     }
+    motivosMatch.push(...compat.matchReasons);
 
-    let matchedQty: number | null = null;
-    for (const q of upSignals.quantities) {
-      if (mlSignals.quantities.has(q)) {
-        matchedQty = q;
-        break;
+    if (!exactSkuMatch) {
+      if (compat.quantityStatus === 'exact') {
+        score += 26;
+      } else if (compat.quantityStatus === 'missing_one') {
+        const hasMultiPack =
+          compat.upQuantities.some((q) => q >= 2) ||
+          compat.mlQuantities.some((q) => q >= 2);
+        if (hasMultiPack) {
+          continue;
+        }
+        score -= 10;
+      }
+
+      if (compat.weightStatus === 'exact') {
+        score += 20;
+      } else if (compat.weightStatus === 'missing_one') {
+        score -= 12;
+      }
+
+      if (compat.flavorStatus === 'exact') {
+        score += 12;
+      } else if (compat.flavorStatus === 'missing_one') {
+        score -= 8;
+      }
+
+      let bigramHits = 0;
+      for (const bg of upSignals.bigrams) {
+        if (mlSignals.bigrams.has(bg)) {
+          bigramHits += 1;
+        }
+      }
+      if (bigramHits > 0) {
+        score += Math.min(14, bigramHits * 7);
       }
     }
-    if (matchedQty !== null) {
-      if (!exactSkuMatch) score += 28;
-      motivosMatch.push(`${matchedQty} unid./sachês`);
-    } else if (
-      !exactSkuMatch &&
-      upSignals.quantities.size > 0 &&
-      mlSignals.quantities.size > 0
-    ) {
-      score -= 16;
-    }
 
-    let matchedWeight: string | null = null;
-    for (const w of upSignals.weightsCanonical) {
-      if (mlSignals.weightsCanonical.has(w)) {
-        matchedWeight = w;
-        break;
-      }
-    }
-    if (matchedWeight) {
-      if (!exactSkuMatch) score += 18;
-      motivosMatch.push(matchedWeight);
-    } else if (
-      !exactSkuMatch &&
-      upSignals.weightsCanonical.size > 0 &&
-      mlSignals.weightsCanonical.size > 0
-    ) {
-      score -= 10;
-    }
-
-    let bigramHits = 0;
-    for (const bg of upSignals.bigrams) {
-      if (mlSignals.bigrams.has(bg)) {
-        bigramHits += 1;
-      }
-    }
-    if (!exactSkuMatch && bigramHits > 0) {
-      score += Math.min(16, bigramHits * 8);
-    }
-
-    if (nonNumericMatched.length > 0) {
+    const specificKeywordsMatched = nonNumericMatched.filter(
+      (t) => t.length >= 3 && !GENERIC_SUGGESTION_TOKENS.has(t)
+    );
+    if (specificKeywordsMatched.length > 0) {
+      motivosMatch.push(`Palavras: ${specificKeywordsMatched.slice(0, 4).join(', ')}`);
+    } else if (nonNumericMatched.length > 0) {
       motivosMatch.push(`Palavras: ${nonNumericMatched.slice(0, 4).join(', ')}`);
     }
 
-    if (
-      !exactSkuMatch &&
-      nonNumericMatched.length === 0 &&
-      matchedQty === null &&
-      matchedWeight === null
-    ) {
+    // Exige pelo menos 1 palavra-chave específica de produto (exceto quando o SKU é idêntico)
+    if (!exactSkuMatch && specificKeywordsMatched.length === 0) {
       continue;
     }
 
     const boundedScore = Math.max(0, Math.min(99, Math.round(score)));
-    if (boundedScore <= 8) continue;
+    if (boundedScore <= 22) continue;
 
     scored.push({
       mlbId: ml.mlbId,
@@ -12579,11 +12974,13 @@ export function matchMlListingWithUpSellerAndMap(params: {
   tipoVinculo: 'sku_exato' | 'vinculo_manual' | 'mapa_upseller' | 'sem_vinculo';
   custoVinculado: InventoryCostItem | null;
   sugestoes: UpSellerTitleSimilaritySuggestion[];
+  conflitoAutoBloqueado?: string[];
 } {
   const itemMlbUpper = normalizeMlAdId(params.itemId) || params.itemId.trim().toUpperCase();
   const sellerSkuNorm = normalizeSkuKey(params.sellerSku || '');
   const contaNorm = String(params.contaId || '').trim().toLowerCase();
   const invList = params.upSellerItems || [];
+  let conflitoAutoBloqueado: string[] | undefined;
 
   const findInvBySku = (skuKeyNorm: string): InventoryCostItem | undefined => {
     if (!skuKeyNorm) return undefined;
@@ -12604,10 +13001,10 @@ export function matchMlListingWithUpSellerAndMap(params: {
       (!contaNorm || !r.contaId || r.contaId.trim().toLowerCase() === contaNorm)
   );
 
-  // Caso o usuário tenha trocado manualmente um vínculo, respeita a escolha explícita
+  // Caso o usuário tenha trocado ou confirmado manualmente um vínculo, respeita a escolha explícita
   if (
     relMatch &&
-    String(relMatch.tipoVinculo || '').toLowerCase() === 'troca_manual'
+    ['troca_manual', 'manual'].includes(String(relMatch.tipoVinculo || '').toLowerCase())
   ) {
     const manualInv = findInvBySku(normalizeSkuKey(relMatch.skuUpSeller));
     if (manualInv) {
@@ -12620,33 +13017,61 @@ export function matchMlListingWithUpSellerAndMap(params: {
     }
   }
 
-  // 1) Primeiro por SKU exato (case-insensitive / trim / espaços normalizados)
+  // 1) Primeiro por SKU exato — protegido pela trava estrita de gramatura, quantidade e sabor
   if (sellerSkuNorm) {
     const exactInv = findInvBySku(sellerSkuNorm);
     if (exactInv) {
-      return {
-        vinculado: true,
-        tipoVinculo: 'sku_exato',
-        custoVinculado: exactInv,
-        sugestoes: [],
-      };
+      const compat = evaluateCriticalTitleCompatibility({
+        upSellerTitle: exactInv.titulo || '',
+        upSellerSku: exactInv.sku || '',
+        mlTitle: params.mlTitle || '',
+        mlSku: params.sellerSku || '',
+      });
+      if (compat.compatible) {
+        return {
+          vinculado: true,
+          tipoVinculo: 'sku_exato',
+          custoVinculado: exactInv,
+          sugestoes: [],
+        };
+      }
+      conflitoAutoBloqueado = compat.conflictReasons;
     }
   }
 
-  // 2) Depois por vínculo manual salvo na aba SKU_Map_Relationship (Usuario, Conta_ID, MLB_ID, SKU_UpSeller)
+  // 2) Depois por vínculo salvo na aba SKU_Map_Relationship (revalida trava se for vínculo automático)
   if (relMatch) {
-    const manualInv = findInvBySku(normalizeSkuKey(relMatch.skuUpSeller));
-    if (manualInv) {
-      return {
-        vinculado: true,
-        tipoVinculo: 'vinculo_manual',
-        custoVinculado: manualInv,
-        sugestoes: [],
-      };
+    const relInv = findInvBySku(normalizeSkuKey(relMatch.skuUpSeller));
+    if (relInv) {
+      const relType = String(relMatch.tipoVinculo || '').trim().toLowerCase();
+      const isExplicitManual = relType === 'manual' || relType === 'troca_manual';
+      if (isExplicitManual) {
+        return {
+          vinculado: true,
+          tipoVinculo: 'vinculo_manual',
+          custoVinculado: relInv,
+          sugestoes: [],
+        };
+      }
+      const compat = evaluateCriticalTitleCompatibility({
+        upSellerTitle: relInv.titulo || '',
+        upSellerSku: relInv.sku || '',
+        mlTitle: params.mlTitle || '',
+        mlSku: params.sellerSku || '',
+      });
+      if (compat.compatible) {
+        return {
+          vinculado: true,
+          tipoVinculo: 'sku_exato',
+          custoVinculado: relInv,
+          sugestoes: [],
+        };
+      }
+      conflitoAutoBloqueado = compat.conflictReasons;
     }
   }
 
-  // 3) Depois pelo Mapa_SKUs_UpSeller importado
+  // 3) Depois pelo Mapa_SKUs_UpSeller importado (protegido pela trava estrita)
   for (const mapRow of params.upsellerSkuMap || []) {
     const mapId = normalizeMlAdId(mapRow.idAnuncio) || '';
     const mapSku = normalizeSkuKey(mapRow.sku);
@@ -12657,17 +13082,26 @@ export function matchMlListingWithUpSellerAndMap(params: {
     if (hitsId || hitsSku) {
       const inv = findInvBySku(mapSku) || findInvBySku(mapAdSku);
       if (inv) {
-        return {
-          vinculado: true,
-          tipoVinculo: 'mapa_upseller',
-          custoVinculado: inv,
-          sugestoes: [],
-        };
+        const compat = evaluateCriticalTitleCompatibility({
+          upSellerTitle: inv.titulo || '',
+          upSellerSku: inv.sku || '',
+          mlTitle: params.mlTitle || '',
+          mlSku: params.sellerSku || '',
+        });
+        if (compat.compatible) {
+          return {
+            vinculado: true,
+            tipoVinculo: 'mapa_upseller',
+            custoVinculado: inv,
+            sugestoes: [],
+          };
+        }
+        conflitoAutoBloqueado = compat.conflictReasons;
       }
     }
   }
 
-  // 4) Sem vínculo automático -> retorna as 3 melhores sugestões por semelhança de título
+  // 4) Sem vínculo automático -> retorna até 3 sugestões estritamente compatíveis
   const sugestoes = rankUpSellerSuggestionsForMlListing({
     mlTitle: params.mlTitle,
     mlSku: params.sellerSku,
@@ -12680,6 +13114,9 @@ export function matchMlListingWithUpSellerAndMap(params: {
     tipoVinculo: 'sem_vinculo',
     custoVinculado: null,
     sugestoes,
+    ...(conflitoAutoBloqueado && conflitoAutoBloqueado.length > 0
+      ? { conflitoAutoBloqueado }
+      : {}),
   };
 }
 
@@ -13841,3 +14278,470 @@ export function buildStrictDailyOrderSeries(params: {
     },
   };
 }
+
+export type MlReputationMetricKey =
+  | 'claims'
+  | 'delayed_handling_time'
+  | 'cancellations';
+
+export interface MlReputationMetricSafety {
+  key: MlReputationMetricKey;
+  label: string;
+  rate: number;
+  ratePct: number;
+  value: number;
+  period: string;
+  salesBase: number;
+  limiteVerdePct: number;
+  limiteLiderPct: number;
+  limiteMaximoVerde: number | null;
+  limiteMaximoLider: number | null;
+  faltamParaAlertaVerde: number | null;
+  faltamParaAlertaLider: number | null;
+  folgaVerdePct: number | null;
+  emAlertaVerde: boolean;
+  emAlertaLider: boolean;
+  status: 'saudavel' | 'atencao' | 'critico' | 'sem_dados';
+}
+
+export interface MlReputationSafetyResult {
+  levelId: string | null;
+  levelLabel: string;
+  powerSellerStatus: string | null;
+  transactionsCompleted: number;
+  salesWindowCompleted: number;
+  overallStatus: 'saudavel' | 'atencao' | 'critico' | 'sem_dados';
+  metrics: {
+    claims: MlReputationMetricSafety;
+    delayed_handling_time: MlReputationMetricSafety;
+    cancellations: MlReputationMetricSafety;
+  };
+  menorMargem: {
+    key: MlReputationMetricKey;
+    label: string;
+    faltamParaAlertaVerde: number;
+    emAlertaVerde: boolean;
+  } | null;
+}
+
+const ML_REPUTATION_LEVEL_LABELS: Record<string, string> = {
+  '5_green': 'Verde (Excelente)',
+  '4_light_green': 'Verde Claro (Bom)',
+  '3_yellow': 'Amarelo (Atenção)',
+  '2_orange': 'Laranja (Risco)',
+  '1_red': 'Vermelho (Crítico)',
+};
+
+const ML_REPUTATION_THRESHOLDS: Record<
+  MlReputationMetricKey,
+  { label: string; greenRate: number; liderRate: number }
+> = {
+  claims: {
+    label: 'Reclamações',
+    greenRate: 0.02,
+    liderRate: 0.01,
+  },
+  delayed_handling_time: {
+    label: 'Atraso no envio',
+    greenRate: 0.1,
+    liderRate: 0.06,
+  },
+  cancellations: {
+    label: 'Cancelamentos',
+    greenRate: 0.015,
+    liderRate: 0.005,
+  },
+};
+
+export function computeMlReputationMetricSafety(params: {
+  key: MlReputationMetricKey;
+  rate?: unknown;
+  value?: unknown;
+  period?: unknown;
+  salesWindowCompleted?: unknown;
+  transactionsCompleted?: unknown;
+}): MlReputationMetricSafety {
+  const cfg = ML_REPUTATION_THRESHOLDS[params.key];
+  const rawRate = Number(params.rate);
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0;
+  const ratePct = Number((rate * 100).toFixed(2));
+  const value = Math.max(0, Math.round(Number(params.value) || 0));
+  const period = String(params.period || '').trim();
+
+  const windowSales = Math.max(0, Math.round(Number(params.salesWindowCompleted) || 0));
+  const totalSales = Math.max(0, Math.round(Number(params.transactionsCompleted) || 0));
+  let salesBase = windowSales;
+  if (salesBase === 0 && value > 0 && rate > 0) {
+    salesBase = Math.max(value, Math.round(value / rate));
+  } else if (salesBase === 0 && totalSales > 0) {
+    salesBase = totalSales;
+  }
+
+  const limiteVerdePct = Number((cfg.greenRate * 100).toFixed(2));
+  const limiteLiderPct = Number((cfg.liderRate * 100).toFixed(2));
+
+  if (salesBase <= 0) {
+    return {
+      key: params.key,
+      label: cfg.label,
+      rate,
+      ratePct,
+      value,
+      period,
+      salesBase: 0,
+      limiteVerdePct,
+      limiteLiderPct,
+      limiteMaximoVerde: null,
+      limiteMaximoLider: null,
+      faltamParaAlertaVerde: null,
+      faltamParaAlertaLider: null,
+      folgaVerdePct: null,
+      emAlertaVerde: rate > cfg.greenRate,
+      emAlertaLider: rate > cfg.liderRate,
+      status: rate > cfg.greenRate ? 'critico' : 'sem_dados',
+    };
+  }
+
+  const limiteMaximoVerde = Math.floor(salesBase * cfg.greenRate);
+  const limiteMaximoLider = Math.floor(salesBase * cfg.liderRate);
+  const emAlertaVerde = rate > cfg.greenRate || value > limiteMaximoVerde;
+  const emAlertaLider = rate > cfg.liderRate || value > limiteMaximoLider;
+  const faltamParaAlertaVerde = Math.max(0, limiteMaximoVerde - value);
+  const faltamParaAlertaLider = Math.max(0, limiteMaximoLider - value);
+  const folgaVerdePct = Number(((cfg.greenRate - rate) * 100).toFixed(2));
+
+  let status: MlReputationMetricSafety['status'] = 'saudavel';
+  if (emAlertaVerde) {
+    status = 'critico';
+  } else if (faltamParaAlertaVerde <= 2 || rate >= cfg.greenRate * 0.75) {
+    status = 'atencao';
+  }
+
+  return {
+    key: params.key,
+    label: cfg.label,
+    rate,
+    ratePct,
+    value,
+    period,
+    salesBase,
+    limiteVerdePct,
+    limiteLiderPct,
+    limiteMaximoVerde,
+    limiteMaximoLider,
+    faltamParaAlertaVerde,
+    faltamParaAlertaLider,
+    folgaVerdePct,
+    emAlertaVerde,
+    emAlertaLider,
+    status,
+  };
+}
+
+export function computeMlReputationSafety(
+  sellerReputation: Record<string, unknown> | null | undefined
+): MlReputationSafetyResult {
+  const rep =
+    sellerReputation && typeof sellerReputation === 'object' ? sellerReputation : {};
+  const levelIdRaw = String(rep.level_id || '').trim();
+  const levelId = levelIdRaw || null;
+  const levelLabel = levelId
+    ? ML_REPUTATION_LEVEL_LABELS[levelId] || levelId
+    : 'Sem nível definido';
+  const powerSellerRaw = String(rep.power_seller_status || '').trim();
+  const powerSellerStatus = powerSellerRaw || null;
+
+  const transactions =
+    rep.transactions && typeof rep.transactions === 'object'
+      ? (rep.transactions as Record<string, unknown>)
+      : {};
+  const transactionsCompleted = Math.max(
+    0,
+    Math.round(Number(transactions.completed) || 0)
+  );
+
+  const metricsObj =
+    rep.metrics && typeof rep.metrics === 'object'
+      ? (rep.metrics as Record<string, unknown>)
+      : {};
+  const salesMetric =
+    metricsObj.sales && typeof metricsObj.sales === 'object'
+      ? (metricsObj.sales as Record<string, unknown>)
+      : {};
+  const salesWindowCompleted = Math.max(
+    0,
+    Math.round(Number(salesMetric.completed) || 0)
+  );
+
+  const readMetric = (k: MlReputationMetricKey) =>
+    metricsObj[k] && typeof metricsObj[k] === 'object'
+      ? (metricsObj[k] as Record<string, unknown>)
+      : {};
+
+  const claimsRaw = readMetric('claims');
+  const delaysRaw = readMetric('delayed_handling_time');
+  const cancelsRaw = readMetric('cancellations');
+
+  const claims = computeMlReputationMetricSafety({
+    key: 'claims',
+    rate: claimsRaw.rate,
+    value: claimsRaw.value,
+    period: claimsRaw.period || salesMetric.period,
+    salesWindowCompleted,
+    transactionsCompleted,
+  });
+  const delayed_handling_time = computeMlReputationMetricSafety({
+    key: 'delayed_handling_time',
+    rate: delaysRaw.rate,
+    value: delaysRaw.value,
+    period: delaysRaw.period || salesMetric.period,
+    salesWindowCompleted,
+    transactionsCompleted,
+  });
+  const cancellations = computeMlReputationMetricSafety({
+    key: 'cancellations',
+    rate: cancelsRaw.rate,
+    value: cancelsRaw.value,
+    period: cancelsRaw.period || salesMetric.period,
+    salesWindowCompleted,
+    transactionsCompleted,
+  });
+
+  const list = [claims, delayed_handling_time, cancellations];
+  const hasCritical = list.some((m) => m.status === 'critico');
+  const hasWarning = list.some((m) => m.status === 'atencao');
+  const hasData = list.some((m) => m.status !== 'sem_dados') || levelId !== null;
+  const overallStatus: MlReputationSafetyResult['overallStatus'] = !hasData
+    ? 'sem_dados'
+    : hasCritical || (levelId !== null && ['3_yellow', '2_orange', '1_red'].includes(levelId))
+      ? 'critico'
+      : hasWarning || levelId === '4_light_green'
+        ? 'atencao'
+        : 'saudavel';
+
+  const withMargin = list.filter(
+    (m): m is MlReputationMetricSafety & { faltamParaAlertaVerde: number } =>
+      m.faltamParaAlertaVerde !== null
+  );
+  withMargin.sort((a, b) => a.faltamParaAlertaVerde - b.faltamParaAlertaVerde);
+  const tightest = withMargin[0] || null;
+
+  return {
+    levelId,
+    levelLabel,
+    powerSellerStatus,
+    transactionsCompleted,
+    salesWindowCompleted,
+    overallStatus,
+    metrics: {
+      claims,
+      delayed_handling_time,
+      cancellations,
+    },
+    menorMargem: tightest
+      ? {
+          key: tightest.key,
+          label: tightest.label,
+          faltamParaAlertaVerde: tightest.faltamParaAlertaVerde,
+          emAlertaVerde: tightest.emAlertaVerde,
+        }
+      : null,
+  };
+}
+
+export interface ClaimSkuConcentrationEntry {
+  sku: string;
+  itemId: string;
+  titulo: string;
+  thumbnail: string;
+  totalReclamacoes: number;
+  percentualDoTotal: number;
+  claimIds: string[];
+  concentrado: boolean;
+}
+
+export function aggregateClaimsBySku(
+  claims: Array<{
+    claimId: string;
+    itemId?: string;
+    sku?: string;
+    titulo?: string;
+    thumbnail?: string;
+  }>
+): ClaimSkuConcentrationEntry[] {
+  const totalClaims = claims.length;
+  if (totalClaims === 0) return [];
+
+  const buckets = new Map<
+    string,
+    {
+      sku: string;
+      itemId: string;
+      titulo: string;
+      thumbnail: string;
+      claimIds: string[];
+    }
+  >();
+
+  for (const c of claims) {
+    const cleanSku = String(c.sku || '').trim();
+    const cleanItem = String(c.itemId || '').trim().toUpperCase();
+    const key = cleanSku
+      ? `sku:${normalizeSkuKey(cleanSku) || cleanSku.toLowerCase()}`
+      : cleanItem
+        ? `item:${cleanItem}`
+        : 'sem_identificacao';
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.claimIds.push(c.claimId);
+      if (!existing.titulo && c.titulo) existing.titulo = c.titulo;
+      if (!existing.thumbnail && c.thumbnail) existing.thumbnail = c.thumbnail;
+      if (!existing.itemId && cleanItem) existing.itemId = cleanItem;
+    } else {
+      buckets.set(key, {
+        sku: cleanSku || cleanItem || 'Não identificado',
+        itemId: cleanItem,
+        titulo: String(c.titulo || cleanItem || 'Anúncio não identificado').trim(),
+        thumbnail: String(c.thumbnail || '').trim(),
+        claimIds: [c.claimId],
+      });
+    }
+  }
+
+  return Array.from(buckets.values())
+    .map((b) => {
+      const count = b.claimIds.length;
+      const pct = Number(((count / totalClaims) * 100).toFixed(1));
+      const concentrado = count >= 2 || (totalClaims >= 3 && pct >= 40);
+      return {
+        sku: b.sku,
+        itemId: b.itemId,
+        titulo: b.titulo,
+        thumbnail: b.thumbnail,
+        totalReclamacoes: count,
+        percentualDoTotal: pct,
+        claimIds: b.claimIds,
+        concentrado,
+      };
+    })
+    .sort((a, b) => b.totalReclamacoes - a.totalReclamacoes);
+}
+
+export type DailyActionCategory =
+  | 'estancar_prejuizo'
+  | 'evitar_ruptura'
+  | 'oportunidade_lucro'
+  | 'atencao_pos_venda';
+
+export interface DailyActionQueueItem {
+  id: string;
+  categoria: DailyActionCategory;
+  categoriaLabel: string;
+  prioridade: number;
+  contaId: string;
+  nomeConta: string;
+  itemId: string;
+  sku: string;
+  titulo: string;
+  thumbnail: string;
+  url: string;
+  subtipo:
+    | 'promocao_prejuizo'
+    | 'ads_prejuizo'
+    | 'ruptura_estoque'
+    | 'promocao_elegivel'
+    | 'reclamacao_aberta'
+    | 'sem_custo_com_venda';
+  impactoFinanceiroRs: number;
+  resumoAcao: string;
+  acaoRecomendada: string;
+  detalhes: Record<string, number | string | boolean | null>;
+}
+
+const DAILY_ACTION_CATEGORY_PRIORITY: Record<DailyActionCategory, number> = {
+  estancar_prejuizo: 1,
+  evitar_ruptura: 2,
+  atencao_pos_venda: 3,
+  oportunidade_lucro: 4,
+};
+
+export function buildDailyActionQueue(params: {
+  estancarPrejuizo: DailyActionQueueItem[];
+  evitarRuptura: DailyActionQueueItem[];
+  oportunidadeLucro: DailyActionQueueItem[];
+  atencaoPosVenda: DailyActionQueueItem[];
+}): {
+  categorias: {
+    estancar_prejuizo: DailyActionQueueItem[];
+    evitar_ruptura: DailyActionQueueItem[];
+    oportunidade_lucro: DailyActionQueueItem[];
+    atencao_pos_venda: DailyActionQueueItem[];
+  };
+  filaPriorizada: DailyActionQueueItem[];
+  resumo: {
+    totalAcoes: number;
+    estancarPrejuizoCount: number;
+    evitarRupturaCount: number;
+    oportunidadeLucroCount: number;
+    atencaoPosVendaCount: number;
+    impactoTotalFinanceiroRs: number;
+  };
+} {
+  const sortByImpact = (arr: DailyActionQueueItem[]) =>
+    [...arr]
+      .map((item) => ({
+        ...item,
+        impactoFinanceiroRs: Number(
+          Math.max(0, Number(item.impactoFinanceiroRs) || 0).toFixed(2)
+        ),
+        prioridade: DAILY_ACTION_CATEGORY_PRIORITY[item.categoria],
+      }))
+      .sort((a, b) => {
+        if (b.impactoFinanceiroRs !== a.impactoFinanceiroRs) {
+          return b.impactoFinanceiroRs - a.impactoFinanceiroRs;
+        }
+        return a.prioridade - b.prioridade;
+      });
+
+  const estancar_prejuizo = sortByImpact(params.estancarPrejuizo);
+  const evitar_ruptura = sortByImpact(params.evitarRuptura);
+  const oportunidade_lucro = sortByImpact(params.oportunidadeLucro);
+  const atencao_pos_venda = sortByImpact(params.atencaoPosVenda);
+
+  const filaPriorizada = [
+    ...estancar_prejuizo,
+    ...evitar_ruptura,
+    ...oportunidade_lucro,
+    ...atencao_pos_venda,
+  ].sort((a, b) => {
+    if (b.impactoFinanceiroRs !== a.impactoFinanceiroRs) {
+      return b.impactoFinanceiroRs - a.impactoFinanceiroRs;
+    }
+    return a.prioridade - b.prioridade;
+  });
+
+  const impactoTotalFinanceiroRs = Number(
+    filaPriorizada
+      .reduce((sum, item) => sum + item.impactoFinanceiroRs, 0)
+      .toFixed(2)
+  );
+
+  return {
+    categorias: {
+      estancar_prejuizo,
+      evitar_ruptura,
+      oportunidade_lucro,
+      atencao_pos_venda,
+    },
+    filaPriorizada,
+    resumo: {
+      totalAcoes: filaPriorizada.length,
+      estancarPrejuizoCount: estancar_prejuizo.length,
+      evitarRupturaCount: evitar_ruptura.length,
+      oportunidadeLucroCount: oportunidade_lucro.length,
+      atencaoPosVendaCount: atencao_pos_venda.length,
+      impactoTotalFinanceiroRs,
+    },
+  };
+}
+

@@ -68,6 +68,9 @@ import {
   type UpsellerSkuMapRow,
 } from './utils/ecommerceLogic';
 import { LoginView, type AuthUserSession } from './components/LoginView';
+import { OptimaSellerLogo } from './components/OptimaSellerLogo';
+import { DailyMessageBanner } from './components/DailyMessageBanner';
+import { WelcomeTransition } from './components/WelcomeTransition';
 import { StockMappingView } from './components/StockMappingView';
 import { DataOriginBadge } from './components/DataOriginBadge';
 import { MyStoreStatsBar, type CustomDateRange } from './components/MyStoreStatsBar';
@@ -422,6 +425,8 @@ export default function App() {
     useState<MlMetricsPeriodKey>('30d');
   const [mlDashboardPeriod, setMlDashboardPeriod] =
     useState<MlDashboardPeriodKey>('30d');
+  const [actionRefreshSignal, setActionRefreshSignal] = useState(0);
+  const [showWelcomeTransition, setShowWelcomeTransition] = useState(false);
   const [mlCustomDateRange, setMlCustomDateRange] = useState<CustomDateRange>(() => {
     const now = new Date();
     const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -459,6 +464,7 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     setAuthSession(null);
+    setShowWelcomeTransition(false);
     setListings([]);
     setStoreCompetitors([]);
     setSummaryHistory([]);
@@ -1468,8 +1474,17 @@ export default function App() {
       <LoginView
         onLoginSuccess={(session) => {
           setActiveModule('resumo');
+          setShowWelcomeTransition(true);
           setAuthSession(session);
         }}
+      />
+    );
+  }
+
+  if (showWelcomeTransition) {
+    return (
+      <WelcomeTransition
+        onComplete={() => setShowWelcomeTransition(false)}
       />
     );
   }
@@ -2009,17 +2024,17 @@ export default function App() {
               isCollapsed ? 'justify-center' : 'justify-between px-1.5'
             }`}
           >
-            {!isCollapsed && (
-              <span className="font-display text-[17px] font-extrabold tracking-tight text-slate-50 whitespace-nowrap">
-                Radar Pet Pro
-              </span>
+            {isCollapsed ? (
+              <OptimaSellerLogo size="sm" iconOnly />
+            ) : (
+              <OptimaSellerLogo size="sm" showSubtitle className="min-w-0" />
             )}
             {isMobileDrawer ? (
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 aria-label="Fechar menu lateral"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white md:hidden"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white md:hidden"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -2034,7 +2049,7 @@ export default function App() {
                 }
                 title={isCollapsed ? 'Expandir menu' : 'Recolher menu'}
                 data-testid="toggle-sidebar-collapse-btn"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#334155]/80 bg-slate-900/70 text-slate-400 transition hover:border-sky-400/60 hover:text-slate-100"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-slate-400 transition hover:border-emerald-400/50 hover:bg-white/[0.06] hover:text-slate-100"
               >
                 {isCollapsed ? (
                   <PanelLeftOpen className="h-4 w-4" />
@@ -2064,13 +2079,13 @@ export default function App() {
                       : 'gap-3 px-3.5 py-2.5 text-left'
                   } ${
                     isActive
-                      ? 'border border-[#334155] bg-slate-800/85 text-sky-300 shadow-sm'
-                      : 'border border-transparent text-slate-300 hover:bg-slate-800/45 hover:text-slate-100'
+                      ? 'border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 to-cyan-500/10 text-emerald-200 shadow-[0_6px_18px_rgba(16,185,129,0.12)]'
+                      : 'border border-transparent text-slate-300 hover:bg-white/[0.04] hover:text-slate-100'
                   }`}
                 >
                   <Icon
                     className={`h-[18px] w-[18px] shrink-0 ${
-                      isActive ? 'text-sky-400' : 'text-slate-400'
+                      isActive ? 'text-emerald-400' : 'text-slate-400'
                     }`}
                   />
                   {!isCollapsed && (
@@ -2166,14 +2181,17 @@ export default function App() {
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Abrir menu lateral"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#334155] bg-slate-900/80 text-slate-200 hover:border-sky-400 md:hidden"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 hover:border-emerald-400/50 md:hidden"
               >
                 <Menu className="h-5 w-5" />
               </button>
 
               <div className="flex min-w-0 items-center gap-2 text-sm">
-                <span className="hidden text-slate-400 sm:inline whitespace-nowrap">
-                  Radar Pet Pro
+                <span className="hidden font-display font-bold tracking-tight text-white sm:inline whitespace-nowrap">
+                  Optima
+                  <span className="bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
+                    Seller
+                  </span>
                 </span>
                 <span
                   className="hidden text-slate-600 sm:inline"
@@ -2189,7 +2207,7 @@ export default function App() {
                     <span className="text-slate-600" aria-hidden="true">
                       /
                     </span>
-                    <span className="truncate font-semibold text-slate-50">
+                    <span className="truncate font-semibold text-white">
                       {currentSubTab.label}
                     </span>
                   </>
@@ -2199,8 +2217,8 @@ export default function App() {
 
             <div className="relative flex flex-wrap items-center gap-2.5">
               {/* Seletor de Conta (Todas as contas + Contas_Conectadas por Usuário) */}
-              <div className="flex min-h-[40px] items-center gap-2 rounded-xl border border-[#334155] bg-slate-900/80 px-3 text-xs font-semibold text-slate-200">
-                <Store className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <div className="flex min-h-[40px] items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-semibold text-slate-200 backdrop-blur-md transition hover:border-white/20">
+                <Store className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 <select
                   value={selectedAccount ? selectedAccount.id : 'all'}
                   onChange={(e) => setSelectedAccountId(e.target.value)}
@@ -2208,7 +2226,7 @@ export default function App() {
                   data-testid="account-selector"
                   className="max-w-[175px] cursor-pointer bg-transparent py-1 pr-1 text-xs font-semibold text-slate-100 focus:outline-none sm:max-w-[230px]"
                 >
-                  <option value="all" className="bg-slate-900 text-slate-100">
+                  <option value="all" className="bg-[#0D1322] text-slate-100">
                     Todas as contas
                     {userConnectedAccounts.length > 0
                       ? ` (${userConnectedAccounts.length})`
@@ -2218,7 +2236,7 @@ export default function App() {
                     <option
                       key={acc.id}
                       value={acc.id}
-                      className="bg-slate-900 text-slate-100"
+                      className="bg-[#0D1322] text-slate-100"
                     >
                       {acc.marketplace
                         ? `${acc.nomeConta} (${acc.marketplace})`
@@ -2232,7 +2250,7 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   data-testid="last-sync-age-label"
-                  className="hidden items-center gap-1 rounded-lg border border-[#334155]/80 bg-slate-900/60 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 xl:inline-flex whitespace-nowrap"
+                  className="hidden items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 font-tabular text-[11px] font-medium text-slate-300 xl:inline-flex whitespace-nowrap"
                 >
                   {lastSyncAgeLabel}
                 </span>
@@ -2247,7 +2265,7 @@ export default function App() {
                       : 'Sincronizar anúncios e promoções reais do Mercado Livre'
                   }
                   data-testid="sync-mercadolivre-btn"
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-gradient-to-r from-emerald-500/15 to-cyan-500/10 px-3 py-2 text-xs font-semibold text-emerald-200 transition hover:border-emerald-400/60 hover:from-emerald-500/25 hover:to-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 shrink-0 ${
@@ -2451,6 +2469,9 @@ export default function App() {
             </div>
           )}
 
+          {/* Barra Executiva Discreta: Palavra & Mentalidade do Dia */}
+          <DailyMessageBanner variant="bar" />
+
           {/* Barra Fixa Executiva: Minha Loja (Estatísticas Gerais) */}
           <MyStoreStatsBar
             storeName={
@@ -2585,6 +2606,7 @@ export default function App() {
                 onRefreshMlMetrics={() => {
                   void fetchMlRealMetrics(authSession, { force: true });
                   void fetchMlResumoPeriodo(authSession, { force: true });
+                  setActionRefreshSignal((prev) => prev + 1);
                 }}
                 onOpenListingInRescue={(item: MlItemRealMetrics) => {
                   setRescuePrefill({
@@ -2611,6 +2633,9 @@ export default function App() {
                   setFactoryPrefill(payload);
                   setActiveModule('fabrica');
                 }}
+                authToken={authSession.token}
+                actionRefreshSignal={actionRefreshSignal}
+                onNavigateModule={(moduleId) => setActiveModule(moduleId)}
               />
             )}
 
