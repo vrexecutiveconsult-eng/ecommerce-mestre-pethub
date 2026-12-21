@@ -5737,3 +5737,175 @@ test('buildOfficialHourlyRankings filtra e ordena rigorosamente por período (24
   assert.equal(r30.maiorConversao[0].itemId, 'MLB102'); // 45/180 = 25% > 30/800 = 3.75%
 });
 
+import {
+  extractMlItemMetadataFromApiBody,
+  groupPromotionsByMlbId,
+  mergeMlPromoMetadataWithCatalogFallback,
+} from './ecommerceLogic';
+import type { MlPromocaoRealItem } from '../types/mlMetrics';
+
+test('groupPromotionsByMlbId agrupa múltiplas campanhas pelo MLB_ID sem duplicar o anúncio e preserva permalink literal', () => {
+  const basePromo = (overrides: Partial<MlPromocaoRealItem>): MlPromocaoRealItem => ({
+    contaId: 'conta-ml-1',
+    nomeConta: 'PlacePet',
+    sellerId: '123456',
+    itemId: 'MLB-4455667788',
+    titulo: 'Ração Golden Formula Cães Adultos Carne e Arroz 15kg',
+    title: 'Ração Golden Formula Cães Adultos Carne e Arroz 15kg',
+    sellerSku: 'RAC-GOLD-15',
+    SELLER_SKU: 'RAC-GOLD-15',
+    url: 'https://produto.mercadolivre.com.br/MLB-4455667788-racao-golden-formula-15kg-_JM',
+    permalink: 'https://produto.mercadolivre.com.br/MLB-4455667788-racao-golden-formula-15kg-_JM',
+    thumbnail: 'http://http2.mlstatic.com/D_NQ_NP_gold.jpg',
+    promocaoId: 'CAMP-1',
+    promocaoNome: 'Oferta do Dia 10%',
+    promocaoTipo: 'DEAL',
+    status: 'candidate',
+    statusLabel: 'Elegível',
+    original_price: 180,
+    deal_price: 162,
+    desconto_pct: 10,
+    preco_atual: 180,
+    tarifa_ml: 20,
+    frete: 18,
+    imposto_valor: 9.72,
+    custo_real: 95,
+    gastos: 2,
+    gasto_operacional_rateado: 2,
+    lucro_liquido: 17.28,
+    lucro_liquido_antes_gastos: 19.28,
+    margem_real: 10.67,
+    lucro_preco_atual: 31,
+    margem_preco_atual: 17.2,
+    preco_ideal: 165,
+    atinge_meta: true,
+    em_prejuizo: false,
+    meta_lucro_label: '10%',
+    fonte_promocao: 'seller_promotions',
+    status_custo: 'Com Custo',
+    classificacao: 'lucrativa',
+    ...overrides,
+  });
+
+  const grouped = groupPromotionsByMlbId([
+    basePromo({
+      promocaoId: 'CAMP-20PCT',
+      promocaoNome: 'Mega Liquidação 20%',
+      status: 'candidate',
+      deal_price: 144,
+      desconto_pct: 20,
+      lucro_liquido: 1.5,
+    }),
+    basePromo({
+      promocaoId: 'CAMP-12PCT',
+      promocaoNome: 'Vitrine Ativa 12%',
+      status: 'started',
+      statusLabel: 'Ativa',
+      deal_price: 158.4,
+      desconto_pct: 12,
+      lucro_liquido: 14.1,
+    }),
+    basePromo({
+      promocaoId: 'CAMP-8PCT',
+      promocaoNome: 'Campanha Leve 8%',
+      status: 'candidate',
+      deal_price: 165.6,
+      desconto_pct: 8,
+      lucro_liquido: 20.4,
+    }),
+  ]);
+
+  assert.equal(grouped.length, 1);
+  const g = grouped[0];
+  assert.equal(g.itemId, 'MLB4455667788');
+  assert.equal(g.statusPrincipalLabel, '✅ Você já ativou');
+  assert.equal(g.hasActiveCampaign, true);
+  assert.equal(g.hasEligibleCampaign, true);
+  assert.equal(g.opcoesCampanha.length, 3);
+  assert.equal(g.campanhaPrincipal.promocaoId, 'CAMP-12PCT'); // ativa primeiro
+  assert.equal(g.opcoesCampanha[1].promocaoId, 'CAMP-8PCT'); // maior lucro entre elegíveis
+  assert.equal(g.opcoesCampanha[2].promocaoId, 'CAMP-20PCT');
+  assert.equal(
+    g.permalink,
+    'https://produto.mercadolivre.com.br/MLB-4455667788-racao-golden-formula-15kg-_JM'
+  );
+  assert.equal(g.thumbnail, 'https://http2.mlstatic.com/D_NQ_NP_gold.jpg');
+});
+
+test('extractMlItemMetadataFromApiBody e mergeMlPromoMetadataWithCatalogFallback extraem foto HTTPS, título real, SELLER_SKU e permalink sem texto genérico', () => {
+  const extracted = extractMlItemMetadataFromApiBody({
+    id: 'MLB-5649528745',
+    title: 'Bebedouro Fonte Automática Para Gatos Inox 2L Silenciosa',
+    pictures: [{ url: 'http://http2.mlstatic.com/D_pic.jpg', secure_url: 'https://http2.mlstatic.com/D_pic_sec.jpg' }],
+    secure_thumbnail: 'https://http2.mlstatic.com/D_thumb_sec.jpg',
+    thumbnail: 'http://http2.mlstatic.com/D_thumb.jpg',
+    attributes: [{ id: 'SELLER_SKU', value_name: 'BEB-INOX-2L' }],
+    permalink: 'https://produto.mercadolivre.com.br/MLB-5649528745-bebedouro-fonte-inox-_JM',
+    price: 129.9,
+    original_price: 149.9,
+    listing_type_id: 'gold_pro',
+    catalog_listing: false,
+    status: 'active',
+  });
+  assert.ok(extracted);
+  assert.equal(extracted.itemId, 'MLB5649528745');
+  assert.equal(extracted.title, 'Bebedouro Fonte Automática Para Gatos Inox 2L Silenciosa');
+  assert.equal(extracted.thumbnail, 'https://http2.mlstatic.com/D_pic_sec.jpg');
+  assert.equal(extracted.sellerSku, 'BEB-INOX-2L');
+  assert.equal(
+    extracted.permalink,
+    'https://produto.mercadolivre.com.br/MLB-5649528745-bebedouro-fonte-inox-_JM'
+  );
+
+  // Fallback para secure_thumbnail / thumbnail (forçando https://) quando pictures estiver vazio
+  const extractedThumbFallback = extractMlItemMetadataFromApiBody({
+    id: 'MLB5649528746',
+    title: 'Arranhador Torre 3 Andares Pelúcia Cinza',
+    thumbnail: 'http://http2.mlstatic.com/D_NQ_NP_torre.jpg',
+    seller_custom_field: 'ARR-3AND',
+    permalink: 'https://produto.mercadolivre.com.br/MLB-5649528746-arranhador-torre-_JM',
+    price: 199,
+  });
+  assert.equal(extractedThumbFallback?.thumbnail, 'https://http2.mlstatic.com/D_NQ_NP_torre.jpg');
+  assert.equal(extractedThumbFallback?.sellerSku, 'ARR-3AND');
+
+  // Cruzamento com Catalogo_Lojas quando lote/individual falhar ou vier com título antigo genérico
+  const merged = mergeMlPromoMetadataWithCatalogFallback({
+    itemId: 'MLB-5649528747',
+    prevMeta: {
+      titulo: 'Anúncio ativo no Mercado Livre',
+      thumbnail: '',
+      sellerSku: '',
+      permalinkLiteral: '',
+    },
+    catalogFallback: {
+      itemId: 'MLB5649528747',
+      titulo: 'Kit 4 Tapetes Higiênicos Laváveis Pet Grande',
+      thumbnail: 'http://http2.mlstatic.com/D_tapete_lavavel.jpg',
+      sellerSku: 'TAP-LAV-4',
+      permalink: 'https://produto.mercadolivre.com.br/MLB-5649528747-kit-4-tapetes-lavaveis-_JM',
+      preco: 89.9,
+      originalPrice: 109.9,
+      catalogo: false,
+    },
+  });
+  assert.equal(merged.titulo, 'Kit 4 Tapetes Higiênicos Laváveis Pet Grande');
+  assert.equal(merged.thumbnail, 'https://http2.mlstatic.com/D_tapete_lavavel.jpg');
+  assert.equal(merged.sellerSku, 'TAP-LAV-4');
+  assert.equal(
+    merged.permalinkLiteral,
+    'https://produto.mercadolivre.com.br/MLB-5649528747-kit-4-tapetes-lavaveis-_JM'
+  );
+
+  // Nunca retorna "Anúncio ativo no Mercado Livre" mesmo sem título/SKU/slug
+  const emptyTitleResolved = resolveRealListingDisplayTitle({
+    titulo: 'Anúncio ativo no Mercado Livre',
+    itemId: 'MLB5649528748',
+    sellerSku: '',
+    permalink: 'https://produto.mercadolivre.com.br/MLB-5649528748',
+  });
+  assert.notEqual(emptyTitleResolved, 'Anúncio ativo no Mercado Livre');
+  assert.equal(emptyTitleResolved, 'Anúncio MLB5649528748');
+});
+
+

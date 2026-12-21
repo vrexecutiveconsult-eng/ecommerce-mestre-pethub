@@ -17,6 +17,7 @@ import {
 import {
   buildOfficialHourlyRankings,
   computeWindowConversionPct,
+  groupPromotionsByMlbId,
   resolveRealListingDisplayTitle,
   buildMlOrdersSearchUrl,
   buildMlPromotionsHeaders,
@@ -70,6 +71,7 @@ import {
   extractMercadoLivreCustId,
   extractMlPromotionPriceAndDiscount,
   extractMlSellerSkuFromItemBody,
+  extractMlItemMetadataFromApiBody,
   extractMlbItemIdFromUrl,
   extractProductSlugTitleFromUrl,
   extractSearchQueryFromBrazilUrl,
@@ -96,6 +98,8 @@ import {
   matchesRadarPlatformUrl,
   matchesSearchQueryStrictly,
   mergeInventoryBatchWithExisting,
+  mergeMlPromoMetadataWithCatalogFallback,
+  type CatalogoLojaPromoFallback,
   ML_PROMOTIONS_PERMISSION_WARNING,
   normalizeFavoriteListingUrl,
   normalizeMarketTrendsReport,
@@ -21948,7 +21952,7 @@ async function handleMlPromotions(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const forceRefresh = isForceRefreshRequest(req);
-  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes::${reqContaId.toLowerCase() || 'todos'}`;
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v2::${reqContaId.toLowerCase() || 'todos'}`;
 
   if (!forceRefresh) {
     const cached = getCachedMlPayload<Record<string, unknown>>(cacheKey);
@@ -21969,10 +21973,25 @@ async function handleMlPromotions(
       },
       userExpenses,
       profitTarget,
+      catalogoLojasRows,
     ] = await Promise.all([
       resolveTargetOAuthAccountsForUser(user.usuario, reqContaId),
       readUserOperationalExpenses(user.usuario).catch(() => []),
       readUserProfitTarget(user.usuario).catch(() => null),
+      (async () => {
+        try {
+          const gt = await getGoogleAccessToken();
+          const sid = await resolveSpreadsheetId(gt);
+          return await readSheetTabRecords(
+            gt,
+            sid,
+            TAB_CATALOGO_LOJAS,
+            HEADERS_CATALOGO_LOJAS
+          ).catch(() => []);
+        } catch {
+          return [] as Array<Record<string, string>>;
+        }
+      })(),
     ]);
 
     if (oauthAccounts.length === 0) {
@@ -22007,6 +22026,61 @@ async function handleMlPromotions(
       return;
     }
 
+    // Índice cruzado da aba Catalogo_Lojas para garantir 100% de título real, SKU, thumbnail e permalink
+    const userNorm = user.usuario.trim().toLowerCase();
+    const catalogoByContaMlb = new Map<string, CatalogoLojaPromoFallback>();
+    const catalogoByMlb = new Map<string, CatalogoLojaPromoFallback>();
+    for (const row of catalogoLojasRows) {
+      if (String(row.Usuario || '').trim().toLowerCase() !== userNorm) continue;
+      const rawUrl = String(row.URL_Produto || row.Permalink || '').trim();
+      const normMlb = normalizeMlAdId(
+        row.ID_Anuncio || extractMlbItemIdFromUrl(rawUrl) || ''
+      );
+      if (!normMlb || !/^MLB\d+$/.test(normMlb)) continue;
+
+      const rawTitle = String(row.Titulo || '').trim();
+      const cleanTitle =
+        rawTitle &&
+        !isGenericMarketplaceTitle(rawTitle) &&
+        !/^#?MLB[-_]?\d+$/i.test(rawTitle) &&
+        !/^An[uú]ncio ativo no Mercado Livre$/i.test(rawTitle)
+          ? rawTitle
+          : '';
+      const cleanThumb = String(row.Thumbnail || row.Imagem || row.Foto || '')
+        .trim()
+        .replace(/^http:\/\//i, 'https://');
+      const cleanSku = String(
+        row.Seller_SKU || row.SKU_UpSeller || row.SKU || ''
+      ).trim();
+      const cleanPermalink =
+        rawUrl && !/^https?:\/\/produto\.mercadolivre\.com\.br\/MLB-?\d+\/?$/i.test(rawUrl)
+          ? rawUrl
+          : '';
+
+      const fallbackEntry: CatalogoLojaPromoFallback = {
+        itemId: normMlb,
+        titulo: cleanTitle,
+        thumbnail: cleanThumb,
+        sellerSku: cleanSku,
+        permalink: cleanPermalink || rawUrl,
+        preco: Number(parseSheetNum(row.Preco, 0).toFixed(2)),
+        originalPrice: Number(parseSheetNum(row.Original_Price, 0).toFixed(2)),
+        catalogo: isFlagSim(row.Catalogo),
+      };
+
+      const rConta = String(row.Conta_ID || '').trim().toLowerCase();
+      if (rConta) {
+        const prevConta = catalogoByContaMlb.get(`${rConta}::${normMlb}`);
+        if (!prevConta || (!prevConta.titulo && fallbackEntry.titulo)) {
+          catalogoByContaMlb.set(`${rConta}::${normMlb}`, fallbackEntry);
+        }
+      }
+      const prevGlobal = catalogoByMlb.get(normMlb);
+      if (!prevGlobal || (!prevGlobal.titulo && fallbackEntry.titulo)) {
+        catalogoByMlb.set(normMlb, fallbackEntry);
+      }
+    }
+
     const campanhasUsuario: Array<Record<string, unknown>> = [];
     const promocoes: MlRealPromotionEntry[] = [];
     const dedupePromoKeys = new Set<string>();
@@ -22022,6 +22096,18 @@ async function handleMlPromotions(
 
       const { accessToken, sellerId, nickname } = tokenInfo;
       const nomeConta = acc.nomeConta || nickname || acc.contaId;
+      const contaKey = acc.contaId.trim().toLowerCase();
+      const getCatalogFallbackForMlb = (
+        mlbId: string
+      ): CatalogoLojaPromoFallback | null => {
+        const norm = normalizeMlAdId(mlbId);
+        if (!norm) return null;
+        return (
+          catalogoByContaMlb.get(`${contaKey}::${norm}`) ||
+          catalogoByMlb.get(norm) ||
+          null
+        );
+      };
       const accountMonthlyExpenses = sumOperationalExpensesForAccount(
         userExpenses,
         acc.contaId
@@ -22078,10 +22164,10 @@ async function handleMlPromotions(
             permissionDeniedDetected = true;
           }
           for (const rawEntry of resCamp.items) {
-            const entryItemId = String(rawEntry.id || rawEntry.item_id || '')
-              .trim()
-              .toUpperCase();
-            if (entryItemId) {
+            const rawId = rawEntry.id || rawEntry.item_id || '';
+            const entryItemId =
+              normalizeMlAdId(rawId) || String(rawId).trim().toUpperCase();
+            if (entryItemId && /^MLB\d+$/.test(entryItemId)) {
               campaignItemEntries.push({ itemId: entryItemId, rawPromo: rawEntry });
             }
           }
@@ -22103,7 +22189,8 @@ async function handleMlPromotions(
       const liveActiveIdsSet = new Set<string>(
         accountMetrics.items
           .filter((it) => String(it.status || '').toLowerCase() === 'active')
-          .map((it) => it.itemId.toUpperCase())
+          .map((it) => normalizeMlAdId(it.itemId) || it.itemId.toUpperCase())
+          .filter((id) => /^MLB\d+$/.test(id))
       );
       try {
         const { ids: activeFoundIds } = await fetchAllMlSellerItemIds({
@@ -22113,7 +22200,8 @@ async function handleMlPromotions(
           logPrefix: '[ML Promoções]',
         });
         for (const fid of activeFoundIds) {
-          liveActiveIdsSet.add(fid);
+          const normFid = normalizeMlAdId(fid);
+          if (normFid && /^MLB\d+$/.test(normFid)) liveActiveIdsSet.add(normFid);
         }
       } catch {
         // Mantém os IDs já lidos em accountMetrics
@@ -22126,6 +22214,7 @@ async function handleMlPromotions(
           titulo: string;
           sellerSku: string;
           url: string;
+          permalinkLiteral: string;
           thumbnail: string;
           preco: number;
           originalPrice: number;
@@ -22136,23 +22225,44 @@ async function handleMlPromotions(
           unidades30d: number;
         }
       >(
-        accountMetrics.items.map((it) => [
-          it.itemId.toUpperCase(),
-          {
-            itemId: it.itemId,
-            titulo: it.titulo,
-            sellerSku: it.sellerSku,
-            url: it.url,
-            thumbnail: it.thumbnail || '',
-            preco: it.preco,
-            originalPrice: it.originalPrice,
-            listingTypeId: it.listingTypeId,
-            catalogo: it.catalogo,
-            status: it.status,
-            faturamento30d: Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
-            unidades30d: Math.max(0, Number(it.janelas?.d30?.unidades) || 0),
-          },
-        ])
+        accountMetrics.items
+          .map((it) => {
+            const normId = normalizeMlAdId(it.itemId);
+            if (!normId || !/^MLB\d+$/.test(normId)) return null;
+            const rawUrl = String(it.url || '').trim();
+            const rawTitulo = String(it.titulo || '').trim();
+            const cleanSeedTitle =
+              rawTitulo &&
+              !isGenericMarketplaceTitle(rawTitulo) &&
+              !/^#?MLB[-_]?\d+$/i.test(rawTitulo) &&
+              !/^An[uú]ncio ativo no Mercado Livre$/i.test(rawTitulo)
+                ? rawTitulo
+                : '';
+            const mergedSeed = mergeMlPromoMetadataWithCatalogFallback({
+              itemId: normId,
+              prevMeta: {
+                titulo: cleanSeedTitle,
+                sellerSku: it.sellerSku,
+                url: rawUrl,
+                permalinkLiteral:
+                  rawUrl &&
+                  !/^https?:\/\/produto\.mercadolivre\.com\.br\/MLB-?\d+\/?$/i.test(rawUrl)
+                    ? rawUrl
+                    : '',
+                thumbnail: String(it.thumbnail || '').replace(/^http:\/\//i, 'https://'),
+                preco: it.preco,
+                originalPrice: it.originalPrice,
+                listingTypeId: it.listingTypeId,
+                catalogo: it.catalogo,
+                status: it.status,
+                faturamento30d: Math.max(0, Number(it.janelas?.d30?.faturamento) || 0),
+                unidades30d: Math.max(0, Number(it.janelas?.d30?.unidades) || 0),
+              },
+              catalogFallback: getCatalogFallbackForMlb(normId),
+            });
+            return [normId, mergedSeed] as const;
+          })
+          .filter((pair): pair is readonly [string, ReturnType<typeof mergeMlPromoMetadataWithCatalogFallback>] => Boolean(pair))
       );
 
       // 4) Consulta direta GET /seller-promotions/items/{item_id}?app_version=v2 com header version: v2 em lotes paralelos para TODOS os anúncios ativos
@@ -22168,7 +22278,8 @@ async function handleMlPromotions(
         );
 
         for (let j = 0; j < chunkIds.length; j += 1) {
-          const itemId = chunkIds[j];
+          const itemId = normalizeMlAdId(chunkIds[j]);
+          if (!itemId) continue;
           const resItemPromo = batchPromos[j];
           if (resItemPromo.permissionDenied) {
             permissionDeniedDetected = true;
@@ -22182,80 +22293,148 @@ async function handleMlPromotions(
         }
       }
 
-      // 5) Consulta direta GET /items?ids=... para TODOS os anúncios ativos + itens em promoções para verificar original_price > price na vitrine
-      const allLiveInspectIds = Array.from(
-        new Set([
-          ...activeItemIds,
-          ...perItemPromoEntries.map((e) => e.itemId),
-          ...campaignItemEntries.map((e) => e.itemId),
-        ])
-      ).slice(0, 400);
+      // 5) Enriquecimento obrigatório via GET https://api.mercadolibre.com/items?ids=... em lotes de no máximo 20
+      const promoUniqueIds = Array.from(
+        new Set(
+          [
+            ...perItemPromoEntries.map((e) => normalizeMlAdId(e.itemId)),
+            ...campaignItemEntries.map((e) => normalizeMlAdId(e.itemId)),
+          ].filter((id) => /^MLB\d+$/.test(id))
+        )
+      );
+      const promoUniqueSet = new Set(promoUniqueIds);
+      const allLiveInspectIds = [
+        ...promoUniqueIds,
+        ...activeItemIds.filter((id) => !promoUniqueSet.has(id)),
+      ];
+      const batchSuccessIds = new Set<string>();
 
-      for (let i = 0; i < allLiveInspectIds.length; i += 20) {
-        const chunkIds = allLiveInspectIds.slice(i, i + 20);
-        try {
-          const mResp = await fetch(
-            `https://api.mercadolibre.com/items?ids=${chunkIds.join(',')}`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-            }
-          );
+      const applyEnrichedMlItemBody = (b: Record<string, unknown>) => {
+        const extracted = extractMlItemMetadataFromApiBody(b);
+        if (!extracted) return;
+        const prev = itemMetaById.get(extracted.itemId);
+        const merged = mergeMlPromoMetadataWithCatalogFallback({
+          itemId: extracted.itemId,
+          apiMeta: extracted,
+          prevMeta: prev,
+          catalogFallback: getCatalogFallbackForMlb(extracted.itemId),
+        });
+        itemMetaById.set(extracted.itemId, merged);
+        if (extracted.title) {
+          batchSuccessIds.add(extracted.itemId);
+        }
+      };
+
+      const fetchMultigetBatch = async (chunkIds: string[]) => {
+        const url = `https://api.mercadolibre.com/items?ids=${chunkIds.join(',')}`;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const mResp = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          });
           if (mResp.status === 401 || mResp.status === 403) {
             permissionDeniedDetected = true;
+            return;
+          }
+          if (mResp.status === 429 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
             continue;
           }
-          if (!mResp.ok) continue;
+          if (!mResp.ok) return;
           const mData = (await mResp.json().catch(() => [])) as Array<{
             code?: number;
             body?: Record<string, unknown>;
           }>;
-          if (!Array.isArray(mData)) continue;
+          if (!Array.isArray(mData)) return;
           for (const entry of mData) {
             if (entry.code !== 200 || !entry.body) continue;
-            const b = entry.body;
-            const id = String(b.id || '').trim().toUpperCase();
-            if (!id) continue;
-            const sellerSku = extractMlSellerSkuFromItemBody(b);
-            const pics = Array.isArray(b.pictures)
-              ? (b.pictures as Array<Record<string, unknown>>)
-              : [];
-            const thumb = String(
-              pics[0]?.secure_url ||
-                pics[0]?.url ||
-                b.secure_thumbnail ||
-                b.thumbnail ||
-                ''
-            ).replace(/^http:\/\//i, 'https://');
-            const prev = itemMetaById.get(id);
-            const livePrice = Number(b.price) || prev?.preco || 0;
-            const liveOriginalPrice =
-              b.original_price !== null && b.original_price !== undefined
-                ? Number(b.original_price) || 0
-                : prev?.originalPrice || livePrice;
-            itemMetaById.set(id, {
-              itemId: id,
-              titulo: String(b.title || prev?.titulo || id).trim(),
-              sellerSku: sellerSku || prev?.sellerSku || '',
-              url: resolveMlOfficialPermalink(b.permalink || prev?.url, id),
-              thumbnail: thumb || prev?.thumbnail || '',
-              preco: Number(livePrice.toFixed(2)),
-              originalPrice: Number(liveOriginalPrice.toFixed(2)),
-              listingTypeId: String(b.listing_type_id || prev?.listingTypeId || '').trim(),
-              catalogo: Boolean(b.catalog_listing ?? prev?.catalogo),
-              status: String(b.status || prev?.status || 'active').trim().toLowerCase(),
-              faturamento30d: prev?.faturamento30d ?? 0,
-              unidades30d: prev?.unidades30d ?? 0,
-            });
+            applyEnrichedMlItemBody(entry.body);
           }
+          return;
+        }
+      };
+
+      for (let i = 0; i < allLiveInspectIds.length; i += 20) {
+        const chunkIds = allLiveInspectIds.slice(i, i + 20);
+        try {
+          await fetchMultigetBatch(chunkIds);
         } catch {
-          // Segue com fallback seguro
+          // Segue com fallback individual + Catalogo_Lojas abaixo
         }
       }
 
+      // Fallback individual oficial GET /items/{mlbId} para qualquer MLB_ID ausente ou incompleto após o multiget
+      const hasIncompletePromoMeta = (id: string): boolean => {
+        const m = itemMetaById.get(id);
+        if (!m) return true;
+        if (!batchSuccessIds.has(id)) return true;
+        if (!m.thumbnail || !m.permalinkLiteral || !m.sellerSku) return true;
+        if (
+          !m.titulo ||
+          /^#?MLB[-_]?\d+$/i.test(m.titulo) ||
+          /^An[uú]ncio\s+(?:SKU\s+|MLB\d+|Mercado Livre)/i.test(m.titulo) ||
+          isGenericMarketplaceTitle(m.titulo)
+        ) {
+          return true;
+        }
+        return false;
+      };
+
+      const unhydratedPromoIds = promoUniqueIds.filter(hasIncompletePromoMeta);
+      if (unhydratedPromoIds.length > 0) {
+        for (let i = 0; i < unhydratedPromoIds.length; i += 8) {
+          const batch = unhydratedPromoIds.slice(i, i + 8);
+          await Promise.allSettled(
+            batch.map(async (id) => {
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                const sResp = await fetch(
+                  `https://api.mercadolibre.com/items/${encodeURIComponent(id)}`,
+                  {
+                    headers: {
+                      Authorization: `Bearer ${accessToken}`,
+                      Accept: 'application/json',
+                    },
+                  }
+                );
+                if (sResp.status === 429 && attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 350));
+                  continue;
+                }
+                if (sResp.status === 401 || sResp.status === 403) {
+                  permissionDeniedDetected = true;
+                  return;
+                }
+                if (!sResp.ok) return;
+                const bodyObj = (await sResp.json().catch(() => null)) as Record<
+                  string,
+                  unknown
+                > | null;
+                if (bodyObj && bodyObj.id) {
+                  applyEnrichedMlItemBody(bodyObj);
+                }
+                return;
+              }
+            })
+          );
+        }
+      }
+
+      // Garantia cruzada final com Catalogo_Lojas para todos os promoUniqueIds mesmo se /items individuais falharem
+      for (const pid of promoUniqueIds) {
+        const merged = mergeMlPromoMetadataWithCatalogFallback({
+          itemId: pid,
+          prevMeta: itemMetaById.get(pid) || null,
+          catalogFallback: getCatalogFallbackForMlb(pid),
+        });
+        itemMetaById.set(pid, merged);
+      }
+
       const startedItemsInAccount = new Set<string>();
+      const campaignNameById = new Map<string, string>(
+        userCampaigns.filter((c) => c.id && c.nome).map((c) => [c.id, c.nome])
+      );
 
       const appendPromotionRecord = (
         meta: {
@@ -22263,6 +22442,7 @@ async function handleMlPromotions(
           titulo: string;
           sellerSku: string;
           url: string;
+          permalinkLiteral?: string;
           thumbnail: string;
           preco: number;
           originalPrice: number;
@@ -22286,6 +22466,7 @@ async function handleMlPromotions(
         const promocaoNome = String(
           p.name ||
             p.__campaignName ||
+            (promocaoId ? campaignNameById.get(promocaoId) : '') ||
             promocaoTipo ||
             (normalizedStatus === 'started' ? 'Promoção Ativa' : 'Campanha Elegível')
         ).trim();
@@ -22369,11 +22550,15 @@ async function handleMlPromotions(
               ? 'prejuizo'
               : baseClassificacao;
 
-        const officialPermalink = resolveMlOfficialPermalink(
-          meta.url || p.permalink,
-          meta.itemId
-        );
-        const fullTitle = String(meta.titulo || p.title || meta.itemId).trim();
+        const officialPermalink =
+          String(meta.permalinkLiteral || '').trim() ||
+          resolveMlOfficialPermalink(meta.url || p.permalink, meta.itemId);
+        const fullTitle = resolveRealListingDisplayTitle({
+          titulo: meta.titulo || (typeof p.title === 'string' ? p.title : ''),
+          itemId: meta.itemId,
+          sellerSku: meta.sellerSku,
+          permalink: officialPermalink,
+        });
 
         promocoes.push({
           contaId: acc.contaId,
@@ -22418,45 +22603,44 @@ async function handleMlPromotions(
       };
 
       for (const entry of perItemPromoEntries) {
-        const meta = itemMetaById.get(entry.itemId) || {
-          itemId: entry.itemId,
-          titulo: entry.itemId,
-          sellerSku: '',
-          url: resolveMlOfficialPermalink(entry.rawPromo.permalink, entry.itemId),
-          thumbnail: '',
-          preco:
-            Number(entry.rawPromo.original_price) ||
-            Number(entry.rawPromo.price) ||
-            0,
-          originalPrice: Number(entry.rawPromo.original_price) || 0,
-          listingTypeId: '',
-          catalogo: false,
-          faturamento30d: 0,
-          unidades30d: 0,
-        };
+        const meta =
+          itemMetaById.get(entry.itemId) ||
+          mergeMlPromoMetadataWithCatalogFallback({
+            itemId: entry.itemId,
+            prevMeta: {
+              titulo: String(entry.rawPromo.title || '').trim(),
+              sellerSku: String(entry.rawPromo.seller_sku || '').trim(),
+              permalinkLiteral: String(entry.rawPromo.permalink || '').trim(),
+              thumbnail: String(entry.rawPromo.thumbnail || '').trim(),
+              preco:
+                Number(entry.rawPromo.original_price) ||
+                Number(entry.rawPromo.price) ||
+                0,
+              originalPrice: Number(entry.rawPromo.original_price) || 0,
+            },
+            catalogFallback: getCatalogFallbackForMlb(entry.itemId),
+          });
         appendPromotionRecord(meta, entry.rawPromo, 'seller_promotions');
       }
 
       for (const campEntry of campaignItemEntries) {
-        const meta = itemMetaById.get(campEntry.itemId) || {
-          itemId: campEntry.itemId,
-          titulo: String(campEntry.rawPromo.title || campEntry.itemId).trim(),
-          sellerSku: '',
-          url: resolveMlOfficialPermalink(
-            campEntry.rawPromo.permalink,
-            campEntry.itemId
-          ),
-          thumbnail: '',
-          preco:
-            Number(campEntry.rawPromo.original_price) ||
-            Number(campEntry.rawPromo.price) ||
-            0,
-          originalPrice: Number(campEntry.rawPromo.original_price) || 0,
-          listingTypeId: '',
-          catalogo: false,
-          faturamento30d: 0,
-          unidades30d: 0,
-        };
+        const meta =
+          itemMetaById.get(campEntry.itemId) ||
+          mergeMlPromoMetadataWithCatalogFallback({
+            itemId: campEntry.itemId,
+            prevMeta: {
+              titulo: String(campEntry.rawPromo.title || '').trim(),
+              sellerSku: String(campEntry.rawPromo.seller_sku || '').trim(),
+              permalinkLiteral: String(campEntry.rawPromo.permalink || '').trim(),
+              thumbnail: String(campEntry.rawPromo.thumbnail || '').trim(),
+              preco:
+                Number(campEntry.rawPromo.original_price) ||
+                Number(campEntry.rawPromo.price) ||
+                0,
+              originalPrice: Number(campEntry.rawPromo.original_price) || 0,
+            },
+            catalogFallback: getCatalogFallbackForMlb(campEntry.itemId),
+          });
         appendPromotionRecord(meta, campEntry.rawPromo, 'seller_promotions');
       }
 
@@ -22490,17 +22674,20 @@ async function handleMlPromotions(
       }
     }
 
-    const totalAtivas = promocoes.filter((p) => p.status === 'started').length;
-    const totalElegiveis = promocoes.filter((p) => p.status !== 'started').length;
-    const totalSemCusto = promocoes.filter((p) => p.status_custo === 'Sem Custo').length;
-    const totalLucroPositivo = promocoes.filter(
-      (p) => p.classificacao === 'lucrativa'
+    const promocoesAgrupadas = groupPromotionsByMlbId(promocoes);
+    const totalAtivas = promocoesAgrupadas.filter((g) => g.hasActiveCampaign).length;
+    const totalElegiveis = promocoesAgrupadas.filter((g) => !g.hasActiveCampaign).length;
+    const totalSemCusto = promocoesAgrupadas.filter(
+      (g) => g.campanhaPrincipal.status_custo === 'Sem Custo'
     ).length;
-    const totalPrejuizo = promocoes.filter(
-      (p) => p.classificacao === 'prejuizo'
+    const totalLucroPositivo = promocoesAgrupadas.filter(
+      (g) => g.campanhaPrincipal.classificacao === 'lucrativa' && !g.campanhaPrincipal.em_prejuizo
     ).length;
-    const totalEmPrejuizoOuAbaixoMeta = promocoes.filter(
-      (p) => p.em_prejuizo === true
+    const totalPrejuizo = promocoesAgrupadas.filter(
+      (g) => g.campanhaPrincipal.classificacao === 'prejuizo'
+    ).length;
+    const totalEmPrejuizoOuAbaixoMeta = promocoesAgrupadas.filter(
+      (g) => g.campanhaPrincipal.em_prejuizo === true || g.campanhaPrincipal.classificacao === 'prejuizo'
     ).length;
 
     const payload = {
@@ -22515,7 +22702,9 @@ async function handleMlPromotions(
       metaLucro: profitTarget,
       campanhasUsuario,
       promocoes,
+      promocoesAgrupadas,
       resumo: {
+        totalAnunciosUnicos: promocoesAgrupadas.length,
         totalPromocoes: promocoes.length,
         totalAtivas,
         totalElegiveis,

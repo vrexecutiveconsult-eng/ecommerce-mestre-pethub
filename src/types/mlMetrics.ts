@@ -250,6 +250,28 @@ export interface MlPromocaoRealItem {
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
 }
 
+export interface MlGroupedPromotionItem {
+  contaId: string;
+  nomeConta: string;
+  sellerId: string;
+  itemId: string;
+  titulo: string;
+  title: string;
+  sellerSku: string;
+  SELLER_SKU: string;
+  url: string;
+  permalink: string;
+  thumbnail: string;
+  statusPrincipal: 'started' | 'candidate' | 'pending';
+  statusPrincipalLabel: '✅ Você já ativou' | '🔥 Promoção Válida - Ativar';
+  hasActiveCampaign: boolean;
+  hasEligibleCampaign: boolean;
+  campanhaPrincipal: MlPromocaoRealItem;
+  opcoesCampanha: MlPromocaoRealItem[];
+  totalCampanhas: number;
+  melhorLucroLiquido: number | null;
+}
+
 export interface MlPromocoesResponse {
   ok: boolean;
   hasConnectedOAuth: boolean;
@@ -272,7 +294,9 @@ export interface MlPromocoesResponse {
     dataFim: string;
   }>;
   promocoes: MlPromocaoRealItem[];
+  promocoesAgrupadas?: MlGroupedPromotionItem[];
   resumo: {
+    totalAnunciosUnicos?: number;
     totalPromocoes?: number;
     totalAtivas: number;
     totalElegiveis: number;
