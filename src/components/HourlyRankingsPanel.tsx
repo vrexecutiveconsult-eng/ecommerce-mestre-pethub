@@ -10,7 +10,10 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
-import { formatBrl } from '../utils/ecommerceLogic';
+import {
+  formatBrl,
+  sanitizeBrasiliaTimestampLabel,
+} from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
 import {
   mapPeriodToWindowField,
@@ -178,14 +181,17 @@ export function HourlyRankingsPanel({
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3 w-3 text-sky-400" />
-              {metrics?.atualizadoEmBr
-                ? `Atualizado em ${metrics.atualizadoEmBr}`
+              {sanitizeBrasiliaTimestampLabel(metrics?.atualizadoEmBr)
+                ? `Atualizado em ${sanitizeBrasiliaTimestampLabel(metrics?.atualizadoEmBr)}`
                 : 'Carregando dados oficiais...'}
             </span>
-            {metrics?.proximaAtualizacaoEmBr && (
+            {sanitizeBrasiliaTimestampLabel(metrics?.proximaAtualizacaoEmBr) && (
               <>
                 <span aria-hidden="true">·</span>
-                <span>Próxima atualização: {metrics.proximaAtualizacaoEmBr}</span>
+                <span>
+                  Próxima atualização:{' '}
+                  {sanitizeBrasiliaTimestampLabel(metrics?.proximaAtualizacaoEmBr)}
+                </span>
               </>
             )}
           </div>

@@ -13573,3 +13573,38 @@ export function computeTodayVisitsMerged(params: {
   );
 }
 
+// Rejeita timestamps zerados, NaN ou anteriores a 2020-01-01 (evita 1969-12-31 21:00:00 em BRT)
+const MIN_VALID_EPOCH_MS = 1_577_836_800_000;
+
+export function isValidEpochTimestampMs(ts: unknown): ts is number {
+  return typeof ts === 'number' && Number.isFinite(ts) && ts >= MIN_VALID_EPOCH_MS;
+}
+
+export function isMlMetricsCacheFresh(params: {
+  atualizadoEmMs: unknown;
+  proximaAtualizacaoEmMs?: unknown;
+  nowMs?: number;
+  ttlMs?: number;
+}): boolean {
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlMs = params.ttlMs ?? 300_000;
+  if (!isValidEpochTimestampMs(params.atualizadoEmMs)) return false;
+  const ageMs = nowMs - params.atualizadoEmMs;
+  if (ageMs < 0 || ageMs > ttlMs) return false;
+  if (
+    params.proximaAtualizacaoEmMs !== undefined &&
+    params.proximaAtualizacaoEmMs !== null
+  ) {
+    if (!isValidEpochTimestampMs(params.proximaAtualizacaoEmMs)) return false;
+    if (nowMs >= params.proximaAtualizacaoEmMs) return false;
+  }
+  return true;
+}
+
+export function sanitizeBrasiliaTimestampLabel(value: unknown): string {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  if (text.startsWith('1969-') || text.startsWith('1970-01-01')) return '';
+  return text;
+}
+

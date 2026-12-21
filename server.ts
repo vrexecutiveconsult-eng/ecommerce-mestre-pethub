@@ -77,7 +77,9 @@ import {
   isGenericMarketplaceTitle,
   isStrictlyDirectProductPermalink,
   isSyntheticMlItemUrl,
+  isMlMetricsCacheFresh,
   isTitleRepeatingOriginal,
+  isValidEpochTimestampMs,
   isValidMlOrderStatus,
   matchMlListingWithUpSellerAndMap,
   matchesRadarPlatformUrl,
@@ -16950,14 +16952,8 @@ async function handleMlSync(
     invalidateUserMlResponseCaches(user.usuario);
 
     for (const acc of accountsToSync) {
-      const mKey = buildMlMetricsCacheKey(user.usuario, acc.contaId);
-      const prevEntry = ML_HOURLY_METRICS_CACHE.get(mKey);
-      if (prevEntry) {
-        ML_HOURLY_METRICS_CACHE.set(mKey, {
-          ...prevEntry,
-          proximaAtualizacaoEmMs: 0,
-        });
-      }
+      // Remove o cache inteiro em vez de gravar proximaAtualizacaoEmMs = 0 (que gerava 1969-12-31 21:00:00)
+      invalidateMlCachesForAccount(user.usuario, acc.contaId);
       void computeAndCacheMlAccountRealMetrics(user.usuario, acc.contaId, true).catch(
         () => {}
       );
@@ -18021,6 +18017,7 @@ function toBrasiliaDateAndHour(tsMs: number): {
 }
 
 function formatMsAsBrasiliaDateTime(tsMs: number): string {
+  const safeTsMs = isValidEpochTimestampMs(tsMs) ? tsMs : Date.now();
   const fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
     year: 'numeric',
@@ -18032,10 +18029,30 @@ function formatMsAsBrasiliaDateTime(tsMs: number): string {
     hour12: false,
   });
   const parts = Object.fromEntries(
-    fmt.formatToParts(new Date(tsMs)).map((p) => [p.type, p.value])
+    fmt.formatToParts(new Date(safeTsMs)).map((p) => [p.type, p.value])
   );
   const hour = parts.hour === '24' ? '00' : parts.hour || '00';
   return `${parts.year || '2026'}-${parts.month || '01'}-${parts.day || '01'} ${hour}:${parts.minute || '00'}:${parts.second || '00'}`;
+}
+
+function sanitizeMlCacheEntryTimestamps(
+  entry: MlAccountMetricsCacheEntry
+): MlAccountMetricsCacheEntry {
+  const validUpdatedMs = isValidEpochTimestampMs(entry.atualizadoEmMs)
+    ? entry.atualizadoEmMs
+    : Date.now();
+  const maxAllowedNextMs = validUpdatedMs + ML_METRICS_CACHE_TTL_MS;
+  const rawNextMs = isValidEpochTimestampMs(entry.proximaAtualizacaoEmMs)
+    ? entry.proximaAtualizacaoEmMs
+    : maxAllowedNextMs;
+  const validNextMs = Math.min(rawNextMs, maxAllowedNextMs);
+  return {
+    ...entry,
+    atualizadoEmMs: validUpdatedMs,
+    atualizadoEmBr: formatMsAsBrasiliaDateTime(validUpdatedMs),
+    proximaAtualizacaoEmMs: validNextMs,
+    proximaAtualizacaoEmBr: formatMsAsBrasiliaDateTime(validNextMs),
+  };
 }
 
 function getBrasiliaIsoOffset(daysAgo: number): string {
@@ -18237,6 +18254,27 @@ async function loadMlMetricsCacheFromSheet(
 
     const parsed = JSON.parse(found.Payload_JSON) as MlAccountMetricsCacheEntry;
     if (parsed && Array.isArray(parsed.items)) {
+      const sheetRowTs = Number(found.Timestamp_Ms);
+      const rawUpdatedMs = isValidEpochTimestampMs(parsed.atualizadoEmMs)
+        ? parsed.atualizadoEmMs
+        : isValidEpochTimestampMs(sheetRowTs)
+          ? sheetRowTs
+          : 0;
+      if (!isValidEpochTimestampMs(rawUpdatedMs)) {
+        return null;
+      }
+      // Garante expiração estrita de 5 minutos (300.000 ms) mesmo em registros antigos da planilha
+      const clampedNextMs = Math.min(
+        isValidEpochTimestampMs(parsed.proximaAtualizacaoEmMs)
+          ? parsed.proximaAtualizacaoEmMs
+          : rawUpdatedMs + ML_METRICS_CACHE_TTL_MS,
+        rawUpdatedMs + ML_METRICS_CACHE_TTL_MS
+      );
+      parsed.atualizadoEmMs = rawUpdatedMs;
+      parsed.atualizadoEmBr = formatMsAsBrasiliaDateTime(rawUpdatedMs);
+      parsed.proximaAtualizacaoEmMs = clampedNextMs;
+      parsed.proximaAtualizacaoEmBr = formatMsAsBrasiliaDateTime(clampedNextMs);
+
       parsed.items = parsed.items.map((it) => ({
         ...it,
         historicoHorario: Array.isArray(it.historicoHorario) ? it.historicoHorario : [],
@@ -18869,8 +18907,22 @@ async function computeAndCacheMlAccountRealMetrics(
 ): Promise<MlAccountMetricsCacheEntry & { cacheHit: boolean }> {
   const cacheKey = buildMlMetricsCacheKey(usuario, contaId);
   let existing = ML_HOURLY_METRICS_CACHE.get(cacheKey);
+  if (existing && !isValidEpochTimestampMs(existing.atualizadoEmMs)) {
+    ML_HOURLY_METRICS_CACHE.delete(cacheKey);
+    existing = undefined;
+  }
 
-  if (!existing) {
+  if (forceRefresh) {
+    // Bypass imediato: limpa caches de resposta/throttle antes da leitura ao vivo no ML
+    invalidateUserMlResponseCaches(usuario);
+    const userNorm = usuario.trim().toLowerCase();
+    const contaNorm = contaId.trim().toLowerCase();
+    for (const throttleKey of Array.from(CACHE_SHEET_WRITE_THROTTLE.keys())) {
+      if (throttleKey.toLowerCase().endsWith(`:${userNorm}:${contaNorm}`)) {
+        CACHE_SHEET_WRITE_THROTTLE.delete(throttleKey);
+      }
+    }
+  } else if (!existing) {
     try {
       const accessToken = await getGoogleAccessToken();
       const spreadsheetId = await resolveSpreadsheetId(accessToken);
@@ -18881,7 +18933,11 @@ async function computeAndCacheMlAccountRealMetrics(
         contaId
       );
       if (sheetCached) {
-        existing = { ...sheetCached, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (Cloud Run)' };
+        existing = {
+          ...sanitizeMlCacheEntryTimestamps(sheetCached),
+          statusLeitura: 'cache_seguro',
+          seloOrigem: '🛡️ Cache Seguro (Cloud Run)',
+        };
         ML_HOURLY_METRICS_CACHE.set(cacheKey, existing);
       }
     } catch {
@@ -18889,14 +18945,32 @@ async function computeAndCacheMlAccountRealMetrics(
     }
   }
 
-  if (!forceRefresh && existing && existing.proximaAtualizacaoEmMs > 0 && Date.now() < existing.proximaAtualizacaoEmMs) {
-    return { ...existing, cacheHit: true, statusLeitura: existing.statusLeitura || 'leitura_direta' };
+  const nowCheckMs = Date.now();
+  if (
+    !forceRefresh &&
+    existing &&
+    isMlMetricsCacheFresh({
+      atualizadoEmMs: existing.atualizadoEmMs,
+      proximaAtualizacaoEmMs: existing.proximaAtualizacaoEmMs,
+      nowMs: nowCheckMs,
+      ttlMs: ML_METRICS_CACHE_TTL_MS,
+    })
+  ) {
+    return {
+      ...sanitizeMlCacheEntryTimestamps(existing),
+      cacheHit: true,
+      statusLeitura: existing.statusLeitura || 'leitura_direta',
+    };
   }
 
   const inflight = ML_METRICS_INFLIGHT.get(cacheKey);
   if (inflight && (!forceRefresh || inflight.forced)) {
     const res = await inflight.promise;
-    return { ...res, cacheHit: !forceRefresh, statusLeitura: res.statusLeitura || 'leitura_direta' };
+    return {
+      ...sanitizeMlCacheEntryTimestamps(res),
+      cacheHit: !forceRefresh,
+      statusLeitura: res.statusLeitura || 'leitura_direta',
+    };
   }
 
   const runner = (async (): Promise<MlAccountMetricsCacheEntry> => {
@@ -18908,8 +18982,12 @@ async function computeAndCacheMlAccountRealMetrics(
     }
 
     if (!tokenInfo || !tokenInfo.accessToken) {
-      if (existing) {
-        return { ...existing, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (Token)' };
+      if (existing && existing.items.length > 0) {
+        return {
+          ...sanitizeMlCacheEntryTimestamps(existing),
+          statusLeitura: 'cache_seguro',
+          seloOrigem: '🛡️ Cache Seguro (Token)',
+        };
       }
       throw new Error(
         `Token OAuth não encontrado ou expirado para a conta "${contaId}".`
@@ -19116,7 +19194,7 @@ async function computeAndCacheMlAccountRealMetrics(
       // TRAVA ANTI-ZERO: aplicada apenas se a API oficial do ML retornou erro HTTP (>= 400)
       if (apiHttpErrorStatus !== null && apiHttpErrorStatus >= 400 && existing && existing.items.length > 0) {
         return {
-          ...existing,
+          ...sanitizeMlCacheEntryTimestamps(existing),
           statusLeitura: 'cache_seguro',
           seloOrigem: `🛡️ Cache Seguro (HTTP ${apiHttpErrorStatus})`,
         };
@@ -19241,8 +19319,12 @@ async function computeAndCacheMlAccountRealMetrics(
 
       return entry;
     } catch (err) {
-      if (existing) {
-        return { ...existing, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (Erro API)' };
+      if (existing && existing.items.length > 0) {
+        return {
+          ...sanitizeMlCacheEntryTimestamps(existing),
+          statusLeitura: 'cache_seguro',
+          seloOrigem: '🛡️ Cache Seguro (Erro API)',
+        };
       }
       throw err;
     }
@@ -19251,10 +19333,15 @@ async function computeAndCacheMlAccountRealMetrics(
   ML_METRICS_INFLIGHT.set(cacheKey, { promise: runner, forced: forceRefresh });
   try {
     const result = await runner;
-    return { ...result, cacheHit: false };
+    return { ...sanitizeMlCacheEntryTimestamps(result), cacheHit: false };
   } catch (err) {
-    if (existing) {
-      return { ...existing, cacheHit: true, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (Fallback)' };
+    if (existing && existing.items.length > 0) {
+      return {
+        ...sanitizeMlCacheEntryTimestamps(existing),
+        cacheHit: true,
+        statusLeitura: 'cache_seguro',
+        seloOrigem: '🛡️ Cache Seguro (Fallback)',
+      };
     }
     throw err;
   } finally {
@@ -19287,10 +19374,14 @@ function enrichListingsWithMlRealMetrics(
   for (const acc of oauthAccounts) {
     const k = buildMlMetricsCacheKey(usuario, acc.contaId);
     const cached = ML_HOURLY_METRICS_CACHE.get(k);
-    if (
-      (!cached || Date.now() >= cached.proximaAtualizacaoEmMs) &&
-      !ML_METRICS_INFLIGHT.has(k)
-    ) {
+    const isFresh =
+      cached &&
+      isMlMetricsCacheFresh({
+        atualizadoEmMs: cached.atualizadoEmMs,
+        proximaAtualizacaoEmMs: cached.proximaAtualizacaoEmMs,
+        ttlMs: ML_METRICS_CACHE_TTL_MS,
+      });
+    if (!isFresh && !ML_METRICS_INFLIGHT.has(k)) {
       void computeAndCacheMlAccountRealMetrics(usuario, acc.contaId, false).catch(
         () => {}
       );
@@ -19610,7 +19701,12 @@ async function fetchMlOfficialItemDetailForUser(
       buildMlMetricsCacheKey(usuario, activeContaId)
     );
     const cachedItem =
-      cacheEntry && Date.now() < cacheEntry.proximaAtualizacaoEmMs
+      cacheEntry &&
+      isMlMetricsCacheFresh({
+        atualizadoEmMs: cacheEntry.atualizadoEmMs,
+        proximaAtualizacaoEmMs: cacheEntry.proximaAtualizacaoEmMs,
+        ttlMs: ML_METRICS_CACHE_TTL_MS,
+      })
         ? cacheEntry.items.find((it) => it.itemId === itemId)
         : undefined;
 
@@ -19954,31 +20050,43 @@ async function handleMlRealMetrics(
     const rankings = buildMlAccountRankings(allItems, periodo);
     const resumoGeral = summarizeOrdersAccountForList(allItems);
     const allCacheHit = entries.every((e) => e.cacheHit);
-    const latestUpdatedMs = Math.max(...entries.map((e) => e.atualizadoEmMs));
-    const earliestNextMs = Math.min(
-      ...entries.map((e) => e.proximaAtualizacaoEmMs)
-    );
+    const validUpdatedList = entries
+      .map((e) => e.atualizadoEmMs)
+      .filter(isValidEpochTimestampMs);
+    const validNextList = entries
+      .map((e) => e.proximaAtualizacaoEmMs)
+      .filter(isValidEpochTimestampMs);
+    const latestUpdatedMs =
+      validUpdatedList.length > 0 ? Math.max(...validUpdatedList) : Date.now();
+    const earliestNextMs =
+      validNextList.length > 0
+        ? Math.min(...validNextList)
+        : latestUpdatedMs + ML_METRICS_CACHE_TTL_MS;
+    const anyFallbackCache = entries.some((e) => e.statusLeitura === 'cache_seguro');
 
     res.status(200).json({
       ok: true,
       hasConnectedOAuth: true,
-      origemDados: 'leitura_direta',
-      seloOrigem: '🟢 Leitura Direta',
+      origemDados: anyFallbackCache ? 'cache_seguro' : 'leitura_direta',
+      seloOrigem: anyFallbackCache ? '🛡️ Cache Seguro (Anti-Zero)' : '🟢 Leitura Direta',
       cacheHit: allCacheHit,
       cacheTtlMinutos: 5,
       atualizadoEmBr: formatMsAsBrasiliaDateTime(latestUpdatedMs),
       proximaAtualizacaoEmBr: formatMsAsBrasiliaDateTime(earliestNextMs),
       periodoSelecionado: periodo,
       resumo: resumoGeral,
-      contas: entries.map((e) => ({
-        contaId: e.contaId,
-        nomeConta: e.nomeConta,
-        sellerId: e.sellerId,
-        totalAnuncios: e.items.length,
-        atualizadoEmBr: e.atualizadoEmBr,
-        proximaAtualizacaoEmBr: e.proximaAtualizacaoEmBr,
-        cacheHit: e.cacheHit,
-      })),
+      contas: entries.map((e) => {
+        const clean = sanitizeMlCacheEntryTimestamps(e);
+        return {
+          contaId: clean.contaId,
+          nomeConta: clean.nomeConta,
+          sellerId: clean.sellerId,
+          totalAnuncios: clean.items.length,
+          atualizadoEmBr: clean.atualizadoEmBr,
+          proximaAtualizacaoEmBr: clean.proximaAtualizacaoEmBr,
+          cacheHit: e.cacheHit,
+        };
+      }),
       items: allItems,
       rankings,
     });
@@ -22581,7 +22689,15 @@ async function handleMlBuyerPeak(
             Accept: 'application/json',
           },
         }).catch(() => null);
-        if (!resp || !resp.ok) break;
+        if (!resp || !resp.ok) {
+          if (resp) {
+            const errTxt = await resp.text().catch(() => '');
+            console.warn(
+              `[ML BuyerPeak] Erro HTTP ${resp.status}: ${errTxt.replace(/\s+/g, ' ').slice(0, 140)}`
+            );
+          }
+          break;
+        }
 
         const data = (await resp.json().catch(() => ({}))) as {
           results?: Array<Record<string, unknown>>;
@@ -22604,6 +22720,7 @@ async function handleMlBuyerPeak(
           if (dateKeyBr > hojeYYYYMMDD) continue;
 
           const orderId = String(order.id || `${acc.contaId}-${ts}`).trim();
+          if (totalPedidosSet.has(orderId)) continue;
           const wkShort = weekdayFmt.format(new Date(ts));
           const wkIdx = weekdayMap[wkShort] ?? 0;
 
@@ -23043,11 +23160,12 @@ async function fetchMlCustomRangeMetrics(params: {
 
   // 1) Pedidos pagos reais no intervalo exato (-03:00)
   const orderIdsByItemDay = new Map<string, Set<string>>();
+  const seenOrderIds = new Set<string>();
   const limit = 50;
   let offset = 0;
   let total = 0;
   let pageCount = 0;
-  const MAX_PAGES = 20;
+  const MAX_PAGES = 30;
 
   do {
     const ordersUrl = buildMlOrdersSearchUrl({
@@ -23072,7 +23190,13 @@ async function fetchMlCustomRangeMetrics(params: {
     } catch {
       break;
     }
-    if (!resp.ok) break;
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      console.warn(
+        `[ML CustomRange] Erro HTTP ${resp.status}: ${errTxt.replace(/\s+/g, ' ').slice(0, 140)}`
+      );
+      break;
+    }
     const data = (await resp.json().catch(() => ({}))) as {
       results?: Array<Record<string, unknown>>;
       paging?: { total?: number };
@@ -23083,6 +23207,10 @@ async function fetchMlCustomRangeMetrics(params: {
     for (const order of orders) {
       if (!isValidMlOrderStatus(order.status)) continue;
       const orderId = String(order.id || '').trim();
+      if (orderId) {
+        if (seenOrderIds.has(orderId)) continue;
+        seenOrderIds.add(orderId);
+      }
       const rawDate = String(order.date_created || order.date_closed || '').trim();
       const orderTs = Date.parse(rawDate);
       if (!orderTs || Number.isNaN(orderTs)) continue;
@@ -23101,7 +23229,7 @@ async function fetchMlCustomRangeMetrics(params: {
         if (!itemId) continue;
 
         const qty = Math.max(1, Math.round(Number(oi.quantity) || 1));
-        const unitPrice = Number(oi.unit_price || oi.full_unit_price || 0) || 0;
+        const unitPrice = Number(oi.unit_price ?? oi.full_unit_price ?? 0) || 0;
         const lineRev = Number((qty * unitPrice).toFixed(2));
 
         let itemMap = dailyOrdersByItem.get(itemId);
@@ -23371,7 +23499,9 @@ async function handleMlPeriodSummary(
     ? `${user.usuario.trim().toLowerCase()}::resumo_custom::${reqContaId.toLowerCase() || 'todos'}::${rawDateFrom}::${rawDateTo}`
     : '';
 
-  if (isCustomRange && !forceRefresh && customCacheKey) {
+  if (forceRefresh) {
+    invalidateUserMlResponseCaches(user.usuario);
+  } else if (isCustomRange && customCacheKey) {
     const cachedCustom = getCachedMlPayload<Record<string, unknown>>(customCacheKey);
     if (cachedCustom) {
       res.status(200).json({ ...cachedCustom, cacheHit: true });
@@ -23784,7 +23914,12 @@ async function handleMlPeriodSummary(
       seloOrigem: entries.some((e) => e.statusLeitura === 'cache_seguro') ? '🛡️ Cache Seguro (Anti-Zero)' : '🟢 Leitura Direta',
       status_leitura: entries.some((e) => e.statusLeitura === 'cache_seguro') ? 'cache_seguro' : 'leitura_direta',
       atualizadoEmBr: formatMsAsBrasiliaDateTime(
-        Math.max(...entries.map((e) => e.atualizadoEmMs))
+        (() => {
+          const valid = entries
+            .map((e) => e.atualizadoEmMs)
+            .filter(isValidEpochTimestampMs);
+          return valid.length > 0 ? Math.max(...valid) : Date.now();
+        })()
       ),
       totais: {
         faturamento: totalFaturamento,

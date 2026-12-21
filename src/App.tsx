@@ -2380,10 +2380,11 @@ export default function App() {
             }
             accountKey={selectedAccountId}
             stats={executiveSummary.stats}
-            loading={workspaceLoading || mlResumoLoading}
+            loading={workspaceLoading || mlResumoLoading || mlRealMetricsLoading}
             hasConnectedOAuth={hasConnectedOAuth}
             realVisits24h={mlRealMetrics?.resumo?.h24.visitas}
             realConversion30dPct={mlRealMetrics?.resumo?.d30.taxaConversaoPct}
+            mlRealMetrics={mlRealMetrics}
             mlResumoPeriodo={mlResumoPeriodo}
             dashboardPeriod={mlDashboardPeriod}
             customDateRange={mlCustomDateRange}

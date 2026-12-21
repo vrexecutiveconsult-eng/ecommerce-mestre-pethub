@@ -4872,3 +4872,64 @@ test('computeTodayVisitsMerged preserva maior contagem real de hoje entre time_w
     31
   );
 });
+
+test('isMlMetricsCacheFresh e sanitizeBrasiliaTimestampLabel bloqueiam epoch 0 (1969-12-31) e TTL expirado (>5min)', async () => {
+  const {
+    isValidEpochTimestampMs,
+    isMlMetricsCacheFresh,
+    sanitizeBrasiliaTimestampLabel,
+  } = await import('./ecommerceLogic.js');
+
+  assert.equal(isValidEpochTimestampMs(0), false);
+  assert.equal(isValidEpochTimestampMs(NaN), false);
+  assert.equal(isValidEpochTimestampMs(undefined), false);
+  assert.equal(isValidEpochTimestampMs(1_766_200_000_000), true);
+
+  const now = 1_766_200_000_000;
+  assert.equal(
+    isMlMetricsCacheFresh({
+      atualizadoEmMs: now - 60_000,
+      proximaAtualizacaoEmMs: now + 240_000,
+      nowMs: now,
+      ttlMs: 300_000,
+    }),
+    true
+  );
+  // Exatamente > 5 min (300.001 ms) expira mesmo com proximaAtualizacao no futuro
+  assert.equal(
+    isMlMetricsCacheFresh({
+      atualizadoEmMs: now - 300_001,
+      proximaAtualizacaoEmMs: now + 3_600_000,
+      nowMs: now,
+      ttlMs: 300_000,
+    }),
+    false
+  );
+  // proximaAtualizacaoEmMs = 0 (bug antigo do handleMlSync) invalida cache
+  assert.equal(
+    isMlMetricsCacheFresh({
+      atualizadoEmMs: now - 10_000,
+      proximaAtualizacaoEmMs: 0,
+      nowMs: now,
+      ttlMs: 300_000,
+    }),
+    false
+  );
+  // Timestamp futuro inválido (relógio dessincronizado)
+  assert.equal(
+    isMlMetricsCacheFresh({
+      atualizadoEmMs: now + 60_000,
+      proximaAtualizacaoEmMs: now + 360_000,
+      nowMs: now,
+      ttlMs: 300_000,
+    }),
+    false
+  );
+
+  assert.equal(sanitizeBrasiliaTimestampLabel('1969-12-31 21:00:00'), '');
+  assert.equal(sanitizeBrasiliaTimestampLabel('1970-01-01 00:00:00'), '');
+  assert.equal(
+    sanitizeBrasiliaTimestampLabel('2026-12-20 14:35:00'),
+    '2026-12-20 14:35:00'
+  );
+});

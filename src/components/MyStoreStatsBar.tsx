@@ -4,11 +4,13 @@ import {
   computeStoreRevenueDistribution,
   formatBrl,
   formatDateKeyInBrasilia,
+  sanitizeBrasiliaTimestampLabel,
   type MyStoreGlobalStats,
   type StoreRevenueDistribution,
 } from '../utils/ecommerceLogic';
 import type {
   MlDashboardPeriodKey,
+  MlRealMetricsResponse,
   MlResumoPeriodoResponse,
 } from '../types/mlMetrics';
 import { DataOriginBadge } from './DataOriginBadge';
@@ -26,6 +28,7 @@ interface MyStoreStatsBarProps {
   hasConnectedOAuth?: boolean;
   realVisits24h?: number;
   realConversion30dPct?: number;
+  mlRealMetrics?: MlRealMetricsResponse | null;
   mlResumoPeriodo?: MlResumoPeriodoResponse | null;
   dashboardPeriod?: MlDashboardPeriodKey;
   customDateRange?: CustomDateRange;
@@ -303,19 +306,44 @@ export function MyStoreStatsBar({
   hasConnectedOAuth = false,
   realVisits24h,
   realConversion30dPct,
+  mlRealMetrics = null,
   mlResumoPeriodo,
   dashboardPeriod = '30d',
   customDateRange,
   onChangeDashboardPeriod,
 }: MyStoreStatsBarProps) {
   const todayBr = getBrasiliaTodayDateStr();
-  const useStrictMlTotals = Boolean(
-    hasConnectedOAuth && mlResumoPeriodo?.ok && mlResumoPeriodo.hasConnectedOAuth
+  const resumoMatchesPeriod = Boolean(
+    hasConnectedOAuth &&
+      mlResumoPeriodo?.ok &&
+      mlResumoPeriodo.hasConnectedOAuth &&
+      (dashboardPeriod === 'custom'
+        ? mlResumoPeriodo.periodo === 'custom'
+        : mlResumoPeriodo.periodo === dashboardPeriod)
   );
-  const effectivePeriod = mlResumoPeriodo?.periodo ?? dashboardPeriod;
-  const effectiveDateFrom =
-    mlResumoPeriodo?.dateFrom ?? customDateRange?.dateFrom;
-  const effectiveDateTo = mlResumoPeriodo?.dateTo ?? customDateRange?.dateTo;
+  const useStrictMlTotals = resumoMatchesPeriod;
+  const directResumoWindow =
+    hasConnectedOAuth && dashboardPeriod !== 'custom' && mlRealMetrics?.resumo
+      ? dashboardPeriod === 'hoje'
+        ? mlRealMetrics.resumo.h24
+        : dashboardPeriod === '7d'
+          ? mlRealMetrics.resumo.d7
+          : dashboardPeriod === '15d'
+            ? mlRealMetrics.resumo.d15
+            : mlRealMetrics.resumo.d30
+      : null;
+  const realUpdatedBr =
+    sanitizeBrasiliaTimestampLabel(mlResumoPeriodo?.atualizadoEmBr) ||
+    sanitizeBrasiliaTimestampLabel(mlRealMetrics?.atualizadoEmBr);
+  const effectivePeriod = resumoMatchesPeriod
+    ? mlResumoPeriodo!.periodo
+    : dashboardPeriod;
+  const effectiveDateFrom = resumoMatchesPeriod
+    ? mlResumoPeriodo?.dateFrom ?? customDateRange?.dateFrom
+    : customDateRange?.dateFrom;
+  const effectiveDateTo = resumoMatchesPeriod
+    ? mlResumoPeriodo?.dateTo ?? customDateRange?.dateTo
+    : customDateRange?.dateTo;
   const periodLabel = formatDashboardPeriodBadge(
     effectivePeriod,
     effectiveDateFrom,
@@ -405,25 +433,31 @@ export function MyStoreStatsBar({
 
   const anunciosAtivos = useStrictMlTotals
     ? mlResumoPeriodo!.totais.anunciosAtivos
-    : stats.anunciosAtivos;
+    : mlRealMetrics?.resumo?.totalAnuncios ?? stats.anunciosAtivos;
   const visitasPeriodo = useStrictMlTotals
     ? mlResumoPeriodo!.totais.visitas
-    : realVisits24h;
+    : directResumoWindow?.visitas ?? realVisits24h;
   const vendasPeriodo = useStrictMlTotals
     ? mlResumoPeriodo!.totais.unidadesVendidas
-    : stats.vendasHoje;
+    : directResumoWindow?.unidades ?? stats.vendasHoje;
   const conversaoPeriodo = useStrictMlTotals
     ? mlResumoPeriodo!.totais.taxaConversaoPct
-    : realConversion30dPct;
+    : directResumoWindow?.taxaConversaoPct ?? realConversion30dPct;
   const faturamentoBruto = useStrictMlTotals
     ? mlResumoPeriodo!.totais.faturamento
-    : stats.faturamentoBruto;
+    : directResumoWindow?.faturamento ?? stats.faturamentoBruto;
   const lucroLiquidoReal = useStrictMlTotals
     ? mlResumoPeriodo!.totais.lucroLiquidoReal
     : stats.lucroLiquidoReal;
+  const directTicketMedio =
+    directResumoWindow && directResumoWindow.pedidos > 0
+      ? Number((directResumoWindow.faturamento / directResumoWindow.pedidos).toFixed(2))
+      : directResumoWindow && directResumoWindow.unidades > 0
+        ? Number((directResumoWindow.faturamento / directResumoWindow.unidades).toFixed(2))
+        : null;
   const ticketMedio = useStrictMlTotals
     ? mlResumoPeriodo!.totais.ticketMedio
-    : stats.ticketMedio;
+    : directTicketMedio ?? stats.ticketMedio;
   const pctFull = useStrictMlTotals
     ? mlResumoPeriodo!.totais.pctFull
     : stats.pctFull;
@@ -479,6 +513,14 @@ export function MyStoreStatsBar({
                 origin="leitura_direta"
                 detail={`OAuth ML · ${periodLabel}`}
               />
+            )}
+            {hasConnectedOAuth && realUpdatedBr && (
+              <span
+                data-testid="statsbar-updated-br"
+                className="font-tabular text-[11px] font-normal text-slate-400"
+              >
+                · {realUpdatedBr} BRT
+              </span>
             )}
             {loading && (
               <span className="text-[11px] font-normal text-sky-300">
@@ -613,7 +655,7 @@ export function MyStoreStatsBar({
             {typeof visitasPeriodo === 'number' && hasConnectedOAuth && (
               <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
                 <span className="text-slate-400">
-                  Visitas ({useStrictMlTotals ? periodLabel : '24h'}):
+                  Visitas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'}):
                 </span>
                 <strong
                   data-testid="store-stat-visitas-24h"
@@ -629,7 +671,7 @@ export function MyStoreStatsBar({
 
             <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
               <span className="text-slate-400">
-                Vendas ({useStrictMlTotals ? periodLabel : '24h'}):
+                Vendas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'}):
               </span>
               <strong data-testid="store-stat-vendas" className="text-emerald-300">
                 <AnimatedMetricNumber
@@ -642,7 +684,7 @@ export function MyStoreStatsBar({
             {typeof conversaoPeriodo === 'number' && hasConnectedOAuth && (
               <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
                 <span className="text-slate-400">
-                  Conversão ({useStrictMlTotals ? periodLabel : '30d'}):
+                  Conversão ({useStrictMlTotals || directResumoWindow ? periodLabel : '30d'}):
                 </span>
                 <strong
                   data-testid="store-stat-conversao-30d"

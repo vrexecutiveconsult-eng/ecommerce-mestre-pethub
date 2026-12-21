@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { AnimatedMetricNumber } from './MyStoreStatsBar';
 import {
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   formatBrl,
+  sanitizeBrasiliaTimestampLabel,
   type AuditedListing,
   type CompetitorRankingBar,
   type ExecutiveSummaryData,
@@ -662,12 +663,104 @@ export function ExecutiveSummaryView({
     return null;
   };
 
-  const strictWinningListing =
-    hasConnectedOAuth && mlResumoPeriodo?.ok
-      ? mlResumoPeriodo.anuncioVencedorReal
+  const resumoWindowKey: 'h24' | 'd7' | 'd15' | 'd30' =
+    dashboardPeriod === 'hoje'
+      ? 'h24'
+      : dashboardPeriod === '7d'
+        ? 'd7'
+        : dashboardPeriod === '15d'
+          ? 'd15'
+          : 'd30';
+
+  const resumoMatchesPeriod = Boolean(
+    hasConnectedOAuth &&
+      mlResumoPeriodo?.ok &&
+      mlResumoPeriodo.hasConnectedOAuth &&
+      (dashboardPeriod === 'custom'
+        ? mlResumoPeriodo.periodo === 'custom'
+        : mlResumoPeriodo.periodo === dashboardPeriod)
+  );
+
+  const directResumoWindow =
+    hasConnectedOAuth && dashboardPeriod !== 'custom'
+      ? mlRealMetrics?.resumo?.[resumoWindowKey] ?? null
       : null;
 
-  const periodTotais = mlResumoPeriodo?.totais;
+  const periodTotais = resumoMatchesPeriod
+    ? mlResumoPeriodo!.totais
+    : directResumoWindow
+      ? {
+          faturamento: directResumoWindow.faturamento,
+          pedidosPagos: directResumoWindow.pedidos,
+          unidadesVendidas: directResumoWindow.unidades,
+          ticketMedio:
+            directResumoWindow.pedidos > 0
+              ? Number((directResumoWindow.faturamento / directResumoWindow.pedidos).toFixed(2))
+              : directResumoWindow.unidades > 0
+                ? Number((directResumoWindow.faturamento / directResumoWindow.unidades).toFixed(2))
+                : 0,
+          visitas: directResumoWindow.visitas,
+          cliques: directResumoWindow.visitas,
+          taxaConversaoPct: directResumoWindow.taxaConversaoPct,
+          lucroLiquidoReal: null,
+          faturamentoComCusto: 0,
+          itensComCusto: 0,
+          totalItensComVenda: directResumoWindow.unidades > 0 ? 1 : 0,
+          anunciosAtivos: mlRealMetrics?.resumo?.totalAnuncios ?? 0,
+          pctFull: 0,
+          pctCatalogo: 0,
+        }
+      : mlResumoPeriodo?.totais;
+
+  const fallbackWinningFromRealMetrics = useMemo<MlPeriodWinningListing | null>(() => {
+    if (!hasConnectedOAuth || dashboardPeriod === 'custom') return null;
+    const candidates = (mlRealMetrics?.items || [])
+      .filter((it) => (it.janelas[resumoWindowKey]?.unidades || 0) > 0)
+      .sort(
+        (a, b) =>
+          (b.janelas[resumoWindowKey]?.unidades || 0) -
+            (a.janelas[resumoWindowKey]?.unidades || 0) ||
+          (b.janelas[resumoWindowKey]?.faturamento || 0) -
+            (a.janelas[resumoWindowKey]?.faturamento || 0)
+      );
+    const best = candidates[0];
+    if (!best) return null;
+    const win = best.janelas[resumoWindowKey];
+    return {
+      itemId: best.itemId,
+      contaId: best.contaId,
+      nomeConta: best.nomeConta,
+      sellerId: best.sellerId,
+      sellerSku: best.sellerSku,
+      titulo: best.titulo,
+      url: best.url,
+      thumbnail: best.thumbnail || '',
+      preco: best.preco,
+      estoqueAtual: best.estoqueAtual,
+      visitas: win.visitas,
+      cliques: win.visitas,
+      unidadesVendidas: win.unidades,
+      pedidosPagos: win.pedidos,
+      faturamento: win.faturamento,
+      taxaConversaoPct: win.taxaConversaoPct,
+      custo_real: best.custo_real ?? null,
+      lucro_liquido: best.lucro_liquido ?? null,
+      margem_real: best.margem_real ?? null,
+      status_custo: best.status_custo === 'Com Custo' ? 'Com Custo' : 'Sem Custo',
+      origemDados: 'leitura_direta',
+      seloOrigem: '🟢 Leitura Direta',
+    };
+  }, [hasConnectedOAuth, dashboardPeriod, mlRealMetrics?.items, resumoWindowKey]);
+
+  const strictWinningListing = resumoMatchesPeriod
+    ? mlResumoPeriodo!.anuncioVencedorReal || fallbackWinningFromRealMetrics
+    : fallbackWinningFromRealMetrics;
+
+  const displayedUpdatedBr =
+    sanitizeBrasiliaTimestampLabel(mlResumoPeriodo?.atualizadoEmBr) ||
+    sanitizeBrasiliaTimestampLabel(mlRealMetrics?.atualizadoEmBr) ||
+    sanitizeBrasiliaTimestampLabel(lastUpdatedBr);
+
   const activePeriodLabel =
     dashboardPeriod === 'custom' &&
     mlResumoPeriodo?.dateFrom &&
@@ -757,12 +850,15 @@ export function ExecutiveSummaryView({
         <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
           <span>
             Conta: <strong className="text-slate-200">{usuario}</strong>
-            {lastUpdatedBr && (
+            {displayedUpdatedBr && (
               <>
                 {' '}
                 · Atualizado (BRT):{' '}
-                <strong className="font-tabular text-slate-300">
-                  {lastUpdatedBr}
+                <strong
+                  data-testid="exec-atualizado-em-br"
+                  className="font-tabular text-slate-300"
+                >
+                  {displayedUpdatedBr}
                 </strong>
               </>
             )}
