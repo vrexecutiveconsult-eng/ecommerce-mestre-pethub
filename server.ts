@@ -11297,6 +11297,299 @@ async function handleCreateManualCusto(
   }
 }
 
+async function handleCreateCompositeKit(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const skuKit = String(body.skuKit ?? body.sku ?? body.SKU ?? '').trim();
+  const tituloKit = stripCatalogPrefixFromTitle(
+    String(body.tituloKit ?? body.titulo ?? body.Titulo ?? '').trim()
+  );
+  const contaId = String(body.contaId ?? body.conta_id ?? '').trim();
+  const vincularMlbRaw = String(body.vincularMlbId ?? body.mlbId ?? '').trim();
+  const vincularMlbId = vincularMlbRaw
+    ? normalizeMlAdId(vincularMlbRaw) || vincularMlbRaw.toUpperCase()
+    : '';
+  const tituloMlHint = stripCatalogPrefixFromTitle(String(body.tituloMl ?? '').trim());
+  const precoMlHint = Math.max(0, Number(body.precoMl ?? body.preco ?? 0) || 0);
+  const rawComponentes = Array.isArray(body.componentes) ? body.componentes : [];
+
+  if (!skuKit) {
+    res.status(400).json({ error: 'Informe o SKU do Kit composto.' });
+    return;
+  }
+  if (!tituloKit) {
+    res.status(400).json({ error: 'Informe o Título do Kit composto.' });
+    return;
+  }
+
+  const parsedComponentes = rawComponentes
+    .map((entry) => {
+      const obj = (entry || {}) as Record<string, unknown>;
+      const sku = String(obj.sku ?? obj.skuComponente ?? '').trim();
+      const qtyRaw = Number(obj.quantidade ?? obj.qty ?? 0);
+      const quantidade = Number.isFinite(qtyRaw) ? qtyRaw : 0;
+      return { sku, skuNorm: normalizeSkuKey(sku), quantidade };
+    })
+    .filter((c) => Boolean(c.skuNorm) && c.quantidade > 0);
+
+  if (parsedComponentes.length < 2) {
+    res.status(400).json({
+      error: 'Adicione pelo menos 2 itens unitários com quantidade válida (> 0) para montar o kit.',
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getGoogleAccessToken();
+    const spreadsheetId = await resolveSpreadsheetId(accessToken);
+    const sheetHeaders = await ensureSheetHeaderRowIncludesColumns(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      HEADERS_ESTOQUE_CUSTOS
+    );
+    const existingRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      sheetHeaders
+    );
+
+    const allUserItems = mapInventorySheetRowsForUser(existingRows, user.usuario);
+    const contaNorm = contaId.toLowerCase();
+
+    const findComponent = (skuNorm: string): InventoryCostItem | undefined => {
+      const matches = allUserItems.filter((it) => normalizeSkuKey(it.sku) === skuNorm);
+      if (matches.length === 0) return undefined;
+      if (contaNorm) {
+        const sameConta = matches.find(
+          (m) => String(m.contaId || '').trim().toLowerCase() === contaNorm
+        );
+        if (sameConta) return sameConta;
+      }
+      return matches[0];
+    };
+
+    const missingSkus: string[] = [];
+    const zeroCostSkus: string[] = [];
+    const componentesDetalhados: Array<{
+      sku: string;
+      titulo: string;
+      quantidade: number;
+      custoUnitario: number;
+      subtotalCusto: number;
+      estoqueUnitario: number;
+      pesoKgUnitario: number;
+    }> = [];
+
+    let custoTotalKit = 0;
+    let pesoTotalKg = 0;
+    let estoqueMontavel = Number.POSITIVE_INFINITY;
+
+    for (const comp of parsedComponentes) {
+      const inv = findComponent(comp.skuNorm);
+      if (!inv) {
+        missingSkus.push(comp.sku);
+        continue;
+      }
+      if (inv.custoCompra <= 0) {
+        zeroCostSkus.push(inv.sku);
+        continue;
+      }
+      const subtotal = Number((inv.custoCompra * comp.quantidade).toFixed(2));
+      custoTotalKit += subtotal;
+      pesoTotalKg += (inv.pesoKg || 0.2) * comp.quantidade;
+      const possibleKits = Math.floor(Math.max(0, inv.estoqueAtual) / comp.quantidade);
+      if (possibleKits < estoqueMontavel) {
+        estoqueMontavel = possibleKits;
+      }
+      componentesDetalhados.push({
+        sku: inv.sku,
+        titulo: stripCatalogPrefixFromTitle(inv.titulo || inv.sku),
+        quantidade: comp.quantidade,
+        custoUnitario: Number(inv.custoCompra.toFixed(2)),
+        subtotalCusto: subtotal,
+        estoqueUnitario: inv.estoqueAtual,
+        pesoKgUnitario: inv.pesoKg || 0.2,
+      });
+    }
+
+    if (missingSkus.length > 0) {
+      res.status(400).json({
+        error: `SKU(s) componente(s) não encontrado(s) na base do UpSeller: ${missingSkus.join(', ')}.`,
+      });
+      return;
+    }
+    if (zeroCostSkus.length > 0) {
+      res.status(400).json({
+        error: `Cadastre o custo unitário antes de montar o kit para: ${zeroCostSkus.join(', ')}.`,
+      });
+      return;
+    }
+
+    custoTotalKit = Number(custoTotalKit.toFixed(2));
+    const pesoFinalKg = Number(Math.max(0.05, pesoTotalKg).toFixed(2));
+    const estoqueDisponivelKit = Number.isFinite(estoqueMontavel) ? Math.max(0, estoqueMontavel) : 0;
+    const primaryComp = findComponent(parsedComponentes[0].skuNorm);
+    const effectiveContaId = contaId || primaryComp?.contaId || '';
+    const kitSkuNorm = normalizeSkuKey(skuKit);
+    const userNorm = user.usuario.trim().toLowerCase();
+    const { dateTimeBr } = getBrasiliaDateParts();
+
+    const existingKitRow = existingRows.find((r) => {
+      if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+      if (normalizeSkuKey(String(r.SKU || '')) !== kitSkuNorm) return false;
+      const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+      return !effectiveContaId || !rConta || rConta === effectiveContaId.toLowerCase();
+    });
+
+    const impostoPct = Number(body.impostoPct ?? primaryComp?.impostoPct ?? 6) || 6;
+    const categoria = String(
+      body.categoria || primaryComp?.categoria || 'Acessório / Coleira'
+    ).trim();
+
+    const record = alignRecordToHeaders(sheetHeaders, {
+      Usuario: user.usuario,
+      Conta_ID: effectiveContaId,
+      SKU: skuKit,
+      Titulo: tituloKit,
+      Categoria: categoria,
+      Marketplace: primaryComp?.marketplace || 'Mercado Livre',
+      Estoque_Atual:
+        body.estoqueAtual !== undefined && Number(body.estoqueAtual) >= 0
+          ? Math.round(Number(body.estoqueAtual))
+          : estoqueDisponivelKit,
+      Custo_Compra: custoTotalKit,
+      Status_Custo: 'Com Custo',
+      Peso_Kg: pesoFinalKg,
+      Imposto_Pct: impostoPct,
+      Preco_Atual: precoMlHint > 0 ? Number(precoMlHint.toFixed(2)) : Number(existingKitRow?.Preco_Atual || 0) || '',
+      URL: existingKitRow?.URL || '',
+      Imagem: existingKitRow?.Imagem || primaryComp?.imagem || '',
+      Atualizado_Em: dateTimeBr,
+    });
+
+    let updatedExisting = false;
+    if (existingKitRow && Number(existingKitRow.__sheetRow) >= 2) {
+      updatedExisting = true;
+      await updateSheetRowValues(
+        accessToken,
+        spreadsheetId,
+        TAB_ESTOQUE_CUSTOS,
+        Number(existingKitRow.__sheetRow),
+        record
+      );
+    } else {
+      await appendSheetRows(accessToken, spreadsheetId, TAB_ESTOQUE_CUSTOS, [record]);
+    }
+
+    const refreshedRows = await readSheetTabRecords(
+      accessToken,
+      spreadsheetId,
+      TAB_ESTOQUE_CUSTOS,
+      sheetHeaders
+    );
+    const items = mapInventorySheetRowsForUser(refreshedRows, user.usuario, effectiveContaId);
+    const savedItem =
+      items.find(
+        (it) =>
+          normalizeSkuKey(it.sku) === kitSkuNorm &&
+          (!effectiveContaId || !it.contaId || it.contaId.toLowerCase() === effectiveContaId.toLowerCase())
+      ) || null;
+
+    let linkedMlbId: string | null = null;
+    if (vincularMlbId && /^MLB\d+/i.test(vincularMlbId) && savedItem) {
+      const skuMapHeaders = await ensureSheetHeaderRowIncludesColumns(
+        accessToken,
+        spreadsheetId,
+        TAB_SKU_MAP_RELATIONSHIP,
+        HEADERS_SKU_MAP_RELATIONSHIP
+      );
+      const relRows = await readSheetTabRecords(
+        accessToken,
+        spreadsheetId,
+        TAB_SKU_MAP_RELATIONSHIP,
+        skuMapHeaders
+      );
+      const effContaLower = effectiveContaId.toLowerCase();
+      const existingRelRow = relRows.find((r) => {
+        if (String(r.Usuario || '').trim().toLowerCase() !== userNorm) return false;
+        const rMlb =
+          normalizeMlAdId(r.MLB_ID || '') || String(r.MLB_ID || '').trim().toUpperCase();
+        if (rMlb !== vincularMlbId) return false;
+        const rConta = String(r.Conta_ID || '').trim().toLowerCase();
+        return !effContaLower || !rConta || rConta === effContaLower;
+      });
+      const relRecord = alignRecordToHeaders(skuMapHeaders, {
+        Usuario: user.usuario,
+        Conta_ID: effectiveContaId,
+        MLB_ID: vincularMlbId,
+        SKU_UpSeller: savedItem.sku,
+        Titulo_ML: tituloMlHint || vincularMlbId,
+        Titulo_UpSeller: tituloKit,
+        Tipo_Vinculo: 'manual',
+        Atualizado_Em: dateTimeBr,
+      });
+      if (existingRelRow && Number(existingRelRow.__sheetRow) >= 2) {
+        await updateSheetRowValues(
+          accessToken,
+          spreadsheetId,
+          TAB_SKU_MAP_RELATIONSHIP,
+          Number(existingRelRow.__sheetRow),
+          relRecord
+        );
+      } else {
+        await appendSheetRows(accessToken, spreadsheetId, TAB_SKU_MAP_RELATIONSHIP, [relRecord]);
+      }
+      await propagateLinkedCostToSheets({
+        accessToken,
+        spreadsheetId,
+        usuario: user.usuario,
+        contaId: effectiveContaId,
+        mlbId: vincularMlbId,
+        custoItem: savedItem,
+        precoMlHint,
+        estoqueHeaders: sheetHeaders,
+        estoqueRows: refreshedRows,
+      });
+      linkedMlbId = vincularMlbId;
+    }
+
+    if (effectiveContaId) {
+      invalidateMlCachesForAccount(user.usuario, effectiveContaId);
+    } else {
+      invalidateUserMlResponseCaches(user.usuario);
+    }
+
+    res.status(updatedExisting ? 200 : 201).json({
+      ok: true,
+      updatedExisting,
+      custoTotalKit,
+      estoqueDisponivelKit,
+      componentesDetalhados,
+      linkedMlbId,
+      item: savedItem,
+      items,
+      message: `Kit "${skuKit}" salvo com custo somado de R$ ${custoTotalKit.toFixed(2)} (${componentesDetalhados.length} componentes)${linkedMlbId ? ` e vinculado a ${linkedMlbId}` : ''}.`,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar kit composto em Estoque_Custos.',
+    });
+  }
+}
+
 async function handleUpdateCustoBySku(
   req: AuthenticatedRequest,
   res: Response
@@ -17164,6 +17457,130 @@ interface SyncAccountResult {
   error?: string;
 }
 
+async function fetchAllMlSellerItemIds(params: {
+  accessToken: string;
+  sellerId: string;
+  statusParam: string;
+  maxItems?: number;
+  logPrefix?: string;
+  onHttpError?: (status: number) => void;
+}): Promise<{ ids: string[]; failed: boolean; rateLimited: boolean }> {
+  const {
+    accessToken,
+    sellerId,
+    statusParam,
+    maxItems = 5000,
+    logPrefix = '[ML Search]',
+    onHttpError,
+  } = params;
+
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  const limit = 50;
+  let offset = 0;
+  let total = 0;
+  let failed = false;
+  let rateLimited = false;
+
+  const pushUnique = (list: string[]) => {
+    for (const raw of list) {
+      const norm = String(raw || '').trim().toUpperCase();
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      ids.push(norm);
+    }
+  };
+
+  const fetchWithTimeout = async (url: string): Promise<globalThis.Response> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      return await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  // Fase 1: paginação por offset até paging.total (ou 1000, limite do offset padrão do ML)
+  let switchToScan = false;
+  do {
+    const searchUrl = `https://api.mercadolibre.com/users/${sellerId}/items/search?status=${statusParam}&limit=${limit}&offset=${offset}`;
+    let sResp: globalThis.Response;
+    try {
+      sResp = await fetchWithTimeout(searchUrl);
+    } catch {
+      failed = true;
+      break;
+    }
+    if (!sResp.ok) {
+      if (sResp.status >= 400) onHttpError?.(sResp.status);
+      if (sResp.status === 429) rateLimited = true;
+      if (sResp.status === 400 && offset >= 950) {
+        switchToScan = true;
+      } else {
+        failed = true;
+        console.warn(`${logPrefix} Erro search HTTP ${sResp.status} (offset=${offset})`);
+      }
+      break;
+    }
+    const sData = (await sResp.json().catch(() => ({}))) as {
+      results?: string[];
+      paging?: { total?: number; offset?: number; limit?: number };
+    };
+    const results = Array.isArray(sData.results) ? sData.results : [];
+    pushUnique(results);
+    total = Number(sData.paging?.total) || ids.length;
+    offset += results.length > 0 ? results.length : limit;
+
+    if (total > 1000 && offset >= 1000) {
+      switchToScan = true;
+      break;
+    }
+    if (results.length === 0 || offset >= total || ids.length >= maxItems) {
+      break;
+    }
+  } while (offset < total);
+
+  // Fase 2: se a conta tiver > 1000 anúncios, usa search_type=scan + scroll_id para carregar 100%
+  if (switchToScan && ids.length < maxItems) {
+    let scrollId = '';
+    for (let page = 0; page < 120 && ids.length < maxItems; page += 1) {
+      const scanUrl = scrollId
+        ? `https://api.mercadolibre.com/users/${sellerId}/items/search?status=${statusParam}&search_type=scan&limit=100&scroll_id=${encodeURIComponent(scrollId)}`
+        : `https://api.mercadolibre.com/users/${sellerId}/items/search?status=${statusParam}&search_type=scan&limit=100`;
+      let scResp: globalThis.Response;
+      try {
+        scResp = await fetchWithTimeout(scanUrl);
+      } catch {
+        break;
+      }
+      if (!scResp.ok) {
+        if (scResp.status >= 400) onHttpError?.(scResp.status);
+        if (scResp.status === 429) rateLimited = true;
+        break;
+      }
+      const scData = (await scResp.json().catch(() => ({}))) as {
+        results?: string[];
+        scroll_id?: string;
+      };
+      const results = Array.isArray(scData.results) ? scData.results : [];
+      if (results.length === 0) break;
+      pushUnique(results);
+      const nextScroll = String(scData.scroll_id || '').trim();
+      if (!nextScroll) break;
+      scrollId = nextScroll;
+    }
+  }
+
+  return { ids, failed, rateLimited };
+}
+
 async function syncMlAccountItems(
   usuario: string,
   contaId: string,
@@ -17186,36 +17603,13 @@ async function syncMlAccountItems(
   const gAccessToken = await getGoogleAccessToken();
   const spreadsheetId = await resolveSpreadsheetId(gAccessToken);
 
-  // 1) Buscar todos os IDs de anúncios ativos e pausados
-  const allItemIds: string[] = [];
-  const limit = 50;
-  let offset = 0;
-  let total = 0;
-  do {
-    const searchUrl = `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active,paused&limit=${limit}&offset=${offset}`;
-    const sResp = await fetch(searchUrl, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/json',
-      },
-    });
-    if (!sResp.ok) {
-      const errTxt = await sResp.text().catch(() => '');
-      console.warn(`[ML Sync] Erro busca items HTTP ${sResp.status}:`, errTxt);
-      break;
-    }
-    const sData = (await sResp.json().catch(() => ({}))) as {
-      results?: string[];
-      paging?: { total?: number; offset?: number; limit?: number };
-    };
-    const results = Array.isArray(sData.results) ? sData.results : [];
-    allItemIds.push(...results);
-    total = Number(sData.paging?.total) || 0;
-    offset += limit;
-    if (results.length === 0 || offset >= total || allItemIds.length >= 400) {
-      break;
-    }
-  } while (offset < total);
+  // 1) Buscar 100% dos IDs de anúncios ativos e pausados (sem corte de 400)
+  const { ids: allItemIds } = await fetchAllMlSellerItemIds({
+    accessToken,
+    sellerId,
+    statusParam: 'active,paused',
+    logPrefix: '[ML Sync]',
+  });
 
   if (allItemIds.length === 0) {
     return {
@@ -18017,40 +18411,15 @@ async function handleMlDirectStockSync(
       if (mlb && skuUp) relByMlb.set(mlb, skuUp);
     }
 
-    // 2) Buscar todos os anúncios da conta no Mercado Livre
-    const allItemIds: string[] = [];
-    const limit = 50;
-    let offset = 0;
-    let total = 0;
-    let searchFailed = false;
-
-    do {
-      const searchUrl = `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active,paused&limit=${limit}&offset=${offset}`;
-      const sResp = await fetch(searchUrl, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: 'application/json',
-        },
-      });
-
-      if (!sResp.ok) {
-        searchFailed = true;
-        console.warn(`[ML Sincronizar Estoque] Erro search HTTP ${sResp.status}`);
-        break;
-      }
-
-      const sData = (await sResp.json().catch(() => ({}))) as {
-        results?: string[];
-        paging?: { total?: number; offset?: number; limit?: number };
-      };
-      const results = Array.isArray(sData.results) ? sData.results : [];
-      allItemIds.push(...results);
-      total = Number(sData.paging?.total) || 0;
-      offset += limit;
-      if (results.length === 0 || offset >= total || allItemIds.length >= 400) {
-        break;
-      }
-    } while (offset < total);
+    // 2) Buscar 100% dos anúncios da conta no Mercado Livre (sem corte de 400)
+    const stockSearch = await fetchAllMlSellerItemIds({
+      accessToken,
+      sellerId,
+      statusParam: 'active,paused',
+      logPrefix: '[ML Sincronizar Estoque]',
+    });
+    const allItemIds = [...stockSearch.ids];
+    const searchFailed = stockSearch.failed;
 
     let statusLeitura: 'direta' | 'parcial' | 'cache_seguro' = 'direta';
     if (searchFailed && allItemIds.length === 0) {
@@ -19919,42 +20288,24 @@ async function computeAndCacheMlAccountRealMetrics(
     let apiHttpErrorStatus: number | null = null;
 
     try {
-      // 1) Lista todos os anúncios ativos e pausados do seller
-      const allItemIds: string[] = [];
-      const limit = 50;
-      let offset = 0;
-      let total = 0;
-      do {
-        const sResp = await fetch(
-          `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active,paused&limit=${limit}&offset=${offset}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-            },
-          }
-        );
-        if (!sResp.ok) {
-          if (sResp.status >= 400) {
-            apiHttpErrorStatus = sResp.status;
-          }
-          if (sResp.status === 429 && existing) {
-            return { ...existing, statusLeitura: 'cache_seguro', seloOrigem: '🛡️ Cache Seguro (429 Rate Limit)' };
-          }
-          break;
-        }
-        const sData = (await sResp.json().catch(() => ({}))) as {
-          results?: string[];
-          paging?: { total?: number };
+      // 1) Lista 100% dos anúncios ativos e pausados do seller (offset + scan fallback, sem corte de 400)
+      const metricsSearch = await fetchAllMlSellerItemIds({
+        accessToken,
+        sellerId,
+        statusParam: 'active,paused',
+        logPrefix: '[ML Metrics]',
+        onHttpError: (status) => {
+          if (status >= 400) apiHttpErrorStatus = status;
+        },
+      });
+      if (metricsSearch.rateLimited && metricsSearch.ids.length === 0 && existing) {
+        return {
+          ...existing,
+          statusLeitura: 'cache_seguro',
+          seloOrigem: '🛡️ Cache Seguro (429 Rate Limit)',
         };
-        const results = Array.isArray(sData.results) ? sData.results : [];
-        allItemIds.push(...results);
-        total = Number(sData.paging?.total) || 0;
-        offset += limit;
-        if (results.length === 0 || offset >= total || allItemIds.length >= 400) {
-          break;
-        }
-      } while (offset < total);
+      }
+      const allItemIds = metricsSearch.ids;
 
       // 2) Multiget de detalhes reais dos anúncios
       interface BaseItemInfo {
@@ -21290,34 +21641,13 @@ async function handleMlBuyBox(
       const { accessToken, sellerId, nickname } = tokenInfo;
       const nomeConta = nickname || acc.nomeConta || acc.contaId;
 
-      // Buscar anúncios ativos da conta selecionada
-      const activeIds: string[] = [];
-      let offset = 0;
-      let total = 0;
-      const limit = 50;
-      do {
-        const sResp = await fetch(
-          `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active&limit=${limit}&offset=${offset}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-            },
-          }
-        );
-        if (!sResp.ok) break;
-        const sData = (await sResp.json().catch(() => ({}))) as {
-          results?: string[];
-          paging?: { total?: number };
-        };
-        const results = Array.isArray(sData.results) ? sData.results : [];
-        activeIds.push(...results);
-        total = Number(sData.paging?.total) || 0;
-        offset += limit;
-        if (results.length === 0 || offset >= total || activeIds.length >= 400) {
-          break;
-        }
-      } while (offset < total);
+      // Buscar 100% dos anúncios ativos da conta selecionada (sem corte de 400)
+      const { ids: activeIds } = await fetchAllMlSellerItemIds({
+        accessToken,
+        sellerId,
+        statusParam: 'active',
+        logPrefix: '[ML BuyBox]',
+      });
 
       interface ActiveCatalogListing {
         itemId: string;
@@ -21697,37 +22027,15 @@ async function handleMlPromotions(
           .map((it) => it.itemId.toUpperCase())
       );
       try {
-        let sOffset = 0;
-        const sLimit = 50;
-        let sTotal = 0;
-        do {
-          const activeSearchResp = await fetch(
-            `https://api.mercadolibre.com/users/${sellerId}/items/search?status=active&limit=${sLimit}&offset=${sOffset}`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                Accept: 'application/json',
-              },
-            }
-          );
-          if (!activeSearchResp.ok) break;
-          const activeSearchData = (await activeSearchResp.json().catch(() => ({}))) as {
-            results?: string[];
-            paging?: { total?: number };
-          };
-          const found = Array.isArray(activeSearchData.results)
-            ? activeSearchData.results
-            : [];
-          for (const fid of found) {
-            const norm = String(fid || '').trim().toUpperCase();
-            if (norm) liveActiveIdsSet.add(norm);
-          }
-          sTotal = Number(activeSearchData.paging?.total) || 0;
-          sOffset += sLimit;
-          if (found.length === 0 || sOffset >= sTotal || liveActiveIdsSet.size >= 400) {
-            break;
-          }
-        } while (sOffset < sTotal);
+        const { ids: activeFoundIds } = await fetchAllMlSellerItemIds({
+          accessToken,
+          sellerId,
+          statusParam: 'active',
+          logPrefix: '[ML Promoções]',
+        });
+        for (const fid of activeFoundIds) {
+          liveActiveIdsSet.add(fid);
+        }
       } catch {
         // Mantém os IDs já lidos em accountMetrics
       }
@@ -24743,6 +25051,15 @@ async function handleMlPeriodSummary(
     let faturamentoComCustoAcumulado = 0;
     let itensComCustoEVenda = 0;
     let totalItensComVenda = 0;
+    const itensVendidosSemCusto: Array<{
+      itemId: string;
+      sellerSku: string;
+      titulo: string;
+      unidadesVendidas: number;
+      faturamento: number;
+      preco: number;
+      thumbnail: string;
+    }> = [];
 
     for (const item of allItems) {
       const econ = resolveListingRealCostEconomics({
@@ -24829,6 +25146,16 @@ async function handleMlPeriodSummary(
             (itemPricing.comissaoRs + econ.taxaFixa + econ.freteEstimado) *
             itemUnidades;
           faturamentoComCustoAcumulado += item.preco * itemUnidades;
+        } else {
+          itensVendidosSemCusto.push({
+            itemId: item.itemId,
+            sellerSku: item.sellerSku || '',
+            titulo: item.titulo || item.itemId,
+            unidadesVendidas: itemUnidades,
+            faturamento: Number(itemFaturamento.toFixed(2)),
+            preco: item.preco,
+            thumbnail: item.thumbnail || '',
+          });
         }
       }
 
@@ -24892,7 +25219,9 @@ async function handleMlPeriodSummary(
         ? Number(((totalUnidades / totalVisitas) * 100).toFixed(2))
         : 0;
 
-    const ativos = allItems.filter((it) => it.status === 'active');
+    const ativos = allItems.filter(
+      (it) => String(it.status || '').trim().toLowerCase() === 'active'
+    );
     const anunciosAtivos = ativos.length;
     const pctFull =
       allItems.length > 0
@@ -24976,6 +25305,10 @@ async function handleMlPeriodSummary(
         faturamentoComCusto: Number(faturamentoComCustoAcumulado.toFixed(2)),
         itensComCusto: itensComCustoEVenda,
         totalItensComVenda,
+        itensSemCustoCount: itensVendidosSemCusto.length,
+        itensVendidosSemCusto: [...itensVendidosSemCusto].sort(
+          (a, b) => b.faturamento - a.faturamento || b.unidadesVendidas - a.unidadesVendidas
+        ),
         anunciosAtivos,
         pctFull,
         pctCatalogo,
@@ -27895,6 +28228,7 @@ async function startServer(): Promise<void> {
   app.get('/api/custos', requireAuthOrIntegrationToken, handleGetInventory);
   app.post('/api/custos/importar', requireAuthOrIntegrationToken, handleImportCustos);
   app.post('/api/custos/manual', requireAuthOrIntegrationToken, handleCreateManualCusto);
+  app.post('/api/custos/kit', requireAuthOrIntegrationToken, handleCreateCompositeKit);
   app.get('/api/custos/mapeamento', requireAuthOrIntegrationToken, handleGetCustosMapeamento);
   app.post('/api/custos/mapear-automatico', requireAuthOrIntegrationToken, handleAutoMapCustosSku);
   app.post('/api/custos/vincular', requireAuthOrIntegrationToken, handleLinkCustoMl);

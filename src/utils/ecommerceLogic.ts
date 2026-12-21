@@ -12322,7 +12322,9 @@ export function normalizeSearchText(value: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/[\/\-*_.,:;()[\]{}|+]+/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
@@ -12335,7 +12337,12 @@ export function matchesMultiWordNormalizedSearch(
   const tokens = qNorm.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
   const hayNorm = normalizeSearchText(haystack);
-  return tokens.every((tk) => hayNorm.includes(tk));
+  if (tokens.every((tk) => hayNorm.includes(tk))) return true;
+  // Fallback compacto para códigos com /, -, * (ex.: "P54-CARNE" vs "p54carne" ou "100/g" vs "100g")
+  const hayCompact = hayNorm.replace(/\s+/g, '');
+  const qCompact = qNorm.replace(/\s+/g, '');
+  if (qCompact.length >= 2 && hayCompact.includes(qCompact)) return true;
+  return tokens.every((tk) => hayNorm.includes(tk) || hayCompact.includes(tk));
 }
 
 const FLAVOR_CANONICAL_MAP: Record<string, string> = {

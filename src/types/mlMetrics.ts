@@ -165,6 +165,16 @@ export interface MlResumoPeriodoResponse {
     faturamentoComCusto?: number;
     itensComCusto: number;
     totalItensComVenda: number;
+    itensSemCustoCount?: number;
+    itensVendidosSemCusto?: Array<{
+      itemId: string;
+      sellerSku: string;
+      titulo: string;
+      unidadesVendidas: number;
+      faturamento: number;
+      preco?: number;
+      thumbnail?: string;
+    }>;
     anunciosAtivos: number;
     pctFull: number;
     pctCatalogo: number;

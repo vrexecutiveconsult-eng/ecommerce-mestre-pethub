@@ -14,7 +14,6 @@ import {
   formatBrl,
   sanitizeBrasiliaTimestampLabel,
 } from '../utils/ecommerceLogic';
-import { DataOriginBadge } from './DataOriginBadge';
 import {
   mapPeriodToWindowField,
   type MlDailyPurchasePoint,
@@ -167,20 +166,22 @@ export function HourlyRankingsPanel({
     <section
       aria-label="Ranking Horário Oficial Mercado Livre"
       data-testid="hourly-rankings-panel"
-      className="glass-card rounded-2xl border border-emerald-500/30 p-5 space-y-4"
+      className="glass-card rounded-2xl border border-white/[0.08] p-5 space-y-4"
     >
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <Trophy className="h-4 w-4 text-amber-400" />
-            <h3 className="font-display text-base font-bold text-slate-100">
-              Ranking Horário da Loja Conectada (atualizado a cada 5 min)
+            <h3 className="font-display text-sm font-bold text-slate-100">
+              Ranking Horário Oficial
             </h3>
-            <DataOriginBadge origin="leitura_direta" detail="API Oficial ML" />
+            <span className="text-xs text-slate-400">
+              · Leitura direta (atualização a cada 5 min)
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1">
-              <Clock className="h-3 w-3 text-sky-400" />
+              <Clock className="h-3 w-3 text-cyan-400" />
               {sanitizeBrasiliaTimestampLabel(metrics?.atualizadoEmBr)
                 ? `Atualizado em ${sanitizeBrasiliaTimestampLabel(metrics?.atualizadoEmBr)}`
                 : 'Carregando dados oficiais...'}
@@ -189,8 +190,7 @@ export function HourlyRankingsPanel({
               <>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Próxima atualização:{' '}
-                  {sanitizeBrasiliaTimestampLabel(metrics?.proximaAtualizacaoEmBr)}
+                  Próxima: {sanitizeBrasiliaTimestampLabel(metrics?.proximaAtualizacaoEmBr)}
                 </span>
               </>
             )}
@@ -201,7 +201,7 @@ export function HourlyRankingsPanel({
           <div
             role="group"
             aria-label="Período das métricas reais"
-            className="flex items-center gap-0.5 rounded-xl border border-[#334155] bg-slate-900/80 p-0.5"
+            className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-slate-950/70 p-0.5"
           >
             {PERIOD_OPTIONS.map((opt) => (
               <button
@@ -209,10 +209,10 @@ export function HourlyRankingsPanel({
                 type="button"
                 onClick={() => onChangePeriodo(opt.id)}
                 data-testid={`ml-period-${opt.id}`}
-                className={`min-h-[30px] rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                className={`h-7 rounded-md px-2.5 text-xs font-semibold transition ${
                   periodo === opt.id
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-white'
                 }`}
               >
                 {opt.label}
@@ -225,12 +225,12 @@ export function HourlyRankingsPanel({
             disabled={refreshing || loading}
             onClick={onManualRefresh}
             data-testid="refresh-hourly-ranking-btn"
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400/50 hover:bg-emerald-500/10 disabled:opacity-50 whitespace-nowrap"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${refreshing || loading ? 'animate-spin' : ''}`}
             />
-            {refreshing ? 'Atualizando...' : 'Atualizar Ranking'}
+            {refreshing ? 'Atualizando...' : 'Atualizar'}
           </button>
         </div>
       </div>

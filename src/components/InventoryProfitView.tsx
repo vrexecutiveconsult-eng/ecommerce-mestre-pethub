@@ -36,6 +36,8 @@ import {
   calculateStockCoverageStats,
   formatBrl,
   isAllowedBrazilMarketplaceUrl,
+  matchesMultiWordNormalizedSearch,
+  normalizeSkuKey,
   parseNumeroBR,
   prepareInventoryImportTable,
   safeFetchJson,
@@ -56,6 +58,8 @@ import {
   type StockCoverageStats,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
+import { CompositeKitBuilderModal } from './CompositeKitBuilderModal';
+import type { MissingCostSoldItem } from './MyStoreStatsBar';
 import type { FactoryPrefillPayload } from './ExecutiveSummaryView';
 import {
   extractMlbIdFromText,
@@ -94,6 +98,8 @@ interface InventoryProfitViewProps {
   onRefreshMlMetrics?: () => void;
   mappingCounts?: { mapped: number; pending: number } | null;
   onOpenStockMapping?: (notice?: string) => void;
+  missingSoldCostItems?: MissingCostSoldItem[] | null;
+  onClearMissingSoldCostFilter?: () => void;
 }
 
 function getChannelBadgeClasses(canal: AdsBoostChannel): string {
@@ -168,6 +174,8 @@ export function InventoryProfitView({
   onRefreshMlMetrics,
   mappingCounts = null,
   onOpenStockMapping,
+  missingSoldCostItems = null,
+  onClearMissingSoldCostFilter,
 }: InventoryProfitViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -180,6 +188,18 @@ export function InventoryProfitView({
     'todos' | 'urgente' | 'atencao' | 'parado'
   >('todos');
   const [onlyWithoutCost, setOnlyWithoutCost] = useState(false);
+  const [kitBuilderOpen, setKitBuilderOpen] = useState(false);
+  const [quickCostDrafts, setQuickCostDrafts] = useState<Record<string, string>>({});
+  const [quickCostSavingId, setQuickCostSavingId] = useState<string | null>(null);
+  const [resolvedMissingIds, setResolvedMissingIds] = useState<Set<string>>(new Set());
+
+  // Ativa automaticamente o filtro "Sem Custo" quando o usuário clica no alerta ⚠️ ! da barra superior
+  useEffect(() => {
+    if (missingSoldCostItems && missingSoldCostItems.length > 0) {
+      setOnlyWithoutCost(true);
+      setResolvedMissingIds(new Set());
+    }
+  }, [missingSoldCostItems]);
 
   // Sincronização Direta de Estoque ML
   const [syncingMlStock, setSyncingMlStock] = useState(false);
@@ -463,9 +483,25 @@ export function InventoryProfitView({
   );
 
   const filteredInsights = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = searchTerm.trim();
+    const activeMissingSkuNorms =
+      missingSoldCostItems && missingSoldCostItems.length > 0
+        ? new Set(
+            missingSoldCostItems
+              .map((m) => normalizeSkuKey(m.sellerSku || ''))
+              .filter(Boolean)
+          )
+        : null;
     return insights.filter((row) => {
       if (onlyWithoutCost && row.item.custoCompra > 0) return false;
+      if (
+        activeMissingSkuNorms &&
+        activeMissingSkuNorms.size > 0 &&
+        onlyWithoutCost &&
+        !activeMissingSkuNorms.has(normalizeSkuKey(row.item.sku))
+      ) {
+        return false;
+      }
       if (catalogFilter === 'vinculados' && !row.matchedInCatalog) return false;
       if (catalogFilter === 'sem_vinculo' && row.matchedInCatalog) return false;
       if (adsFilter !== 'todos' && row.canalRecomendadoAds !== adsFilter) {
@@ -476,11 +512,9 @@ export function InventoryProfitView({
         if (!cov || cov.alertaCobertura !== coverageFilter) return false;
       }
       if (!q) return true;
-      return (
-        row.item.titulo.toLowerCase().includes(q) ||
-        row.item.sku.toLowerCase().includes(q) ||
-        row.item.categoria.toLowerCase().includes(q) ||
-        row.canalRecomendadoAds.toLowerCase().includes(q)
+      return matchesMultiWordNormalizedSearch(
+        `${row.item.titulo} ${row.item.sku} ${row.item.categoria} ${row.canalRecomendadoAds}`,
+        q
       );
     });
   }, [
@@ -491,6 +525,7 @@ export function InventoryProfitView({
     coverageFilter,
     coverageByItemId,
     onlyWithoutCost,
+    missingSoldCostItems,
   ]);
 
   const validFilteredIds = useMemo(
@@ -1816,6 +1851,15 @@ export function InventoryProfitView({
 
             <button
               type="button"
+              onClick={() => setKitBuilderOpen(true)}
+              data-testid="open-kit-builder-btn"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25 whitespace-nowrap"
+            >
+              🧩 Montar Kit Composto
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleCalibrateThermometer()}
               disabled={calibrating || insights.length === 0}
               data-testid="calibrate-thermometer-btn"
@@ -1846,6 +1890,195 @@ export function InventoryProfitView({
           </div>
         )}
       </section>
+
+      {/* Painel de Edição Rápida: Itens Vendidos Sem Custo (vindo do alerta ⚠️ ! da barra superior) */}
+      {missingSoldCostItems && missingSoldCostItems.length > 0 && (
+        <section
+          data-testid="missing-sold-costs-panel"
+          className="space-y-3 rounded-2xl border border-amber-400/50 bg-amber-500/10 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>
+                Itens vendidos no período sem custo cadastrado ({missingSoldCostItems.filter((it) => !resolvedMissingIds.has(it.itemId)).length} pendentes)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {onOpenStockMapping && (
+                <button
+                  type="button"
+                  onClick={() => onOpenStockMapping()}
+                  className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  Abrir Mapeamento N:1
+                </button>
+              )}
+              {onClearMissingSoldCostFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlyWithoutCost(false);
+                    onClearMissingSoldCostFilter();
+                  }}
+                  className="rounded-lg border border-[#334155] bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white"
+                >
+                  Limpar filtro
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+            {missingSoldCostItems.map((sold) => {
+              const isResolved = resolvedMissingIds.has(sold.itemId);
+              const draftVal = quickCostDrafts[sold.itemId] ?? '';
+              const isSaving = quickCostSavingId === sold.itemId;
+              const targetSku = sold.sellerSku?.trim() || sold.itemId;
+              return (
+                <div
+                  key={sold.itemId}
+                  className={`flex flex-col gap-2.5 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                    isResolved
+                      ? 'border-emerald-500/40 bg-emerald-500/10'
+                      : 'border-amber-500/30 bg-slate-950/75'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="font-mono font-bold text-sky-300">
+                        {sold.itemId}
+                      </span>
+                      {sold.sellerSku && (
+                        <span className="font-mono text-slate-400">
+                          SKU: {sold.sellerSku}
+                        </span>
+                      )}
+                      <span className="font-tabular text-amber-300 font-semibold">
+                        {sold.unidadesVendidas} un. · {formatBrl(sold.faturamento)}
+                      </span>
+                    </div>
+                    <p className="truncate text-xs font-medium text-slate-100">
+                      {sold.titulo}
+                    </p>
+                  </div>
+
+                  {isResolved ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Custo salvo
+                    </span>
+                  ) : (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={draftVal}
+                        onChange={(e) =>
+                          setQuickCostDrafts((prev) => ({
+                            ...prev,
+                            [sold.itemId]: e.target.value,
+                          }))
+                        }
+                        placeholder="Custo R$"
+                        className="font-tabular min-h-[34px] w-24 rounded-lg border border-[#334155] bg-slate-900 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={async () => {
+                          const parsed = parseNumeroBR(draftVal);
+                          if (!parsed || parsed <= 0) {
+                            setFeedback({
+                              type: 'error',
+                              text: `Informe um custo unitário válido (> 0) para ${sold.itemId}.`,
+                            });
+                            return;
+                          }
+                          setQuickCostSavingId(sold.itemId);
+                          try {
+                            const saveRes = await safeFetchJson<{
+                              ok?: boolean;
+                              items?: InventoryCostItem[];
+                              error?: string;
+                            }>('/api/custos/manual', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${authToken}`,
+                              },
+                              body: JSON.stringify({
+                                contaId:
+                                  selectedAccountId && selectedAccountId !== 'all'
+                                    ? selectedAccountId
+                                    : undefined,
+                                sku: targetSku,
+                                titulo: sold.titulo,
+                                custoCompra: parsed,
+                                precoVendaAtual: sold.preco || 0,
+                              }),
+                            });
+                            if (!saveRes.ok || !saveRes.data?.ok) {
+                              setFeedback({
+                                type: 'error',
+                                text:
+                                  saveRes.data?.error ||
+                                  saveRes.error ||
+                                  'Falha ao salvar custo.',
+                              });
+                              return;
+                            }
+                            await safeFetchJson('/api/custos/vincular', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${authToken}`,
+                              },
+                              body: JSON.stringify({
+                                contaId:
+                                  selectedAccountId && selectedAccountId !== 'all'
+                                    ? selectedAccountId
+                                    : undefined,
+                                mlbId: sold.itemId,
+                                skuUpSeller: targetSku,
+                                tituloMl: sold.titulo,
+                                sellerSku: sold.sellerSku || '',
+                                preco: sold.preco || 0,
+                              }),
+                            });
+                            if (Array.isArray(saveRes.data.items)) {
+                              onInventoryUpdated(saveRes.data.items);
+                            }
+                            setResolvedMissingIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(sold.itemId);
+                              return next;
+                            });
+                            setFeedback({
+                              type: 'ok',
+                              text: `Custo de ${formatBrl(parsed)} salvo e vinculado a ${sold.itemId}.`,
+                            });
+                            onRefreshMlMetrics?.();
+                          } finally {
+                            setQuickCostSavingId(null);
+                          }
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-500 px-3 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                      >
+                        {isSaving ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          'Salvar'
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Banner / Card Executivo: Meta de Lucro da Loja (% ou R$) */}
       <section className="glass-card rounded-2xl border border-sky-500/20 bg-slate-900/70 p-4 transition-all">
@@ -4455,6 +4688,22 @@ export function InventoryProfitView({
           </div>
         </div>
       )}
+
+      <CompositeKitBuilderModal
+        open={kitBuilderOpen}
+        authToken={authToken}
+        selectedAccountId={selectedAccountId}
+        inventoryItems={inventoryItems}
+        mlItems={mlRealMetrics?.items || []}
+        onClose={() => setKitBuilderOpen(false)}
+        onKitSaved={({ items, message, linkedMlbId }) => {
+          onInventoryUpdated(items);
+          setFeedback({ type: 'ok', text: message });
+          if (linkedMlbId) {
+            onRefreshMlMetrics?.();
+          }
+        }}
+      />
     </div>
   );
 }

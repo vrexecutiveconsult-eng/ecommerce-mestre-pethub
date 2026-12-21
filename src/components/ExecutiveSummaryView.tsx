@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { AnimatedMetricNumber } from './MyStoreStatsBar';
 import {
   AlertTriangle,
   Award,
@@ -12,9 +11,7 @@ import {
   ExternalLink,
   ImageOff,
   Loader2,
-  MousePointerClick,
   Plus,
-  RefreshCw,
   Save,
   Sparkles,
   TrendingUp,
@@ -835,13 +832,13 @@ export function ExecutiveSummaryView({
   }, [transitionToken]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Sub-abas internas: Painel vs Auditoria & Histórico */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Guias do Resumo Executivo"
-          className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/75 p-1"
+          className="flex items-center gap-1 rounded-lg border border-white/10 bg-slate-950/70 p-0.5"
         >
           <button
             type="button"
@@ -849,10 +846,10 @@ export function ExecutiveSummaryView({
             aria-selected={execTab === 'painel'}
             onClick={() => setExecTab('painel')}
             data-testid="exec-tab-painel"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition whitespace-nowrap ${
               execTab === 'painel'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:text-white'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
             <BarChart3 className="h-3.5 w-3.5" />
@@ -864,10 +861,10 @@ export function ExecutiveSummaryView({
             aria-selected={execTab === 'auditoria'}
             onClick={() => setExecTab('auditoria')}
             data-testid="exec-tab-auditoria"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition whitespace-nowrap ${
               execTab === 'auditoria'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:text-white'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
             <ClipboardCheck className="h-3.5 w-3.5" />
@@ -875,48 +872,27 @@ export function ExecutiveSummaryView({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
           <span>
             Conta: <strong className="text-slate-200">{usuario}</strong>
             {displayedUpdatedBr && (
               <>
-                {' '}
-                · Atualizado (BRT):{' '}
+                {' · '}
                 <strong
                   data-testid="exec-atualizado-em-br"
-                  className="font-tabular text-slate-300"
+                  className="font-tabular font-normal text-slate-400"
                 >
-                  {displayedUpdatedBr}
+                  Atualizado {displayedUpdatedBr} BRT
                 </strong>
               </>
             )}
           </span>
-          <DataOriginBadge
-            origin="leitura_direta"
-            detail={hasConnectedOAuth ? 'Polling 5 min · ML' : 'Base Oficial'}
-          />
-          <button
-            type="button"
-            disabled={syncing || mlResumoLoading}
-            onClick={() => {
-              onRefresh(false);
-              onRefreshMlMetrics?.();
-            }}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-60 whitespace-nowrap"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${
-                syncing || mlResumoLoading ? 'animate-spin' : ''
-              }`}
-            />
-            🔄 Sincronizar
-          </button>
         </div>
       </div>
 
       {/* ======================== GUIA PAINEL ======================== */}
       {execTab === 'painel' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           <ReputationAndActionCenter
             authToken={authToken}
             selectedAccountId={selectedAccountId}
@@ -925,241 +901,166 @@ export function ExecutiveSummaryView({
             onNavigateModule={onNavigateModule}
           />
 
-          {/* Painel de Vendas (R$ e un.), Visitas Reais e Cliques com Filtro de Período */}
-          <section
-            aria-label="Painel de Vendas, Visitas e Cliques Reais"
-            data-testid="exec-painel-vendas-visitas"
-            className="glass-card rounded-2xl border border-[#334155] p-5"
-          >
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-display text-base font-bold text-slate-100">
-                    Painel de Vendas Reais, Visitas & Cliques ({activePeriodLabel})
-                  </h2>
-                  <DataOriginBadge
-                    origin="leitura_direta"
-                    detail="Pedidos Pagos + /items/visits"
-                  />
-                </div>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {hasConnectedOAuth && mlResumoPeriodo?.nomeConta
-                    ? `Leitura exclusiva da conta ${mlResumoPeriodo.nomeConta} com atualização automática a cada 5 minutos.`
-                    : 'Conecte sua conta do Mercado Livre para acompanhar faturamento real, pedidos pagos, visitas e cliques diários.'}
-                </p>
-              </div>
-
-              <div
-                className="flex flex-wrap items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/80 p-1"
-                role="group"
-                aria-label="Filtro de período do Painel"
-              >
-                {(
-                  [
-                    { id: 'hoje', label: 'Hoje' },
-                    { id: '7d', label: '7d' },
-                    { id: '15d', label: '15d' },
-                    { id: '30d', label: '30d' },
-                  ] as Array<{ id: MlDashboardPeriodKey; label: string }>
-                ).map((opt) => {
-                  const active = dashboardPeriod === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onChangeDashboardPeriod?.(opt.id)}
-                      data-testid={`painel-period-${opt.id}`}
-                      className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-bold transition whitespace-nowrap ${
-                        active
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-                {dashboardPeriod === 'custom' && (
-                  <span className="inline-flex min-h-[32px] items-center rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-1 text-xs font-bold text-emerald-300 whitespace-nowrap">
-                    {activePeriodLabel}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Erro real de /orders/search */}
-            {hasConnectedOAuth && mlResumoError && (
-              <div
-                role="alert"
-                data-testid="painel-orders-error"
-                className="mb-4 flex items-start gap-2.5 rounded-xl border border-rose-500/45 bg-rose-500/10 p-3.5 text-xs text-rose-200"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          {/* Linha Equilibrada: Curva de Vendas & Visitas (7 cols) + Anúncio Vencedor (5 cols) */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <section
+              aria-label="Painel de Vendas, Visitas e Cliques Reais"
+              data-testid="exec-painel-vendas-visitas"
+              className={`glass-card rounded-2xl border border-white/[0.08] p-5 ${
+                hasConnectedOAuth || winner ? 'lg:col-span-7' : 'lg:col-span-12'
+              }`}
+            >
+              <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <strong className="font-bold text-rose-100">
-                    Erro real na consulta de pedidos (GET /orders/search):
-                  </strong>{' '}
-                  {mlResumoError}
+                  <h2 className="font-display text-sm font-bold text-slate-100">
+                    Curva de Vendas & Visitas ({activePeriodLabel})
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    {hasConnectedOAuth && mlResumoPeriodo?.nomeConta
+                      ? `${mlResumoPeriodo.nomeConta} · Pedidos pagos e visitas por dia`
+                      : 'Conecte sua conta do Mercado Livre para visualizar a evolução diária real.'}
+                  </p>
+                </div>
+
+                <div
+                  className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-slate-950/70 p-0.5"
+                  role="group"
+                  aria-label="Filtro de período do Painel"
+                >
+                  {(
+                    [
+                      { id: 'hoje', label: 'Hoje' },
+                      { id: '7d', label: '7d' },
+                      { id: '15d', label: '15d' },
+                      { id: '30d', label: '30d' },
+                    ] as Array<{ id: MlDashboardPeriodKey; label: string }>
+                  ).map((opt) => {
+                    const active = dashboardPeriod === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeDashboardPeriod?.(opt.id)}
+                        data-testid={`painel-period-${opt.id}`}
+                        className={`h-7 rounded-md px-2 text-[11px] font-semibold transition whitespace-nowrap ${
+                          active
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:bg-white/[0.05] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  {dashboardPeriod === 'custom' && (
+                    <span className="inline-flex h-7 items-center rounded-md bg-emerald-500/20 px-2 text-[11px] font-semibold text-emerald-300 whitespace-nowrap">
+                      {activePeriodLabel}
+                    </span>
+                  )}
                 </div>
               </div>
-            )}
 
-            {/* KPIs do Período */}
-            {hasConnectedOAuth && !mlResumoError && periodTotais && (
+              {hasConnectedOAuth && mlResumoError && (
+                <div
+                  role="alert"
+                  data-testid="painel-orders-error"
+                  className="mb-3 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <div>
+                    <strong className="font-bold text-rose-100">
+                      Erro na consulta de pedidos:
+                    </strong>{' '}
+                    {mlResumoError}
+                  </div>
+                </div>
+              )}
+
               <div
                 onAnimationEnd={() => setFadeActive(false)}
-                className={`font-tabular mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 transition-opacity duration-200 ${
+                className={`transition-opacity duration-200 ${
                   mlResumoLoading ? 'opacity-75' : 'opacity-100'
                 } ${fadeActive ? 'stats-bar-fade-enter' : ''}`}
               >
-                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
-                  <div className="font-sans text-[11px] text-slate-400">
-                    Faturamento ({activePeriodLabel})
-                  </div>
-                  <div className="mt-1 text-base font-bold text-emerald-300">
-                    <AnimatedMetricNumber
-                      value={periodTotais.faturamento}
-                      format={formatBrl}
-                    />
-                  </div>
-                </div>
-                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
-                  <div className="font-sans text-[11px] text-slate-400">
-                    Pedidos Pagos
-                  </div>
-                  <div className="mt-1 text-base font-bold text-slate-100">
-                    <AnimatedMetricNumber
-                      value={periodTotais.pedidosPagos}
-                      format={(n) => Math.round(n).toLocaleString('pt-BR')}
-                    />
-                  </div>
-                </div>
-                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
-                  <div className="font-sans text-[11px] text-slate-400">
-                    Unidades Vendidas
-                  </div>
-                  <div className="mt-1 text-base font-bold text-emerald-400">
-                    <AnimatedMetricNumber
-                      value={periodTotais.unidadesVendidas}
-                      format={(n) => `${Math.round(n).toLocaleString('pt-BR')} un.`}
-                    />
-                  </div>
-                </div>
-                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
-                  <div className="font-sans text-[11px] text-slate-400">
-                    Visitas / Cliques
-                  </div>
-                  <div className="mt-1 flex items-center gap-1.5 text-base font-bold text-sky-300">
-                    <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
-                    <AnimatedMetricNumber
-                      value={periodTotais.visitas}
-                      format={(n) => Math.round(n).toLocaleString('pt-BR')}
-                    />
-                  </div>
-                </div>
-                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
-                  <div className="font-sans text-[11px] text-slate-400">
-                    Conversão Real
-                  </div>
-                  <div className="mt-1 text-base font-bold text-amber-300">
-                    <AnimatedMetricNumber
-                      value={periodTotais.taxaConversaoPct}
-                      format={(n) => `${n.toFixed(2)}%`}
-                    />
-                  </div>
-                </div>
-                <div className="stat-card-interactive rounded-xl border border-[#334155]/80 bg-slate-900/75 p-3">
-                  <div className="font-sans text-[11px] text-slate-400">
-                    Ticket Médio
-                  </div>
-                  <div className="mt-1 text-base font-bold text-slate-100">
-                    <AnimatedMetricNumber
-                      value={periodTotais.ticketMedio}
-                      format={formatBrl}
-                    />
-                  </div>
-                </div>
+                <RealPeriodSalesVisitsChart
+                  series={mlResumoError ? [] : mlResumoPeriodo?.serieDiaria || []}
+                  loading={mlResumoLoading}
+                  errorMessage={mlResumoError}
+                />
               </div>
-            )}
+            </section>
 
-            <RealPeriodSalesVisitsChart
-              series={mlResumoError ? [] : mlResumoPeriodo?.serieDiaria || []}
-              loading={mlResumoLoading}
-              errorMessage={mlResumoError}
-            />
-          </section>
-
-          {/* Card Anúncio Vencedor Real (apenas cruzamento real do período) */}
-          {hasConnectedOAuth ? (
-            strictWinningListing ? (
-              <section
-                aria-label="Anúncio Vencedor Real"
-                data-testid="card-anuncio-vencedor"
-                className="listing-card-interactive relative overflow-hidden rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-emerald-950/45 via-slate-900/90 to-slate-950/95 p-6 shadow-[0_14px_40px_rgba(16,185,129,0.14)]"
-              >
-                <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="flex min-w-0 flex-1 items-start gap-4">
-                    <ProductThumbnail
-                      src={strictWinningListing.thumbnail}
-                      alt={strictWinningListing.titulo}
-                      sizeClass="h-16 w-16"
-                    />
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300">
-                          🏆 Anúncio Vencedor Real ({activePeriodLabel})
+            {/* Card Anúncio Vencedor Real */}
+            {hasConnectedOAuth ? (
+              strictWinningListing ? (
+                <section
+                  aria-label="Anúncio Vencedor Real"
+                  data-testid="card-anuncio-vencedor"
+                  className="glass-card flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-950/35 via-slate-900/90 to-slate-950/95 p-5 lg:col-span-5"
+                >
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                        <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                        Anúncio Vencedor ({activePeriodLabel})
+                      </span>
+                      {strictWinningListing.sellerSku && (
+                        <span className="font-mono text-[11px] text-cyan-300">
+                          SKU {strictWinningListing.sellerSku}
                         </span>
-                        <DataOriginBadge
-                          origin="leitura_direta"
-                          detail="Visitas + Pedidos Pagos"
-                        />
-                        {strictWinningListing.sellerSku && (
-                          <span className="font-mono rounded-md border border-[#334155] bg-slate-900/80 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                            SKU: {strictWinningListing.sellerSku}
-                          </span>
-                        )}
+                      )}
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <ProductThumbnail
+                        src={strictWinningListing.thumbnail}
+                        alt={strictWinningListing.titulo}
+                        sizeClass="h-14 w-14"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="font-display line-clamp-2 text-sm font-bold leading-snug text-slate-50">
+                          {strictWinningListing.titulo}
+                        </h2>
+                        <div className="font-tabular mt-1 text-base font-bold text-emerald-300">
+                          {formatBrl(strictWinningListing.preco)}
+                        </div>
                       </div>
+                    </div>
 
-                      <h2 className="font-display text-lg font-bold text-slate-50">
-                        {strictWinningListing.titulo}
-                      </h2>
-
-                      <div className="font-tabular flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-slate-300">
-                        <span>
-                          Preço:{' '}
-                          <strong className="text-slate-50">
-                            {formatBrl(strictWinningListing.preco)}
-                          </strong>
+                    <div className="font-tabular grid grid-cols-2 gap-3 border-t border-white/[0.07] pt-3 text-xs">
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Vendas Reais
                         </span>
-                        <span>
-                          Cliques/Visitas:{' '}
-                          <strong className="text-sky-300">
-                            {strictWinningListing.visitas.toLocaleString('pt-BR')}
-                          </strong>
+                        <div className="mt-0.5 font-bold text-emerald-400">
+                          {strictWinningListing.unidadesVendidas} un.
+                        </div>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Faturamento
                         </span>
-                        <span>
-                          Vendas Reais:{' '}
-                          <strong className="text-emerald-400">
-                            {strictWinningListing.unidadesVendidas} un.
-                          </strong>
+                        <div className="mt-0.5 font-bold text-slate-100">
+                          {formatBrl(strictWinningListing.faturamento)}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Visitas · Conversão
                         </span>
-                        <span>
-                          Conversão:{' '}
-                          <strong className="text-amber-300">
-                            {strictWinningListing.taxaConversaoPct.toFixed(2)}%
-                          </strong>
+                        <div className="mt-0.5 font-bold text-cyan-300">
+                          {strictWinningListing.visitas.toLocaleString('pt-BR')} ·{' '}
+                          {strictWinningListing.taxaConversaoPct.toFixed(2)}%
+                        </div>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Lucro / un.
                         </span>
-                        <span>
-                          Faturamento Real:{' '}
-                          <strong className="text-emerald-300">
-                            {formatBrl(strictWinningListing.faturamento)}
-                          </strong>
-                        </span>
-                        {strictWinningListing.status_custo === 'Com Custo' &&
-                        strictWinningListing.lucro_liquido !== null ? (
-                          <span>
-                            Lucro/un.:{' '}
-                            <strong
+                        <div className="mt-0.5 font-bold">
+                          {strictWinningListing.status_custo === 'Com Custo' &&
+                          strictWinningListing.lucro_liquido !== null ? (
+                            <span
                               className={
                                 strictWinningListing.lucro_liquido >= 0
                                   ? 'text-emerald-300'
@@ -1168,25 +1069,23 @@ export function ExecutiveSummaryView({
                             >
                               {formatBrl(strictWinningListing.lucro_liquido)} (
                               {(strictWinningListing.margem_real ?? 0).toFixed(1)}%)
-                            </strong>
-                          </span>
-                        ) : (
-                          <span className="rounded-md border border-amber-400/40 bg-amber-500/10 px-2 py-0.5 text-xs font-semibold text-amber-300">
-                            Cadastrar Custo no UpSeller
-                          </span>
-                        )}
+                            </span>
+                          ) : (
+                            <span className="text-amber-300">Sem custo</span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3.5">
                     <button
                       type="button"
                       onClick={() => setRealWinnerDetail(strictWinningListing)}
-                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#334155] bg-slate-900/80 px-4 py-2 text-xs font-semibold text-slate-100 transition hover:border-emerald-400/60 hover:text-white whitespace-nowrap"
+                      className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 text-xs font-semibold text-slate-100 transition hover:border-emerald-400/50 hover:text-white whitespace-nowrap"
                     >
-                      <Eye className="h-4 w-4 text-emerald-400" />
-                      Ver Detalhes
+                      <Eye className="h-3.5 w-3.5 text-emerald-400" />
+                      Detalhes
                     </button>
                     <button
                       type="button"
@@ -1197,93 +1096,94 @@ export function ExecutiveSummaryView({
                           url: strictWinningListing.url,
                         })
                       }
-                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 whitespace-nowrap"
+                      className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 whitespace-nowrap"
                     >
-                      <Copy className="h-4 w-4" />
+                      <Copy className="h-3.5 w-3.5" />
                       Clonar Estrutura
                     </button>
                   </div>
-                </div>
-              </section>
-            ) : (
-              <section
-                aria-label="Anúncio Vencedor Real"
-                data-testid="card-anuncio-vencedor-vazio"
-                className="glass-card rounded-2xl border border-dashed border-[#334155] p-6 text-center"
-              >
-                <div className="flex flex-col items-center gap-2">
+                </section>
+              ) : (
+                <section
+                  aria-label="Anúncio Vencedor Real"
+                  data-testid="card-anuncio-vencedor-vazio"
+                  className="glass-card flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/15 p-6 text-center lg:col-span-5"
+                >
                   <Trophy className="h-7 w-7 text-slate-500" />
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-display text-sm font-bold text-slate-200">
-                      Nenhum Anúncio Vencedor com vendas reais na janela {activePeriodLabel}
-                    </h3>
-                    <DataOriginBadge origin="leitura_direta" detail="Zero Estimativas" />
-                  </div>
-                  <p className="max-w-xl text-xs text-slate-400">
-                    Por regra estrita, classificamos o Anúncio Vencedor exclusivamente pelo cruzamento real de Visitas Reais + Pedidos Pagos no período selecionado, sem usar histórico acumulado (sold_quantity). Selecione 7d, 15d ou 30d ou aguarde novas vendas pagas.
+                  <h3 className="font-display mt-2.5 text-sm font-bold text-slate-200">
+                    Nenhum Anúncio Vencedor ({activePeriodLabel})
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                    Classificamos o vencedor exclusivamente por Visitas Reais + Pedidos Pagos na janela selecionada.
                   </p>
-                </div>
-              </section>
-            )
-          ) : (
-            winner && (
-              <section
-                aria-label="Anúncio Vencedor"
-                data-testid="card-anuncio-vencedor"
-                className="listing-card-interactive relative overflow-hidden rounded-2xl border border-emerald-500/45 bg-gradient-to-br from-emerald-950/45 via-slate-900/90 to-slate-950/95 p-6 shadow-[0_14px_40px_rgba(16,185,129,0.14)]"
-              >
-                <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300">
-                        🏆 Anúncio Vencedor
+                </section>
+              )
+            ) : (
+              winner && (
+                <section
+                  aria-label="Anúncio Vencedor"
+                  data-testid="card-anuncio-vencedor"
+                  className="glass-card flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-950/35 via-slate-900/90 to-slate-950/95 p-5 lg:col-span-5"
+                >
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                        <Trophy className="h-3.5 w-3.5 text-amber-400" />
+                        Anúncio Vencedor
                       </span>
-                      <span className="rounded-md border border-[#334155] bg-slate-900/80 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                      <span className="text-[11px] text-slate-400">
                         {winner.marketplace} · {winner.grupoProduto}
                       </span>
                     </div>
 
-                    <h2 className="font-display text-xl font-bold text-slate-50">
+                    <h2 className="font-display line-clamp-2 text-base font-bold text-slate-50">
                       {winner.titulo}
                     </h2>
 
-                    <div className="font-tabular flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-slate-300">
-                      <span>
-                        Preço:{' '}
-                        <strong className="text-slate-50">
+                    <div className="font-tabular grid grid-cols-2 gap-3 border-t border-white/[0.07] pt-3 text-xs">
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Preço
+                        </span>
+                        <div className="mt-0.5 font-bold text-slate-100">
                           {formatBrl(winner.preco)}
-                        </strong>
-                      </span>
-                      <span>
-                        Vendas:{' '}
-                        <strong className="text-emerald-400">
+                        </div>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Vendas
+                        </span>
+                        <div className="mt-0.5 font-bold text-emerald-400">
                           {winner.vendasHoje} un.
-                        </strong>
-                      </span>
-                      <span>
-                        Faturamento:{' '}
-                        <strong className="text-sky-300">
+                        </div>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Faturamento
+                        </span>
+                        <div className="mt-0.5 font-bold text-cyan-300">
                           {formatBrl(winner.faturamentoHoje)}
-                        </strong>
-                      </span>
-                      <span>
-                        Lucro Líquido:{' '}
-                        <strong className="text-emerald-300">
-                          {formatBrl(winner.lucroLiquidoHoje)}
-                        </strong>{' '}
-                        ({winner.margemPct.toFixed(1)}%)
-                      </span>
+                        </div>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] uppercase tracking-wider text-slate-400">
+                          Lucro Líquido
+                        </span>
+                        <div className="mt-0.5 font-bold text-emerald-300">
+                          {formatBrl(winner.lucroLiquidoHoje)} ({winner.margemPct.toFixed(1)}%)
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3.5">
                     <button
                       type="button"
                       onClick={() => setWinnerDetail(winner)}
-                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[#334155] bg-slate-900/80 px-4 py-2 text-xs font-semibold text-slate-100 transition hover:border-emerald-400/60 hover:text-white whitespace-nowrap"
+                      className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 text-xs font-semibold text-slate-100 transition hover:border-emerald-400/50 hover:text-white whitespace-nowrap"
                     >
-                      <Eye className="h-4 w-4 text-emerald-400" />
-                      Ver Detalhes
+                      <Eye className="h-3.5 w-3.5 text-emerald-400" />
+                      Detalhes
                     </button>
                     <button
                       type="button"
@@ -1296,34 +1196,33 @@ export function ExecutiveSummaryView({
                           url: winner.url,
                         })
                       }
-                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 whitespace-nowrap"
+                      className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 whitespace-nowrap"
                     >
-                      <Copy className="h-4 w-4" />
+                      <Copy className="h-3.5 w-3.5" />
                       Clonar Estrutura
                     </button>
                   </div>
-                </div>
-              </section>
-            )
-          )}
+                </section>
+              )
+            )}
+          </div>
 
           {/* Estado vazio se usuário ainda não cadastrou anúncios e não há OAuth */}
           {!hasConnectedOAuth && summary.stats.anunciosAtivos === 0 && (
-            <div className="glass-card rounded-2xl border border-dashed border-[#334155] p-10 text-center">
-              <Trophy className="mx-auto h-9 w-9 text-sky-400/80" />
+            <div className="glass-card rounded-2xl border border-dashed border-white/15 p-10 text-center">
+              <Trophy className="mx-auto h-9 w-9 text-emerald-400/80" />
               <h2 className="font-display mt-3 text-lg font-bold text-slate-100">
                 Nenhum anúncio real cadastrado para @{usuario}
               </h2>
               <p className="mx-auto mt-1.5 max-w-lg text-sm text-slate-400">
                 Conecte sua conta do Mercado Livre ou cadastre seus anúncios em{' '}
-                <strong className="text-sky-300">Minha Loja</strong> para acompanhar
-                visitas exatas, pedidos pagos, Buy Box e o Resumo Executivo sem
-                estimativas nos seus próprios produtos.
+                <strong className="text-emerald-300">Minha Loja</strong> para acompanhar
+                visitas exatas, pedidos pagos, Buy Box e o Resumo Executivo.
               </p>
               <button
                 type="button"
                 onClick={onOpenAddModal}
-                className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400"
+                className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-500 px-5 text-sm font-bold text-slate-950 transition hover:bg-emerald-400"
               >
                 <Plus className="h-4 w-4" />
                 Cadastrar Anúncio Real
@@ -1407,14 +1306,14 @@ export function ExecutiveSummaryView({
               data-testid="bloco-conformes-100"
               className="glass-card rounded-2xl border border-emerald-500/30 p-5 lg:col-span-6"
             >
-              <div className="mb-4 flex items-center justify-between gap-2 border-b border-[#334155]/70 pb-3">
+              <div className="mb-4 flex items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
                 <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
-                  <h3 className="font-display text-base font-semibold text-slate-100">
-                    🟢 Meus Anúncios 100% Conformes
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <h3 className="font-display text-sm font-semibold text-slate-100">
+                    Meus Anúncios 100% Conformes
                   </h3>
                 </div>
-                <span className="font-tabular rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-300">
+                <span className="font-tabular text-xs font-bold text-emerald-300">
                   {summary.conformes100.length}
                 </span>
               </div>
@@ -1528,14 +1427,14 @@ export function ExecutiveSummaryView({
               data-testid="bloco-para-melhorar"
               className="glass-card rounded-2xl border border-amber-500/35 p-5 lg:col-span-6"
             >
-              <div className="mb-4 flex items-center justify-between gap-2 border-b border-[#334155]/70 pb-3">
+              <div className="mb-4 flex items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="h-5 w-5 text-amber-400" />
-                  <h3 className="font-display text-base font-semibold text-slate-100">
-                    🟠 Meus Anúncios para Melhorar
+                  <AlertTriangle className="h-4 w-4 text-amber-400" />
+                  <h3 className="font-display text-sm font-semibold text-slate-100">
+                    Meus Anúncios para Melhorar
                   </h3>
                 </div>
-                <span className="font-tabular rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-amber-300">
+                <span className="font-tabular text-xs font-bold text-amber-300">
                   {summary.paraMelhorar.length}
                 </span>
               </div>
@@ -1620,7 +1519,7 @@ export function ExecutiveSummaryView({
                             }
                             className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_16px_rgba(251,191,36,0.2)] transition hover:bg-amber-300 whitespace-nowrap"
                           >
-                            ⚡ Otimizar Agora
+                            Otimizar Agora
                           </motion.button>
                         </div>
 

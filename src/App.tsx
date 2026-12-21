@@ -73,7 +73,11 @@ import { DailyMessageBanner } from './components/DailyMessageBanner';
 import { WelcomeTransition } from './components/WelcomeTransition';
 import { StockMappingView } from './components/StockMappingView';
 import { DataOriginBadge } from './components/DataOriginBadge';
-import { MyStoreStatsBar, type CustomDateRange } from './components/MyStoreStatsBar';
+import {
+  MyStoreStatsBar,
+  type CustomDateRange,
+  type MissingCostSoldItem,
+} from './components/MyStoreStatsBar';
 import {
   ExecutiveSummaryView,
   type FactoryPrefillPayload,
@@ -154,7 +158,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'resumo_executivo',
     label: 'Resumo Executivo',
-    sidebarLabel: '📊 Resumo Executivo',
+    sidebarLabel: 'Resumo Executivo',
     defaultModule: 'resumo',
     icon: BarChart3,
     tabs: [
@@ -162,7 +166,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
         id: 'resumo',
         label: 'Resumo Executivo',
         subtitle:
-          'Anúncio vencedor, evolução histórica e auditoria geral da operação',
+          'Visão executiva da operação, reputação, ações prioritárias e rankings reais',
         icon: BarChart3,
       },
     ],
@@ -170,7 +174,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'minha_loja',
     label: 'Minha Loja',
-    sidebarLabel: '🏪 Minha Loja',
+    sidebarLabel: 'Minha Loja',
     defaultModule: 'gestao',
     icon: Store,
     tabs: [
@@ -197,7 +201,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
       },
       {
         id: 'relatorios_loja',
-        label: '📑 Relatórios da Loja',
+        label: 'Relatórios da Loja',
         subtitle:
           'Leitura nativa do Relatório ML + Mapa UpSeller, categorias, logística FULL vs Normal e saúde do catálogo',
         icon: FileBarChart2,
@@ -214,7 +218,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'mercado_tendencias',
     label: 'Mercado & Tendências',
-    sidebarLabel: '🔍 Mercado & Tendências',
+    sidebarLabel: 'Mercado & Tendências',
     defaultModule: 'radar',
     icon: Compass,
     tabs: [
@@ -244,7 +248,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'concorrentes_pillar',
     label: 'Concorrentes',
-    sidebarLabel: '⚔️ Concorrentes',
+    sidebarLabel: 'Concorrentes',
     defaultModule: 'concorrentes',
     icon: Swords,
     tabs: [
@@ -280,7 +284,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'otimizacao_ads',
     label: 'Otimização, Preço & Ads',
-    sidebarLabel: '🚀 Otimização, Preço & Ads',
+    sidebarLabel: 'Otimização & Preço',
     defaultModule: 'fabrica',
     icon: Rocket,
     tabs: [
@@ -315,7 +319,7 @@ const SIDEBAR_PILLARS: PillarDef[] = [
   {
     id: 'alertas_webhooks',
     label: 'Alertas & Webhooks',
-    sidebarLabel: '🔔 Alertas & Webhooks',
+    sidebarLabel: 'Alertas & Webhooks',
     defaultModule: 'notificacoes',
     icon: Bell,
     tabs: [
@@ -391,6 +395,9 @@ export default function App() {
     pending: number;
   } | null>(null);
   const [stockMappingImportNotice, setStockMappingImportNotice] = useState('');
+  const [missingSoldCostItems, setMissingSoldCostItems] = useState<
+    MissingCostSoldItem[] | null
+  >(null);
 
   // Estados de preferências de alertas de preço
   const [priceBandRules, setPriceBandRules] = useState<
@@ -2175,31 +2182,19 @@ export default function App() {
         {/* Área Principal */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Top Bar */}
-          <header className="glass-topbar sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 px-5 py-3 lg:px-8">
-            <div className="flex min-w-0 items-center gap-3">
+          <header className="glass-topbar sticky top-0 z-30 flex min-h-[58px] items-center justify-between gap-3 px-5 py-2 lg:px-8">
+            <div className="flex min-w-0 items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Abrir menu lateral"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 hover:border-emerald-400/50 md:hidden"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-slate-200 hover:border-emerald-400/50 md:hidden"
               >
-                <Menu className="h-5 w-5" />
+                <Menu className="h-4 w-4" />
               </button>
 
-              <div className="flex min-w-0 items-center gap-2 text-sm">
-                <span className="hidden font-display font-bold tracking-tight text-white sm:inline whitespace-nowrap">
-                  Optima
-                  <span className="bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
-                    Seller
-                  </span>
-                </span>
-                <span
-                  className="hidden text-slate-600 sm:inline"
-                  aria-hidden="true"
-                >
-                  /
-                </span>
-                <span className="truncate font-medium text-slate-300 whitespace-nowrap">
+              <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm">
+                <span className="truncate font-medium text-slate-400 whitespace-nowrap">
                   {activePillar.label}
                 </span>
                 {activePillar.tabs.length > 1 && (
@@ -2207,7 +2202,7 @@ export default function App() {
                     <span className="text-slate-600" aria-hidden="true">
                       /
                     </span>
-                    <span className="truncate font-semibold text-white">
+                    <span className="truncate font-semibold text-slate-100">
                       {currentSubTab.label}
                     </span>
                   </>
@@ -2215,16 +2210,16 @@ export default function App() {
               </div>
             </div>
 
-            <div className="relative flex flex-wrap items-center gap-2.5">
-              {/* Seletor de Conta (Todas as contas + Contas_Conectadas por Usuário) */}
-              <div className="flex min-h-[40px] items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-semibold text-slate-200 backdrop-blur-md transition hover:border-white/20">
+            <div className="relative flex items-center gap-2">
+              {/* Seletor de Conta */}
+              <div className="flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 text-xs font-medium text-slate-200 transition hover:border-white/20">
                 <Store className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 <select
                   value={selectedAccount ? selectedAccount.id : 'all'}
                   onChange={(e) => setSelectedAccountId(e.target.value)}
                   aria-label="Selecionar conta conectada"
                   data-testid="account-selector"
-                  className="max-w-[175px] cursor-pointer bg-transparent py-1 pr-1 text-xs font-semibold text-slate-100 focus:outline-none sm:max-w-[230px]"
+                  className="max-w-[140px] cursor-pointer bg-transparent py-1 pr-1 text-xs font-semibold text-slate-100 focus:outline-none sm:max-w-[200px]"
                 >
                   <option value="all" className="bg-[#0D1322] text-slate-100">
                     Todas as contas
@@ -2246,68 +2241,64 @@ export default function App() {
                 </select>
               </div>
 
-              {/* Indicador Última Atualização + Botão Sincronizar Agora */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  data-testid="last-sync-age-label"
-                  className="hidden items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 font-tabular text-[11px] font-medium text-slate-300 xl:inline-flex whitespace-nowrap"
-                >
-                  {lastSyncAgeLabel}
+              <span
+                data-testid="last-sync-age-label"
+                className="hidden font-tabular text-[11px] text-slate-400 2xl:inline whitespace-nowrap"
+              >
+                {lastSyncAgeLabel}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => void handleSyncMercadoLivre()}
+                disabled={syncingMl}
+                title={
+                  selectedAccount?.ultimaSincronizacao
+                    ? `Última sincronização: ${selectedAccount.ultimaSincronizacao} (${lastSyncAgeLabel}). Clique para sincronizar agora.`
+                    : `${lastSyncAgeLabel} — Sincronizar anúncios e promoções reais do Mercado Livre`
+                }
+                data-testid="sync-mercadolivre-btn"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 text-xs font-semibold text-emerald-200 transition hover:border-emerald-400/60 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    syncingMl ? 'animate-spin' : ''
+                  }`}
+                />
+                <span className="hidden md:inline">
+                  {syncingMl ? 'Sincronizando...' : 'Sincronizar'}
                 </span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => void handleSyncMercadoLivre()}
-                  disabled={syncingMl}
-                  title={
-                    selectedAccount?.ultimaSincronizacao
-                      ? `Última sincronização: ${selectedAccount.ultimaSincronizacao}. Clique para sincronizar agora.`
-                      : 'Sincronizar anúncios e promoções reais do Mercado Livre'
-                  }
-                  data-testid="sync-mercadolivre-btn"
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-gradient-to-r from-emerald-500/15 to-cyan-500/10 px-3 py-2 text-xs font-semibold text-emerald-200 transition hover:border-emerald-400/60 hover:from-emerald-500/25 hover:to-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      syncingMl ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <span>
-                    {syncingMl ? 'Sincronizando...' : '🔄 Sincronizar'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Botão Discreto Desconectar Loja (quando houver loja conectada) */}
               {accountToDisconnect && (
                 <button
                   type="button"
                   onClick={() => setDisconnectModalOpen(true)}
                   title={`Desconectar a loja ${accountToDisconnect.nomeConta}`}
+                  aria-label={`Desconectar a loja ${accountToDisconnect.nomeConta}`}
                   data-testid="disconnect-account-btn"
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-2 text-xs font-semibold text-rose-300 transition hover:border-rose-400 hover:bg-rose-500/20 whitespace-nowrap"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-rose-500/25 bg-rose-500/[0.07] px-2.5 text-xs font-medium text-rose-300 transition hover:border-rose-400/60 hover:bg-rose-500/15 whitespace-nowrap"
                 >
                   <Unlink className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden sm:inline">🔌 Desconectar Loja</span>
+                  <span className="hidden xl:inline">Desconectar</span>
                 </button>
               )}
 
-              {/* Botão Oficial: Conectar Conta Mercado Livre (OAuth) */}
               <button
                 type="button"
                 onClick={handleConnectMercadoLivre}
                 disabled={connectingMl}
-                title="Conectar sua conta oficial do Mercado Livre via OAuth seguro"
+                title="Conectar conta oficial do Mercado Livre via OAuth"
                 data-testid="connect-mercadolivre-oauth-btn"
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300 transition hover:border-amber-400 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-500/[0.08] px-2.5 text-xs font-semibold text-amber-300 transition hover:border-amber-400/60 hover:bg-amber-500/15 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
               >
                 <Link2
                   className={`h-3.5 w-3.5 shrink-0 ${
                     connectingMl ? 'animate-spin' : ''
                   }`}
                 />
-                <span>
-                  {connectingMl ? 'Conectando...' : '🔗 Conectar Conta ML'}
+                <span className="hidden lg:inline">
+                  {connectingMl ? 'Conectando...' : 'Conectar ML'}
                 </span>
               </button>
 
@@ -2316,16 +2307,16 @@ export default function App() {
                 onClick={() => setAlertsDrawerOpen((prev) => !prev)}
                 aria-expanded={alertsDrawerOpen}
                 aria-label={`Notificações de Alertas de Preço (${priceAlerts.length})`}
-                className={`relative inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition whitespace-nowrap ${
+                title="Alertas de Preço"
+                className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition whitespace-nowrap ${
                   priceAlerts.length > 0
-                    ? 'border-rose-500/50 bg-rose-500/10 text-rose-300 hover:border-rose-400'
-                    : 'border-[#334155] bg-slate-900/75 text-slate-300 hover:border-sky-400/60 hover:text-white'
+                    ? 'border-rose-500/45 bg-rose-500/10 text-rose-300 hover:border-rose-400'
+                    : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-white/25 hover:text-white'
                 }`}
               >
-                <Bell className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">Alertas de Preço</span>
+                <Bell className="h-3.5 w-3.5 shrink-0" />
                 <span
-                  className={`font-tabular inline-flex h-5 min-w-[20px] items-center justify-center rounded-md px-1.5 text-[11px] font-bold ${
+                  className={`font-tabular inline-flex h-4 min-w-[18px] items-center justify-center rounded px-1 text-[10px] font-bold ${
                     priceAlerts.length > 0
                       ? 'bg-rose-500 text-slate-950'
                       : 'bg-slate-800 text-slate-300'
@@ -2339,7 +2330,7 @@ export default function App() {
                 <div
                   role="region"
                   aria-label="Painel de Notificações de Preço"
-                  className="glass-card fixed left-4 right-4 top-16 z-50 rounded-2xl border border-[#334155] p-4 shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-12 sm:w-[400px]"
+                  className="glass-card fixed left-4 right-4 top-16 z-50 rounded-2xl border border-[#334155] p-4 shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-11 sm:w-[400px]"
                 >
                   <div className="flex items-center justify-between border-b border-[#334155]/70 pb-2.5">
                     <span className="font-display text-sm font-semibold text-slate-100">
@@ -2420,21 +2411,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openAddModal('anuncio_unico')}
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 whitespace-nowrap"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-cyan-500 px-3 text-xs font-bold text-slate-950 transition hover:brightness-110 whitespace-nowrap"
               >
-                <Plus className="h-4 w-4" />
-                Adicionar Anúncio
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Adicionar Anúncio</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleLogout}
                 aria-label="Sair"
+                title="Sair da sessão"
                 data-testid="logout-header-btn"
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[#334155] bg-slate-900/75 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-rose-400/60 hover:text-rose-300 whitespace-nowrap"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-slate-400 transition hover:border-rose-400/50 hover:text-rose-300"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Sair</span>
               </button>
             </div>
           </header>
@@ -2444,7 +2435,7 @@ export default function App() {
             <div
               role="status"
               aria-live="polite"
-              className={`mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border p-3.5 text-xs font-semibold shadow-lg lg:mx-8 ${
+              className={`mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border p-3 text-xs font-semibold shadow-lg lg:mx-8 ${
                 mlConnectFeedback.type === 'ok'
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
                   : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
@@ -2469,9 +2460,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Barra Executiva Discreta: Palavra & Mentalidade do Dia */}
-          <DailyMessageBanner variant="bar" />
-
           {/* Barra Fixa Executiva: Minha Loja (Estatísticas Gerais) */}
           <MyStoreStatsBar
             storeName={
@@ -2491,16 +2479,23 @@ export default function App() {
             dashboardPeriod={mlDashboardPeriod}
             customDateRange={mlCustomDateRange}
             onChangeDashboardPeriod={handleChangeDashboardPeriod}
+            onMissingCostsAlertClick={(items) => {
+              setMissingSoldCostItems(items);
+              setActiveModule('estoque_lucro');
+            }}
           />
 
+          {/* Faixa discreta: Palavra & Mentalidade do Dia */}
+          <DailyMessageBanner variant="bar" />
+
           {/* Conteúdo do Módulo */}
-          <main className="mx-auto w-full max-w-[1200px] flex-1 px-5 py-6 lg:px-8">
+          <main className="mx-auto w-full max-w-[1280px] flex-1 px-5 py-5 lg:px-8">
             {/* Barra Horizontal de Sub-Abas do Pilar Atual */}
             {activePillar.tabs.length > 1 && (
               <div
                 role="tablist"
                 aria-label={`Navegação de ${activePillar.label}`}
-                className="mb-5 flex items-center gap-1 overflow-x-auto border-b border-[#334155]/80"
+                className="mb-4 flex items-center gap-1 overflow-x-auto border-b border-white/[0.08]"
               >
                 {activePillar.tabs.map((tab) => {
                   const TabIcon = tab.icon;
@@ -2513,29 +2508,31 @@ export default function App() {
                       aria-selected={isTabActive}
                       onClick={() => handleSelectModule(tab.id)}
                       data-testid={`subtab-${tab.id}`}
-                      className={`inline-flex min-h-[42px] shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-semibold transition whitespace-nowrap ${
+                      className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 border-b-2 px-3.5 py-2 text-xs font-semibold transition whitespace-nowrap ${
                         isTabActive
-                          ? 'border-sky-400 text-sky-300'
+                          ? 'border-emerald-400 text-emerald-300'
                           : 'border-transparent text-slate-400 hover:border-slate-600 hover:text-slate-100'
                       }`}
                     >
                       <TabIcon
                         className={`h-3.5 w-3.5 shrink-0 ${
-                          isTabActive ? 'text-sky-400' : 'text-slate-500'
+                          isTabActive ? 'text-emerald-400' : 'text-slate-500'
                         }`}
                       />
                       <span>{tab.label}</span>
                       {tab.id === 'mapeamento_estoque' && stockMappingCounts && (
                         <span
                           data-testid="subtab-mapeamento-counts"
-                          className="font-tabular inline-flex items-center gap-1 rounded-md border border-[#334155] bg-slate-950/90 px-1.5 py-0.5 text-[10px] font-bold"
+                          className="font-tabular inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-semibold"
                         >
-                          <span className="text-emerald-300">
-                            🟢 {stockMappingCounts.mapped}
+                          <span className="inline-flex items-center gap-1 text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                            {stockMappingCounts.mapped}
                           </span>
                           <span className="text-slate-600">·</span>
-                          <span className="text-amber-300">
-                            🟡 {stockMappingCounts.pending}
+                          <span className="inline-flex items-center gap-1 text-amber-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                            {stockMappingCounts.pending}
                           </span>
                         </span>
                       )}
@@ -2545,13 +2542,15 @@ export default function App() {
               </div>
             )}
 
-            <div className="mb-5">
-              <h1 className="font-display text-2xl font-bold tracking-tight text-slate-50 text-balance">
-                {currentSubTab.label}
-              </h1>
-              <p className="mt-1 text-sm text-slate-400">
-                {currentSubTab.subtitle}
-              </p>
+            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h1 className="font-display text-xl font-bold tracking-tight text-slate-50 text-balance">
+                  {currentSubTab.label}
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {currentSubTab.subtitle}
+                </p>
+              </div>
             </div>
 
             {workspaceError && (
@@ -2840,6 +2839,8 @@ export default function App() {
                   if (notice) setStockMappingImportNotice(notice);
                   setActiveModule('mapeamento_estoque');
                 }}
+                missingSoldCostItems={missingSoldCostItems}
+                onClearMissingSoldCostFilter={() => setMissingSoldCostItems(null)}
               />
             )}
             {activeModule === 'mapeamento_estoque' && (
@@ -3471,10 +3472,10 @@ ML_CLIENT_SECRET="SUA_SECRET_KEY_AQUI"`}
           onClick={() => setConsultantDrawerOpen(true)}
           data-testid="floating-consultant-btn"
           aria-label="Abrir Consultor IA"
-          className="fixed bottom-5 right-5 z-40 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#334155] bg-[#0F172A]/95 px-4 py-2.5 text-xs font-semibold text-slate-100 shadow-2xl backdrop-blur-md transition hover:border-sky-400/70 hover:text-sky-300 whitespace-nowrap"
+          className="fixed bottom-5 right-5 z-40 inline-flex h-10 items-center gap-2 rounded-full border border-emerald-400/30 bg-[#0F172A]/95 px-4 text-xs font-semibold text-slate-100 shadow-2xl backdrop-blur-md transition hover:border-emerald-400/70 hover:text-emerald-300 whitespace-nowrap"
         >
-          <Bot className="h-4 w-4 shrink-0 text-sky-400" />
-          <span>🤖 Consultor IA</span>
+          <Bot className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>Consultor IA</span>
         </button>
       )}
 

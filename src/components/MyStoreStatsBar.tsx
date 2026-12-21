@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Check } from 'lucide-react';
+import { AlertTriangle, Calendar, Check } from 'lucide-react';
 import {
   computeStoreRevenueDistribution,
   formatBrl,
@@ -13,11 +13,20 @@ import type {
   MlRealMetricsResponse,
   MlResumoPeriodoResponse,
 } from '../types/mlMetrics';
-import { DataOriginBadge } from './DataOriginBadge';
 
 export interface CustomDateRange {
   dateFrom: string;
   dateTo: string;
+}
+
+export interface MissingCostSoldItem {
+  itemId: string;
+  sellerSku: string;
+  titulo: string;
+  unidadesVendidas: number;
+  faturamento: number;
+  preco?: number;
+  thumbnail?: string;
 }
 
 interface MyStoreStatsBarProps {
@@ -37,6 +46,7 @@ interface MyStoreStatsBarProps {
     period: MlDashboardPeriodKey,
     customRange?: CustomDateRange
   ) => void;
+  onMissingCostsAlertClick?: (items: MissingCostSoldItem[]) => void;
 }
 
 function getBrasiliaTodayDateStr(): string {
@@ -313,6 +323,7 @@ export function MyStoreStatsBar({
   dashboardPeriod = '30d',
   customDateRange,
   onChangeDashboardPeriod,
+  onMissingCostsAlertClick,
 }: MyStoreStatsBarProps) {
   const todayBr = getBrasiliaTodayDateStr();
   const resumoMatchesPeriod = Boolean(
@@ -433,9 +444,19 @@ export function MyStoreStatsBar({
     };
   }, [transitionToken]);
 
-  const anunciosAtivos = useStrictMlTotals
-    ? mlResumoPeriodo!.totais.anunciosAtivos
-    : mlRealMetrics?.resumo?.totalAnuncios ?? stats.anunciosAtivos;
+  const syncedActiveFromItems = Array.isArray(mlRealMetrics?.items)
+    ? mlRealMetrics!.items.filter(
+        (it) => String(it.status || '').trim().toLowerCase() === 'active'
+      ).length
+    : 0;
+  const anunciosAtivos =
+    (mlResumoPeriodo?.totais.anunciosAtivos ?? 0) > 0
+      ? mlResumoPeriodo!.totais.anunciosAtivos
+      : syncedActiveFromItems > 0
+        ? syncedActiveFromItems
+        : (mlRealMetrics?.resumo?.totalAnuncios ?? 0) > 0
+          ? mlRealMetrics!.resumo!.totalAnuncios
+          : stats.anunciosAtivos;
   const visitasPeriodo = useStrictMlTotals
     ? mlResumoPeriodo!.totais.visitas
     : directResumoWindow?.visitas ?? realVisits24h;
@@ -459,9 +480,15 @@ export function MyStoreStatsBar({
     ? null
     : useStrictMlTotals
       ? mlResumoPeriodo!.totais.lucroLiquidoReal
-      : hasConnectedOAuth
-        ? null
-        : stats.lucroLiquidoReal;
+      : stats.lucroLiquidoReal;
+  const missingCostSoldItems: MissingCostSoldItem[] =
+    !hasOrdersError && useStrictMlTotals
+      ? mlResumoPeriodo?.totais.itensVendidosSemCusto || []
+      : [];
+  const missingCostSoldCount =
+    !hasOrdersError && useStrictMlTotals
+      ? (mlResumoPeriodo?.totais.itensSemCustoCount ?? missingCostSoldItems.length)
+      : 0;
   const directTicketMedio =
     directResumoWindow && directResumoWindow.pedidos > 0
       ? Number((directResumoWindow.faturamento / directResumoWindow.pedidos).toFixed(2))
@@ -524,33 +551,40 @@ export function MyStoreStatsBar({
     <section
       aria-label="Minha Loja Estatísticas Gerais"
       data-testid="minha-loja-stats-bar"
-      className="border-b border-[#334155] bg-[#0F172A]/85 px-5 py-2.5 backdrop-blur-md lg:px-8"
+      className="border-b border-white/[0.08] bg-[#0B101D]/90 px-5 py-3 backdrop-blur-md lg:px-8"
     >
       <div
         onAnimationEnd={() => setFadeActive(false)}
-        className={`mx-auto flex max-w-[1200px] flex-col gap-2 transition-opacity duration-200 ${
+        className={`mx-auto flex max-w-[1280px] flex-col gap-3 transition-opacity duration-200 ${
           loading ? 'opacity-75' : 'opacity-100'
         } ${fadeActive ? 'stats-bar-fade-enter' : ''}`}
       >
+        {/* Linha superior: Contexto da Loja + Seletor de Período */}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold tracking-tight text-slate-100 whitespace-nowrap">
-            <span>🏪 Minha Loja (Estatísticas Gerais) · {storeName}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
+            <span className="font-semibold text-slate-100">{storeName}</span>
             {hasConnectedOAuth && (
-              <DataOriginBadge
-                origin="leitura_direta"
-                detail={`OAuth ML · ${periodLabel}`}
-              />
+              <>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                  Leitura Direta ({periodLabel})
+                </span>
+              </>
             )}
             {hasConnectedOAuth && realUpdatedBr && (
-              <span
-                data-testid="statsbar-updated-br"
-                className="font-tabular text-[11px] font-normal text-slate-400"
-              >
-                · {realUpdatedBr} BRT
-              </span>
+              <>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span
+                  data-testid="statsbar-updated-br"
+                  className="font-tabular text-[11px] text-slate-400"
+                >
+                  {realUpdatedBr} BRT
+                </span>
+              </>
             )}
             {loading && (
-              <span className="text-[11px] font-normal text-sky-300">
+              <span className="text-[11px] font-medium text-cyan-300">
                 · Sincronizando...
               </span>
             )}
@@ -561,7 +595,7 @@ export function MyStoreStatsBar({
               <div
                 role="group"
                 aria-label="Filtro de período da barra de estatísticas da loja"
-                className="flex items-center gap-1 rounded-xl border border-[#334155] bg-slate-900/85 p-0.5"
+                className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-slate-950/70 p-0.5"
               >
                 {(
                   [
@@ -582,10 +616,10 @@ export function MyStoreStatsBar({
                         onChangeDashboardPeriod(opt.id);
                       }}
                       data-testid={`statsbar-period-${opt.id}`}
-                      className={`min-h-[28px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+                      className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
                         isActive
-                          ? 'bg-sky-500 text-slate-950 shadow-sm'
-                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-100'
                       }`}
                     >
                       {opt.label}
@@ -596,10 +630,10 @@ export function MyStoreStatsBar({
                   type="button"
                   onClick={() => setShowCustomPicker((prev) => !prev)}
                   data-testid="statsbar-period-custom-toggle"
-                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${
                     dashboardPeriod === 'custom' || showCustomPicker
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-100'
                   }`}
                 >
                   <Calendar className="h-3 w-3 shrink-0" />
@@ -616,7 +650,7 @@ export function MyStoreStatsBar({
               {showCustomPicker && (
                 <div
                   data-testid="statsbar-custom-date-range"
-                  className="card-enter-smooth flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-slate-900/90 px-2.5 py-1 text-[11px]"
+                  className="card-enter-smooth flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-slate-900/90 px-2.5 py-1 text-[11px]"
                 >
                   <label className="flex items-center gap-1 text-slate-400">
                     <span>De</span>
@@ -627,7 +661,7 @@ export function MyStoreStatsBar({
                       onChange={(e) => setDraftFrom(e.target.value)}
                       aria-label="Data inicial"
                       data-testid="statsbar-date-from"
-                      className="font-tabular rounded-lg border border-[#334155] bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 focus:border-sky-400 focus:outline-none"
+                      className="font-tabular rounded border border-white/15 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 focus:border-emerald-400 focus:outline-none"
                     />
                   </label>
                   <label className="flex items-center gap-1 text-slate-400">
@@ -640,7 +674,7 @@ export function MyStoreStatsBar({
                       onChange={(e) => setDraftTo(e.target.value)}
                       aria-label="Data final"
                       data-testid="statsbar-date-to"
-                      className="font-tabular rounded-lg border border-[#334155] bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 focus:border-sky-400 focus:outline-none"
+                      className="font-tabular rounded border border-white/15 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 focus:border-emerald-400 focus:outline-none"
                     />
                   </label>
                   <button
@@ -648,7 +682,7 @@ export function MyStoreStatsBar({
                     disabled={loading}
                     onClick={handleApplyCustomRange}
                     data-testid="statsbar-date-apply"
-                    className="inline-flex min-h-[26px] items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 transition-all duration-150 hover:bg-emerald-400 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    className="inline-flex h-6 items-center gap-1 rounded bg-emerald-500 px-2 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60 whitespace-nowrap shrink-0"
                   >
                     <Check className="h-3 w-3" />
                     Aplicar
@@ -664,13 +698,16 @@ export function MyStoreStatsBar({
           )}
         </div>
 
+        {/* Linha inferior: KPIs principais em grade limpa + Distribuição */}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="font-tabular flex flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs">
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">Anúncios Ativos:</span>
+          <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4 lg:flex lg:flex-wrap lg:items-center lg:gap-0 lg:divide-x lg:divide-white/[0.08]">
+            <div className="lg:pr-4">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Anúncios Ativos
+              </div>
               <strong
                 data-testid="store-stat-anuncios"
-                className="text-slate-100"
+                className="font-tabular mt-0.5 block text-sm font-bold text-slate-100"
               >
                 <AnimatedMetricNumber
                   value={anunciosAtivos}
@@ -680,13 +717,13 @@ export function MyStoreStatsBar({
             </div>
 
             {typeof visitasPeriodo === 'number' && hasConnectedOAuth && (
-              <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">
-                  Visitas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'}):
-                </span>
+              <div className="lg:px-4">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                  Visitas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'})
+                </div>
                 <strong
                   data-testid="store-stat-visitas-24h"
-                  className="text-sky-300"
+                  className="font-tabular mt-0.5 block text-sm font-bold text-cyan-300"
                 >
                   <AnimatedMetricNumber
                     value={visitasPeriodo}
@@ -696,11 +733,16 @@ export function MyStoreStatsBar({
               </div>
             )}
 
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">
-                Vendas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'}):
-              </span>
-              <strong data-testid="store-stat-vendas" className={vendasPeriodo === null ? 'text-rose-400' : 'text-emerald-300'}>
+            <div className="lg:px-4">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Vendas ({useStrictMlTotals || directResumoWindow ? periodLabel : '24h'})
+              </div>
+              <strong
+                data-testid="store-stat-vendas"
+                className={`font-tabular mt-0.5 block text-sm font-bold ${
+                  vendasPeriodo === null ? 'text-rose-400' : 'text-emerald-300'
+                }`}
+              >
                 {vendasPeriodo === null ? (
                   'Erro API'
                 ) : (
@@ -713,13 +755,13 @@ export function MyStoreStatsBar({
             </div>
 
             {typeof conversaoPeriodo === 'number' && hasConnectedOAuth && (
-              <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-                <span className="text-slate-400">
-                  Conversão ({useStrictMlTotals || directResumoWindow ? periodLabel : '30d'}):
-                </span>
+              <div className="lg:px-4">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                  Conversão
+                </div>
                 <strong
                   data-testid="store-stat-conversao-30d"
-                  className="text-amber-300"
+                  className="font-tabular mt-0.5 block text-sm font-bold text-amber-300"
                 >
                   <AnimatedMetricNumber
                     value={conversaoPeriodo}
@@ -729,11 +771,15 @@ export function MyStoreStatsBar({
               </div>
             )}
 
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">Faturamento ({periodLabel}):</span>
+            <div className="lg:px-4">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Faturamento ({periodLabel})
+              </div>
               <strong
                 data-testid="store-stat-faturamento"
-                className={faturamentoBruto === null ? 'text-rose-400' : 'text-slate-100'}
+                className={`font-tabular mt-0.5 block text-sm font-bold ${
+                  faturamentoBruto === null ? 'text-rose-400' : 'text-slate-100'
+                }`}
               >
                 {faturamentoBruto === null ? (
                   'Erro API'
@@ -746,25 +792,61 @@ export function MyStoreStatsBar({
               </strong>
             </div>
 
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">Lucro Líquido Real:</span>
-              <strong data-testid="store-stat-lucro" className={hasOrdersError ? 'text-rose-400' : profitClass}>
-                {hasOrdersError ? (
-                  'Erro API'
-                ) : lucroLiquidoReal === null ? (
-                  'Cadastrar Custos'
-                ) : (
-                  <AnimatedMetricNumber
-                    value={lucroLiquidoReal}
-                    format={formatBrl}
-                  />
+            <div className="lg:px-4">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Lucro Líquido Real
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <strong
+                  data-testid="store-stat-lucro"
+                  className={`font-tabular text-sm font-bold ${
+                    hasOrdersError ? 'text-rose-400' : profitClass
+                  }`}
+                >
+                  {hasOrdersError ? (
+                    'Erro API'
+                  ) : lucroLiquidoReal === null ? (
+                    'Cadastrar Custos'
+                  ) : (
+                    <AnimatedMetricNumber
+                      value={lucroLiquidoReal}
+                      format={formatBrl}
+                    />
+                  )}
+                </strong>
+                {!hasOrdersError && missingCostSoldCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onMissingCostsAlertClick?.(missingCostSoldItems)}
+                    data-testid="store-stat-lucro-missing-alert"
+                    title="Alguns dos itens vendidos estão sem custo, clique aqui para verificar e atualizar o custo"
+                    aria-label="Alguns dos itens vendidos estão sem custo, clique aqui para verificar e atualizar o custo"
+                    className="group relative inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber-400/60 bg-amber-500/20 text-[10px] font-black text-amber-300 transition hover:scale-105 hover:bg-amber-400 hover:text-slate-950 focus:outline-none focus:ring-2 focus:ring-amber-400/70"
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                    <span className="sr-only">!</span>
+                    <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-64 -translate-x-1/2 whitespace-normal rounded-xl border border-amber-400/45 bg-slate-950/95 px-3 py-2 text-left text-[11px] font-medium leading-snug text-amber-100 shadow-2xl group-hover:block group-focus:block">
+                      <span className="font-bold text-amber-300">
+                        {missingCostSoldCount}{' '}
+                        {missingCostSoldCount === 1 ? 'item vendido' : 'itens vendidos'} sem custo:
+                      </span>{' '}
+                      Alguns dos itens vendidos estão sem custo, clique aqui para verificar e atualizar o custo.
+                    </span>
+                  </button>
                 )}
-              </strong>
+              </div>
             </div>
 
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">Ticket Médio:</span>
-              <strong data-testid="store-stat-ticket" className={ticketMedio === null ? 'text-rose-400' : 'text-slate-100'}>
+            <div className="lg:px-4">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Ticket Médio
+              </div>
+              <strong
+                data-testid="store-stat-ticket"
+                className={`font-tabular mt-0.5 block text-sm font-bold ${
+                  ticketMedio === null ? 'text-rose-400' : 'text-slate-100'
+                }`}
+              >
                 {ticketMedio === null ? (
                   'Erro API'
                 ) : (
@@ -773,27 +855,25 @@ export function MyStoreStatsBar({
               </strong>
             </div>
 
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">% no Full:</span>
-              <strong data-testid="store-stat-full" className="text-emerald-300">
-                <AnimatedMetricNumber
-                  value={pctFull}
-                  format={(n) => `${n.toFixed(1)}%`}
-                />
-              </strong>
-            </div>
-
-            <div className="store-stat-tile flex items-baseline gap-1.5 whitespace-nowrap">
-              <span className="text-slate-400">% Catálogo (Buy Box):</span>
-              <strong
-                data-testid="store-stat-catalogo"
-                className="text-sky-300"
-              >
-                <AnimatedMetricNumber
-                  value={pctCatalogo}
-                  format={(n) => `${n.toFixed(1)}%`}
-                />
-              </strong>
+            <div className="lg:px-4">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Full · Buy Box
+              </div>
+              <div className="font-tabular mt-0.5 flex items-center gap-1.5 text-sm font-bold whitespace-nowrap">
+                <strong data-testid="store-stat-full" className="text-emerald-300">
+                  <AnimatedMetricNumber
+                    value={pctFull}
+                    format={(n) => `${n.toFixed(0)}%`}
+                  />
+                </strong>
+                <span className="text-slate-600">·</span>
+                <strong data-testid="store-stat-catalogo" className="text-cyan-300">
+                  <AnimatedMetricNumber
+                    value={pctCatalogo}
+                    format={(n) => `${n.toFixed(0)}%`}
+                  />
+                </strong>
+              </div>
             </div>
           </div>
 

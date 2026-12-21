@@ -3785,6 +3785,7 @@ test('extractMlSellerSkuFromItemBody extracts SELLER_SKU from attributes, seller
 
 import {
   matchMlListingWithUpSellerAndMap,
+  matchesMultiWordNormalizedSearch,
   parseStrictUpSellerDecimalCost,
   parseUpSellerInventoryMatrix,
   rankUpSellerSuggestionsForMlListing,
@@ -5527,3 +5528,11 @@ test('N:1 stock mapping: múltiplos MLB_IDs compartilham um único SKU_UpSeller 
   }
 });
 
+test('matchesMultiWordNormalizedSearch ignora acentos, caixa, /, -, * e casa códigos compactos', () => {
+  const sample = 'KIT-20*SACHÊ/CARNE Ração Úmida Cães 100g';
+  assert.equal(matchesMultiWordNormalizedSearch(sample, 'kit 20 sache carne'), true);
+  assert.equal(matchesMultiWordNormalizedSearch(sample, 'SACHE-CARNE/100g'), true);
+  assert.equal(matchesMultiWordNormalizedSearch(sample, 'kit20sache'), true);
+  assert.equal(matchesMultiWordNormalizedSearch(sample, 'racao umida'), true);
+  assert.equal(matchesMultiWordNormalizedSearch(sample, 'frango*100g'), false);
+});
