@@ -1,4 +1,5 @@
 export type MlMetricsPeriodKey = '24h' | '7d' | '15d' | '30d';
+export type MlMetricsPeriodWindowAlias = MlMetricsPeriodKey | 'h24' | 'd7' | 'd15' | 'd30';
 export type MlDashboardPeriodKey = 'hoje' | '7d' | '15d' | '30d' | 'custom';
 
 export interface MlRealWindowStats {
@@ -668,22 +669,34 @@ export function extractMlbIdFromText(raw: string): string | null {
   return m ? `MLB${m[1]}` : null;
 }
 
+export function normalizeMlMetricsPeriodKey(
+  periodo?: MlDashboardPeriodKey | MlMetricsPeriodWindowAlias | string | null
+): MlMetricsPeriodKey {
+  const norm = String(periodo || '')
+    .trim()
+    .toLowerCase();
+  if (norm === '24h' || norm === 'h24' || norm === '1d' || norm === 'hoje') {
+    return '24h';
+  }
+  if (norm === '7d' || norm === 'd7') return '7d';
+  if (norm === '15d' || norm === 'd15') return '15d';
+  return '30d';
+}
+
 export function mapPeriodToWindowField(
-  periodo: MlMetricsPeriodKey
+  periodo?: MlMetricsPeriodWindowAlias | string | null
 ): 'h24' | 'd7' | 'd15' | 'd30' {
-  if (periodo === '24h') return 'h24';
-  if (periodo === '7d') return 'd7';
-  if (periodo === '15d') return 'd15';
+  const normalized = normalizeMlMetricsPeriodKey(periodo);
+  if (normalized === '24h') return 'h24';
+  if (normalized === '7d') return 'd7';
+  if (normalized === '15d') return 'd15';
   return 'd30';
 }
 
 export function mapDashboardPeriodToMetricsKey(
-  periodo: MlDashboardPeriodKey | MlMetricsPeriodKey
+  periodo: MlDashboardPeriodKey | MlMetricsPeriodWindowAlias | string
 ): MlMetricsPeriodKey {
-  if (periodo === 'hoje' || periodo === '24h') return '24h';
-  if (periodo === '7d') return '7d';
-  if (periodo === '15d') return '15d';
-  return '30d';
+  return normalizeMlMetricsPeriodKey(periodo);
 }
 
 export type StockCoverageStatus =

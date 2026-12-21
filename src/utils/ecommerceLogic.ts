@@ -1,8 +1,11 @@
-import type {
-  MlAdsCampanhaItemPerformance,
-  MlAdsExecutiveComparison,
-  MlAdsPeriodAggregateMetrics,
-  MlAdsRoiRealBreakdown,
+import {
+  mapPeriodToWindowField,
+  type MlAdsCampanhaItemPerformance,
+  type MlAdsExecutiveComparison,
+  type MlAdsPeriodAggregateMetrics,
+  type MlAdsRoiRealBreakdown,
+  type MlItemRealMetrics,
+  type MlMetricsPeriodWindowAlias,
 } from '../types/mlMetrics';
 
 export type ModuleId =
@@ -14749,6 +14752,122 @@ export function buildDailyActionQueue(params: {
       atencaoPosVendaCount: atencao_pos_venda.length,
       impactoTotalFinanceiroRs,
     },
+  };
+}
+
+export function computeWindowConversionPct(
+  visitas: number,
+  unidades: number
+): number {
+  const safeVisitas = Math.max(0, Number(visitas) || 0);
+  const safeUnidades = Math.max(0, Number(unidades) || 0);
+  if (safeVisitas <= 0) return 0;
+  return Number(((safeUnidades / safeVisitas) * 100).toFixed(2));
+}
+
+export function resolveRealListingDisplayTitle(params: {
+  titulo?: string | null;
+  itemId?: string | null;
+  sellerSku?: string | null;
+  permalink?: string | null;
+}): string {
+  const rawTitle = String(params.titulo || '').trim();
+  const normItemId = normalizeMlAdId(params.itemId || '');
+  const isBareMlbOnly = (val: string): boolean => {
+    const t = val.trim();
+    if (!t) return true;
+    if (/^#?MLB-?\d{5,15}$/i.test(t)) return true;
+    if (normItemId && normalizeMlAdId(t) === normItemId && t.replace(/[\s#_-]/g, '').toUpperCase() === normItemId) {
+      return true;
+    }
+    return false;
+  };
+
+  if (!isBareMlbOnly(rawTitle) && !isGenericMarketplaceTitle(rawTitle)) {
+    return rawTitle;
+  }
+
+  const rawUrl = String(params.permalink || '').trim();
+  if (rawUrl) {
+    const fromSlug = extractProductSlugTitleFromUrl(rawUrl);
+    if (
+      fromSlug &&
+      !isBareMlbOnly(fromSlug) &&
+      !isGenericMarketplaceTitle(fromSlug) &&
+      !/^(Item Catalogado|Loja Vendedora)\b/i.test(fromSlug)
+    ) {
+      return fromSlug;
+    }
+  }
+
+  const sku = String(params.sellerSku || '').trim();
+  if (sku && !isBareMlbOnly(sku)) {
+    return `Anúncio SKU ${sku}`;
+  }
+
+  return 'Anúncio ativo no Mercado Livre';
+}
+
+export function buildOfficialHourlyRankings(
+  items: MlItemRealMetrics[],
+  periodo: MlMetricsPeriodWindowAlias | string = '30d'
+): {
+  maisAcessados: MlItemRealMetrics[];
+  maisComprados: MlItemRealMetrics[];
+  maiorConversao: MlItemRealMetrics[];
+} {
+  const w = mapPeriodToWindowField(periodo);
+  const safeList = Array.isArray(items) ? items : [];
+
+  const getWin = (it: MlItemRealMetrics) => {
+    const raw = it.janelas?.[w];
+    const visitas = Math.max(0, Math.round(Number(raw?.visitas) || 0));
+    const unidades = Math.max(0, Math.round(Number(raw?.unidades) || 0));
+    const pedidos = Math.max(0, Math.round(Number(raw?.pedidos) || 0));
+    const faturamento = Number(Math.max(0, Number(raw?.faturamento) || 0).toFixed(2));
+    const convExact = visitas > 0 ? (unidades / visitas) * 100 : 0;
+    const convPct = computeWindowConversionPct(visitas, unidades);
+    return { visitas, unidades, pedidos, faturamento, convExact, convPct };
+  };
+
+  const maisAcessados = safeList
+    .filter((it) => getWin(it).visitas > 0)
+    .sort((a, b) => {
+      const wa = getWin(a);
+      const wb = getWin(b);
+      if (wb.visitas !== wa.visitas) return wb.visitas - wa.visitas;
+      if (wb.unidades !== wa.unidades) return wb.unidades - wa.unidades;
+      if (wb.faturamento !== wa.faturamento) return wb.faturamento - wa.faturamento;
+      return wb.convExact - wa.convExact;
+    });
+
+  const maisComprados = safeList
+    .filter((it) => getWin(it).unidades > 0)
+    .sort((a, b) => {
+      const wa = getWin(a);
+      const wb = getWin(b);
+      if (wb.unidades !== wa.unidades) return wb.unidades - wa.unidades;
+      if (wb.faturamento !== wa.faturamento) return wb.faturamento - wa.faturamento;
+      if (wb.pedidos !== wa.pedidos) return wb.pedidos - wa.pedidos;
+      return wb.visitas - wa.visitas;
+    });
+
+  const maiorConversao = safeList
+    .filter((it) => getWin(it).visitas > 0)
+    .sort((a, b) => {
+      const wa = getWin(a);
+      const wb = getWin(b);
+      const diffConv = wb.convExact - wa.convExact;
+      if (Math.abs(diffConv) > 1e-9) return diffConv;
+      if (wb.unidades !== wa.unidades) return wb.unidades - wa.unidades;
+      if (wb.faturamento !== wa.faturamento) return wb.faturamento - wa.faturamento;
+      return wb.visitas - wa.visitas;
+    });
+
+  return {
+    maisAcessados,
+    maisComprados,
+    maiorConversao,
   };
 }
 

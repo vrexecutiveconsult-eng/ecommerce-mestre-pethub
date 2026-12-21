@@ -10,6 +10,14 @@ import googleTrends from 'google-trends-api';
 import { PDFParse } from 'pdf-parse';
 import * as XLSX from 'xlsx';
 import {
+  mapPeriodToWindowField,
+  normalizeMlMetricsPeriodKey,
+  type MlMetricsPeriodKey,
+} from './src/types/mlMetrics';
+import {
+  buildOfficialHourlyRankings,
+  computeWindowConversionPct,
+  resolveRealListingDisplayTitle,
   buildMlOrdersSearchUrl,
   buildMlPromotionsHeaders,
   BRAZIL_AI_SYSTEM_INSTRUCTION,
@@ -18989,7 +18997,6 @@ async function handleMlDirectStockSync(
 // MÉTRICAS REAIS OFICIAIS MERCADO LIVRE (VISITAS + PEDIDOS PAGOS + CACHE 60 MIN)
 // ==============================================================================
 
-type MlMetricsPeriodKey = '24h' | '7d' | '15d' | '30d';
 
 interface MlRealWindowStats {
   visitas: number;
@@ -19485,19 +19492,36 @@ async function loadMlMetricsCacheFromSheet(
       parsed.proximaAtualizacaoEmMs = clampedNextMs;
       parsed.proximaAtualizacaoEmBr = formatMsAsBrasiliaDateTime(clampedNextMs);
 
-      parsed.items = parsed.items.map((it) => ({
-        ...it,
-        historicoHorario: Array.isArray(it.historicoHorario) ? it.historicoHorario : [],
-        historicoHorario24h: Array.isArray(it.historicoHorario24h) ? it.historicoHorario24h : [],
-        historicoDiario: Array.isArray(it.historicoDiario) ? it.historicoDiario : [],
-      }));
-      if (
-        !parsed.rankings ||
-        !Array.isArray(parsed.rankings.maisAcessados) ||
-        parsed.rankings.maisAcessados.length === 0
-      ) {
-        parsed.rankings = buildMlAccountRankings(parsed.items);
-      }
+      parsed.items = parsed.items.map((it) => {
+        const normId = normalizeMlAdId(it.itemId) || String(it.itemId || '').trim().toUpperCase();
+        const fixWindow = (w?: MlRealWindowStats): MlRealWindowStats =>
+          buildMlWindowStats(
+            w?.visitas ?? 0,
+            w?.unidades ?? 0,
+            w?.pedidos ?? 0,
+            w?.faturamento ?? 0
+          );
+        return {
+          ...it,
+          itemId: normId,
+          titulo: resolveRealListingDisplayTitle({
+            titulo: it.titulo,
+            itemId: normId,
+            sellerSku: it.sellerSku,
+            permalink: it.url,
+          }),
+          janelas: {
+            h24: fixWindow(it.janelas?.h24),
+            d7: fixWindow(it.janelas?.d7),
+            d15: fixWindow(it.janelas?.d15),
+            d30: fixWindow(it.janelas?.d30),
+          },
+          historicoHorario: Array.isArray(it.historicoHorario) ? it.historicoHorario : [],
+          historicoHorario24h: Array.isArray(it.historicoHorario24h) ? it.historicoHorario24h : [],
+          historicoDiario: Array.isArray(it.historicoDiario) ? it.historicoDiario : [],
+        };
+      });
+      parsed.rankings = buildMlAccountRankings(parsed.items, '30d');
       if (parsed.dailyVisitsByItem && !(parsed.dailyVisitsByItem instanceof Map)) {
         const reconstituted = new Map<string, Map<string, number>>();
         for (const [k, obj] of Object.entries(
@@ -19554,8 +19578,7 @@ function buildMlWindowStats(
   const u = Math.max(0, Math.round(unidades));
   const p = Math.max(0, Math.round(pedidos));
   const f = Number(Math.max(0, faturamento).toFixed(2));
-  const taxaConversaoPct =
-    v > 0 ? Number(((u / v) * 100).toFixed(2)) : 0;
+  const taxaConversaoPct = computeWindowConversionPct(v, u);
   return {
     visitas: v,
     unidades: u,
@@ -19568,53 +19591,14 @@ function buildMlWindowStats(
 function mapPeriodKeyToField(
   periodo?: string
 ): 'h24' | 'd7' | 'd15' | 'd30' {
-  const norm = String(periodo || '').trim().toLowerCase();
-  if (norm === '24h' || norm === 'h24' || norm === '1d') return 'h24';
-  if (norm === '7d' || norm === 'd7') return 'd7';
-  if (norm === '15d' || norm === 'd15') return 'd15';
-  return 'd30';
+  return mapPeriodToWindowField(periodo);
 }
 
 function buildMlAccountRankings(
   items: MlItemRealMetrics[],
-  periodo: MlMetricsPeriodKey = '30d'
+  periodo: MlMetricsPeriodKey | string = '30d'
 ): MlAccountRankings {
-  const w = mapPeriodKeyToField(periodo);
-
-  const maisAcessados = [...items].sort((a, b) => {
-    const diffVis = b.janelas[w].visitas - a.janelas[w].visitas;
-    if (diffVis !== 0) return diffVis;
-    const diffUni = b.janelas[w].unidades - a.janelas[w].unidades;
-    if (diffUni !== 0) return diffUni;
-    return b.janelas.d30.visitas - a.janelas.d30.visitas;
-  });
-
-  const maisComprados = [...items].sort((a, b) => {
-    const diffUni = b.janelas[w].unidades - a.janelas[w].unidades;
-    if (diffUni !== 0) return diffUni;
-    const diffPed = b.janelas[w].pedidos - a.janelas[w].pedidos;
-    if (diffPed !== 0) return diffPed;
-    return b.janelas[w].faturamento - a.janelas[w].faturamento;
-  });
-
-  const maiorConversao = [...items]
-    .filter((it) => it.janelas[w].visitas > 0 || it.janelas[w].unidades > 0)
-    .sort((a, b) => {
-      const aQualified = a.janelas[w].visitas >= 10 && a.janelas[w].unidades > 0 ? 1 : 0;
-      const bQualified = b.janelas[w].visitas >= 10 && b.janelas[w].unidades > 0 ? 1 : 0;
-      if (aQualified !== bQualified) return bQualified - aQualified;
-      const diffConv = b.janelas[w].taxaConversaoPct - a.janelas[w].taxaConversaoPct;
-      if (diffConv !== 0) return diffConv;
-      const diffUni = b.janelas[w].unidades - a.janelas[w].unidades;
-      if (diffUni !== 0) return diffUni;
-      return b.janelas[w].visitas - a.janelas[w].visitas;
-    });
-
-  return {
-    maisAcessados,
-    maisComprados,
-    maiorConversao,
-  };
+  return buildOfficialHourlyRankings(items as never, periodo) as MlAccountRankings;
 }
 
 async function fetchMlItemVisitsWindows(
@@ -19633,7 +19617,9 @@ async function fetchMlItemVisitsWindows(
   const dailyVisitsByItem = new Map<string, Map<string, number>>();
   const uniqueIds = Array.from(
     new Set(
-      itemIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean)
+      itemIds
+        .map((id) => normalizeMlAdId(id) || String(id || '').trim().toUpperCase())
+        .filter(Boolean)
     )
   );
   if (uniqueIds.length === 0) {
@@ -19680,16 +19666,21 @@ async function fetchMlItemVisitsWindows(
   };
 
   const parseTimeWindowEntry = (entry: Record<string, unknown>) => {
-    const itemId = String(entry.item_id || '').trim().toUpperCase();
+    const itemId =
+      normalizeMlAdId(entry.item_id) || String(entry.item_id || '').trim().toUpperCase();
     if (!itemId) return;
     const rawResults = Array.isArray(entry.results)
       ? (entry.results as Array<Record<string, unknown>>)
       : [];
     const total = Math.max(0, Math.round(Number(entry.total_visits) || 0));
     mergeDayResults(itemId, rawResults, total);
-    if (!visitsMap.has(itemId)) {
-      visitsMap.set(itemId, { h24: 0, d7: 0, d15: 0, d30: total });
-    }
+    const prev = visitsMap.get(itemId);
+    visitsMap.set(itemId, {
+      h24: prev?.h24 ?? 0,
+      d7: prev?.d7 ?? 0,
+      d15: prev?.d15 ?? 0,
+      d30: Math.max(prev?.d30 ?? 0, total),
+    });
   };
 
   const isCriticalVisitsHttpError = (status: number): boolean =>
@@ -19766,7 +19757,8 @@ async function fetchMlItemVisitsWindows(
             ? [data1 as Record<string, unknown>]
             : [];
         for (const entry of arr1) {
-          const id = String(entry.item_id || '').trim().toUpperCase();
+          const id =
+            normalizeMlAdId(entry.item_id) || String(entry.item_id || '').trim().toUpperCase();
           if (!id) continue;
           const results = Array.isArray(entry.results)
             ? (entry.results as Array<Record<string, unknown>>)
@@ -19791,7 +19783,8 @@ async function fetchMlItemVisitsWindows(
             ? [dataR as Record<string, unknown>]
             : [];
         for (const entry of arrR) {
-          const id = String(entry.item_id || '').trim().toUpperCase();
+          const id =
+            normalizeMlAdId(entry.item_id) || String(entry.item_id || '').trim().toUpperCase();
           if (!id) continue;
           const tot = Math.max(0, Math.round(Number(entry.total_visits) || 0));
           todayRangeMap.set(id, Math.max(todayRangeMap.get(id) || 0, tot));
@@ -19890,10 +19883,11 @@ async function fetchMlItemVisitsWindows(
         const d7Sum = keys7d.reduce((s, k) => s + (dayMap.get(k) || 0), 0);
         const d15Sum = keys15d.reduce((s, k) => s + (dayMap.get(k) || 0), 0);
         const d30Sum = Array.from(dayMap.values()).reduce((s, v) => s + v, 0);
+        const d30Prev = visitsMap.get(id)?.d30 || 0;
         const h24 = mergedToday;
         const d7 = Math.max(h24, d7Sum);
         const d15 = Math.max(d7, d15Sum);
-        const d30 = Math.max(d15, d30Sum);
+        const d30 = Math.max(d15, d30Sum, d30Prev);
         visitsMap.set(id, { h24, d7, d15, d30 });
       }
     }
@@ -19903,6 +19897,9 @@ async function fetchMlItemVisitsWindows(
 }
 
 interface MlItemOrdersAccumulator {
+  titulo: string;
+  sellerSku: string;
+  unitPrice: number;
   h24: { unidades: number; orderIds: Set<string>; faturamento: number };
   d7: { unidades: number; orderIds: Set<string>; faturamento: number };
   d15: { unidades: number; orderIds: Set<string>; faturamento: number };
@@ -19930,7 +19927,7 @@ async function fetchMlPaidOrdersMetrics(
   const dailyOrdersByDate = new Map<string, StrictDailyOrderBucket>();
   const orderIdsByDate = new Map<string, Set<string>>();
   const targetItemUpper = filterItemId
-    ? String(filterItemId).trim().toUpperCase()
+    ? normalizeMlAdId(filterItemId) || String(filterItemId).trim().toUpperCase()
     : '';
   const nowMs = Date.now();
   const { hojeYYYYMMDD, fromHojeIso, toHojeIso } = getBrasiliaOrderDateRange(0, nowMs);
@@ -19946,6 +19943,9 @@ async function fetchMlPaidOrdersMetrics(
     let entry = accMap.get(itemId);
     if (!entry) {
       entry = {
+        titulo: '',
+        sellerSku: '',
+        unitPrice: 0,
         h24: { unidades: 0, orderIds: new Set<string>(), faturamento: 0 },
         d7: { unidades: 0, orderIds: new Set<string>(), faturamento: 0 },
         d15: { unidades: 0, orderIds: new Set<string>(), faturamento: 0 },
@@ -19998,7 +19998,8 @@ async function fetchMlPaidOrdersMetrics(
         oi.item && typeof oi.item === 'object'
           ? (oi.item as Record<string, unknown>)
           : {};
-      const itemId = String(itemObj.id || '').trim().toUpperCase();
+      const itemId =
+        normalizeMlAdId(itemObj.id) || String(itemObj.id || '').trim().toUpperCase();
       if (!itemId) continue;
       if (targetItemUpper && itemId !== targetItemUpper) continue;
 
@@ -20007,12 +20008,27 @@ async function fetchMlPaidOrdersMetrics(
       const qty = rawQty;
       const unitPrice = Number(oi.unit_price ?? oi.full_unit_price ?? 0) || 0;
       const lineRevenue = Number((qty * unitPrice).toFixed(2));
+      const itemTitleFromOrder = String(itemObj.title || '').trim();
+      const itemSkuFromOrder = String(itemObj.seller_sku || '').trim();
 
       orderMatchedItems += 1;
       orderTotalQty += qty;
       orderTotalRev += lineRevenue;
 
       const acc = getOrCreateAcc(itemId);
+      if (
+        !acc.titulo &&
+        itemTitleFromOrder &&
+        !/^#?MLB-?\d+$/i.test(itemTitleFromOrder)
+      ) {
+        acc.titulo = itemTitleFromOrder;
+      }
+      if (!acc.sellerSku && itemSkuFromOrder) {
+        acc.sellerSku = itemSkuFromOrder;
+      }
+      if (unitPrice > 0) {
+        acc.unitPrice = unitPrice;
+      }
       acc.d30.unidades += qty;
       acc.d30.faturamento = Number((acc.d30.faturamento + lineRevenue).toFixed(2));
       if (orderId) acc.d30.orderIds.add(orderId);
@@ -20334,7 +20350,7 @@ async function computeAndCacheMlAccountRealMetrics(
         for (const entry of mData) {
           if (entry.code !== 200 || !entry.body) continue;
           const b = entry.body;
-          const itemId = String(b.id || '').trim().toUpperCase();
+          const itemId = normalizeMlAdId(b.id) || String(b.id || '').trim().toUpperCase();
           if (!itemId) continue;
           if (baseItems.some((bi) => bi.itemId === itemId)) continue;
 
@@ -20364,7 +20380,7 @@ async function computeAndCacheMlAccountRealMetrics(
 
           baseItems.push({
             itemId,
-            titulo: String(b.title || '').trim() || itemId,
+            titulo: String(b.title || '').trim(),
             preco: Number(price.toFixed(2)),
             originalPrice: Number(originalPrice.toFixed(2)),
             estoqueAtual: Math.max(0, Math.round(Number(b.available_quantity) || 0)),
@@ -20439,7 +20455,7 @@ async function computeAndCacheMlAccountRealMetrics(
       const baseIdSet = new Set(baseItems.map((b) => b.itemId));
       const missingSoldIds = Array.from(ordersMap.keys())
         .filter((id) => !baseIdSet.has(id))
-        .slice(0, 40);
+        .slice(0, 300);
       if (missingSoldIds.length > 0) {
         for (let i = 0; i < missingSoldIds.length; i += 20) {
           const chunk = missingSoldIds.slice(i, i + 20);
@@ -20467,6 +20483,36 @@ async function computeAndCacheMlAccountRealMetrics(
         for (const [id, dm] of extraVisits.dailyVisitsByItem.entries()) {
           dailyVisitsByItem.set(id, dm);
         }
+        const hydratedSet = new Set(baseItems.map((b) => b.itemId));
+        for (const missingId of missingSoldIds) {
+          if (hydratedSet.has(missingId)) continue;
+          const ordAcc = ordersMap.get(missingId);
+          if (!ordAcc) continue;
+          const fallbackUrl = resolveMlOfficialPermalink('', missingId);
+          baseItems.push({
+            itemId: missingId,
+            titulo: resolveRealListingDisplayTitle({
+              titulo: ordAcc.titulo,
+              itemId: missingId,
+              sellerSku: ordAcc.sellerSku,
+              permalink: fallbackUrl,
+            }),
+            preco: Number((ordAcc.unitPrice || 0).toFixed(2)),
+            originalPrice: Number((ordAcc.unitPrice || 0).toFixed(2)),
+            estoqueAtual: 0,
+            fotos: 0,
+            full: false,
+            catalogo: false,
+            catalogProductId: '',
+            tipoAnuncio: 'Clássico',
+            listingTypeId: '',
+            categoryId: '',
+            sellerSku: ordAcc.sellerSku || '',
+            url: fallbackUrl,
+            thumbnail: '',
+            status: 'closed',
+          });
+        }
       }
 
       // TRAVA ANTI-ZERO apenas para falhas parciais de itens/visitas (não mascara erro de /orders/search)
@@ -20481,6 +20527,15 @@ async function computeAndCacheMlAccountRealMetrics(
       const items: MlItemRealMetrics[] = baseItems.map((b) => {
         const v = visitsMap.get(b.itemId) || { h24: 0, d7: 0, d15: 0, d30: 0 };
         const o = ordersMap.get(b.itemId);
+        const resolvedTitulo = resolveRealListingDisplayTitle({
+          titulo:
+            b.titulo && !/^#?MLB-?\d+$/i.test(b.titulo.trim())
+              ? b.titulo
+              : o?.titulo || b.titulo,
+          itemId: b.itemId,
+          sellerSku: b.sellerSku || o?.sellerSku,
+          permalink: b.url,
+        });
         const historicoHorario = o
           ? o.historicoHorario
           : (Array(24).fill(0) as number[]);
@@ -20535,8 +20590,8 @@ async function computeAndCacheMlAccountRealMetrics(
           contaId,
           nomeConta,
           sellerId,
-          sellerSku: b.sellerSku,
-          titulo: b.titulo,
+          sellerSku: b.sellerSku || o?.sellerSku || '',
+          titulo: resolvedTitulo,
           url: b.url,
           thumbnail: b.thumbnail,
           status: b.status,
@@ -21237,14 +21292,8 @@ async function handleMlRealMetrics(
 
   const rawPeriodo = String(
     req.query.periodo || body.periodo || '30d'
-  ).trim().toLowerCase();
-  const periodo: MlMetricsPeriodKey =
-    rawPeriodo === '24h' ||
-    rawPeriodo === '7d' ||
-    rawPeriodo === '15d' ||
-    rawPeriodo === '30d'
-      ? (rawPeriodo as MlMetricsPeriodKey)
-      : '30d';
+  ).trim();
+  const periodo: MlMetricsPeriodKey = normalizeMlMetricsPeriodKey(rawPeriodo);
 
   try {
     const gAccessToken = await getGoogleAccessToken();
@@ -21287,14 +21336,21 @@ async function handleMlRealMetrics(
       return;
     }
 
-    const targetAccounts =
-      reqContaId && reqContaId.toLowerCase() !== 'todos'
-        ? oauthAccounts.filter(
-            (a) =>
-              a.contaId.toLowerCase() === reqContaId.toLowerCase() ||
-              a.sellerId === reqContaId
-          )
-        : oauthAccounts;
+    const contaFilterNorm = reqContaId.trim().toLowerCase();
+    const isAllAccountsFilter =
+      !contaFilterNorm ||
+      contaFilterNorm === 'all' ||
+      contaFilterNorm === 'todos' ||
+      contaFilterNorm === 'todas' ||
+      contaFilterNorm === 'todas_contas' ||
+      contaFilterNorm === 'todas as contas';
+    const targetAccounts = !isAllAccountsFilter
+      ? oauthAccounts.filter(
+          (a) =>
+            a.contaId.toLowerCase() === contaFilterNorm ||
+            a.sellerId === reqContaId
+        )
+      : oauthAccounts;
 
     if (targetAccounts.length === 0) {
       res.status(404).json({
@@ -21343,12 +21399,27 @@ async function handleMlRealMetrics(
     const allItems: MlItemRealMetrics[] = entries
       .flatMap((e) => e.items)
       .map((item) => {
+        const normId =
+          normalizeMlAdId(item.itemId) || String(item.itemId || '').trim().toUpperCase();
+        const fixWindow = (w?: MlRealWindowStats): MlRealWindowStats =>
+          buildMlWindowStats(
+            w?.visitas ?? 0,
+            w?.unidades ?? 0,
+            w?.pedidos ?? 0,
+            w?.faturamento ?? 0
+          );
+        const titulo = resolveRealListingDisplayTitle({
+          titulo: item.titulo,
+          itemId: normId,
+          sellerSku: item.sellerSku,
+          permalink: item.url,
+        });
         const econ = resolveListingRealCostEconomics({
           precoVenda: item.preco,
           sellerSku: item.sellerSku,
-          itemId: item.itemId,
+          itemId: normId,
           contaId: item.contaId,
-          titulo: item.titulo,
+          titulo,
           listingTypeId: item.listingTypeId,
           catalogListing: item.catalogo,
           inventoryItems,
@@ -21357,6 +21428,14 @@ async function handleMlRealMetrics(
         });
         return {
           ...item,
+          itemId: normId,
+          titulo,
+          janelas: {
+            h24: fixWindow(item.janelas?.h24),
+            d7: fixWindow(item.janelas?.d7),
+            d15: fixWindow(item.janelas?.d15),
+            d30: fixWindow(item.janelas?.d30),
+          },
           custo_real: econ.custo_real,
           margem_real: econ.margem_real,
           lucro_liquido: econ.lucro_liquido,

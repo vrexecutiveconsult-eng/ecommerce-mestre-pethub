@@ -11,14 +11,19 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  buildOfficialHourlyRankings,
+  computeWindowConversionPct,
   formatBrl,
+  resolveRealListingDisplayTitle,
   sanitizeBrasiliaTimestampLabel,
 } from '../utils/ecommerceLogic';
 import {
   mapPeriodToWindowField,
+  normalizeMlMetricsPeriodKey,
   type MlDailyPurchasePoint,
   type MlItemRealMetrics,
   type MlMetricsPeriodKey,
+  type MlMetricsPeriodWindowAlias,
   type MlRealMetricsResponse,
 } from '../types/mlMetrics';
 
@@ -28,7 +33,7 @@ interface HourlyRankingsPanelProps {
   metrics: MlRealMetricsResponse | null;
   loading: boolean;
   refreshing: boolean;
-  periodo: MlMetricsPeriodKey;
+  periodo: MlMetricsPeriodWindowAlias | string;
   onChangePeriodo: (p: MlMetricsPeriodKey) => void;
   onManualRefresh: () => void;
   onOpenInRescue?: (item: MlItemRealMetrics) => void;
@@ -44,7 +49,13 @@ const PERIOD_OPTIONS: Array<{ id: MlMetricsPeriodKey; label: string }> = [
 
 function HourlyRankThumbnail({ src, alt }: { src?: string; alt: string }) {
   const [broken, setBroken] = useState(false);
-  if (!src || broken) {
+  const safeSrc = useMemo(() => {
+    const clean = String(src || '').trim();
+    if (!clean) return '';
+    return clean.startsWith('http://') ? `https://${clean.slice(7)}` : clean;
+  }, [src]);
+
+  if (!safeSrc || broken) {
     return (
       <div
         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#334155] bg-slate-900/90 text-slate-500"
@@ -56,7 +67,7 @@ function HourlyRankThumbnail({ src, alt }: { src?: string; alt: string }) {
   }
   return (
     <img
-      src={src}
+      src={safeSrc}
       alt={alt}
       loading="lazy"
       onError={() => setBroken(true)}
@@ -148,15 +159,29 @@ export function HourlyRankingsPanel({
   const [activeTab, setActiveTab] = useState<RankingTabId>('maisAcessados');
   const [showAll, setShowAll] = useState(false);
 
+  const normalizedPeriodo = normalizeMlMetricsPeriodKey(periodo);
   const windowKey = mapPeriodToWindowField(periodo);
 
-  const rankedItems = useMemo(() => {
-    if (!metrics?.rankings) return [];
-    const list = metrics.rankings[activeTab] || [];
-    return showAll ? list : list.slice(0, compactLimit);
-  }, [metrics, activeTab, showAll, compactLimit]);
+  const effectiveRankings = useMemo(() => {
+    if (metrics?.items && metrics.items.length > 0) {
+      return buildOfficialHourlyRankings(metrics.items, normalizedPeriodo);
+    }
+    return (
+      metrics?.rankings ?? {
+        maisAcessados: [],
+        maisComprados: [],
+        maiorConversao: [],
+      }
+    );
+  }, [metrics, normalizedPeriodo]);
 
-  const totalTabCount = metrics?.rankings?.[activeTab]?.length ?? 0;
+  const activeTabList = effectiveRankings[activeTab] || [];
+
+  const rankedItems = useMemo(() => {
+    return showAll ? activeTabList : activeTabList.slice(0, compactLimit);
+  }, [activeTabList, showAll, compactLimit]);
+
+  const totalTabCount = activeTabList.length;
 
   if (!metrics?.hasConnectedOAuth && !loading) {
     return null;
@@ -210,7 +235,7 @@ export function HourlyRankingsPanel({
                 onClick={() => onChangePeriodo(opt.id)}
                 data-testid={`ml-period-${opt.id}`}
                 className={`h-7 rounded-md px-2.5 text-xs font-semibold transition ${
-                  periodo === opt.id
+                  normalizedPeriodo === opt.id
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-400 hover:text-white'
                 }`}
@@ -254,7 +279,7 @@ export function HourlyRankingsPanel({
           }`}
         >
           <Eye className="h-3.5 w-3.5" />
-          Mais Acessados ({metrics?.rankings.maisAcessados.length ?? 0})
+          Mais Acessados ({effectiveRankings.maisAcessados.length})
         </button>
 
         <button
@@ -270,7 +295,7 @@ export function HourlyRankingsPanel({
           }`}
         >
           <ShoppingBag className="h-3.5 w-3.5" />
-          Mais Comprados ({metrics?.rankings.maisComprados.length ?? 0})
+          Mais Comprados ({effectiveRankings.maisComprados.length})
         </button>
 
         <button
@@ -286,7 +311,7 @@ export function HourlyRankingsPanel({
           }`}
         >
           <Zap className="h-3.5 w-3.5" />
-          Melhor Conversão % ({metrics?.rankings.maiorConversao.length ?? 0})
+          Melhor Conversão % ({effectiveRankings.maiorConversao.length})
         </button>
       </div>
 
@@ -297,15 +322,26 @@ export function HourlyRankingsPanel({
         </div>
       ) : rankedItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#334155] p-6 text-center text-xs text-slate-400">
-          Nenhum anúncio com dados no período selecionado ({periodo}).
+          {activeTab === 'maisAcessados'
+            ? `Nenhum anúncio com visitas reais registradas no período (${normalizedPeriodo}).`
+            : activeTab === 'maisComprados'
+              ? `Nenhum anúncio com unidades vendidas registradas no período (${normalizedPeriodo}).`
+              : `Nenhum anúncio com visitas reais para cálculo de conversão em (${normalizedPeriodo}).`}
         </div>
       ) : (
         <div className="space-y-2.5">
           {rankedItems.map((item, idx) => {
             const win = item.janelas[windowKey];
+            const convPct = computeWindowConversionPct(win.visitas, win.unidades);
+            const displayTitle = resolveRealListingDisplayTitle({
+              titulo: item.titulo,
+              itemId: item.itemId,
+              sellerSku: item.sellerSku,
+              permalink: item.url,
+            });
             return (
               <article
-                key={`${activeTab}-${item.itemId}`}
+                key={`${activeTab}-${normalizedPeriodo}-${item.itemId}`}
                 data-testid={`hourly-rank-item-${item.itemId}`}
                 className="listing-card-interactive flex flex-col gap-3 rounded-xl border border-[#334155]/80 bg-slate-900/65 p-3.5 lg:flex-row lg:items-center lg:justify-between"
               >
@@ -324,12 +360,12 @@ export function HourlyRankingsPanel({
                     #{idx + 1}
                   </span>
 
-                  <HourlyRankThumbnail src={item.thumbnail} alt={item.titulo} />
+                  <HourlyRankThumbnail src={item.thumbnail} alt={displayTitle} />
 
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                       <span className="font-mono font-bold text-sky-300">
-                        {item.sellerSku || item.itemId}
+                        {item.sellerSku ? `${item.sellerSku} · ${item.itemId}` : item.itemId}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{item.nomeConta}</span>
@@ -348,17 +384,20 @@ export function HourlyRankingsPanel({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <h4 className="truncate text-xs font-semibold text-slate-100 sm:text-sm">
-                        {item.titulo}
+                    <div className="flex items-start gap-2">
+                      <h4
+                        title={displayTitle}
+                        className="line-clamp-2 text-xs font-semibold text-slate-100 sm:text-sm"
+                      >
+                        {displayTitle}
                       </h4>
                       {item.url && (
                         <a
                           href={item.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          aria-label={`Abrir ${item.titulo}`}
-                          className="shrink-0 text-slate-400 hover:text-sky-300"
+                          aria-label={`Abrir ${displayTitle}`}
+                          className="mt-0.5 shrink-0 text-slate-400 hover:text-sky-300"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
@@ -368,7 +407,7 @@ export function HourlyRankingsPanel({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-4 lg:justify-end">
-                  <div className="font-tabular grid grid-cols-4 gap-3 text-right text-xs sm:gap-4">
+                  <div className="font-tabular grid grid-cols-2 gap-x-4 gap-y-2 text-right text-xs sm:grid-cols-5 sm:gap-3">
                     <div>
                       <div className="font-sans text-[10px] text-slate-400">Preço</div>
                       <div className="font-bold text-slate-100">
@@ -377,7 +416,7 @@ export function HourlyRankingsPanel({
                     </div>
                     <div>
                       <div className="font-sans text-[10px] text-slate-400">
-                        Visitas ({periodo})
+                        Visitas ({normalizedPeriodo})
                       </div>
                       <div className="font-bold text-sky-300">
                         {win.visitas.toLocaleString('pt-BR')}
@@ -385,7 +424,7 @@ export function HourlyRankingsPanel({
                     </div>
                     <div>
                       <div className="font-sans text-[10px] text-slate-400">
-                        Vendas ({periodo})
+                        Vendas ({normalizedPeriodo})
                       </div>
                       <div className="font-bold text-emerald-400">
                         {win.unidades.toLocaleString('pt-BR')} un.
@@ -393,10 +432,18 @@ export function HourlyRankingsPanel({
                     </div>
                     <div>
                       <div className="font-sans text-[10px] text-slate-400">
-                        Conversão
+                        Faturamento ({normalizedPeriodo})
+                      </div>
+                      <div className="font-bold text-cyan-300">
+                        {formatBrl(win.faturamento)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-sans text-[10px] text-slate-400">
+                        Conversão %
                       </div>
                       <div className="font-bold text-amber-300">
-                        {win.taxaConversaoPct.toFixed(2)}%
+                        {convPct.toFixed(2)}%
                       </div>
                     </div>
                   </div>

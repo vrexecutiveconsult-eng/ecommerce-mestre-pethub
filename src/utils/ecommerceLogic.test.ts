@@ -5536,3 +5536,204 @@ test('matchesMultiWordNormalizedSearch ignora acentos, caixa, /, -, * e casa có
   assert.equal(matchesMultiWordNormalizedSearch(sample, 'racao umida'), true);
   assert.equal(matchesMultiWordNormalizedSearch(sample, 'frango*100g'), false);
 });
+
+import {
+  buildOfficialHourlyRankings,
+  computeWindowConversionPct,
+  resolveRealListingDisplayTitle,
+} from './ecommerceLogic';
+import {
+  mapDashboardPeriodToMetricsKey,
+  mapPeriodToWindowField,
+  normalizeMlMetricsPeriodKey,
+  type MlItemRealMetrics,
+} from '../types/mlMetrics';
+
+test('alinhamento de chaves de período aceita 24h/h24, 7d/d7, 15d/d15 e 30d/d30', () => {
+  assert.equal(normalizeMlMetricsPeriodKey('24h'), '24h');
+  assert.equal(normalizeMlMetricsPeriodKey('h24'), '24h');
+  assert.equal(normalizeMlMetricsPeriodKey('hoje'), '24h');
+  assert.equal(normalizeMlMetricsPeriodKey('7d'), '7d');
+  assert.equal(normalizeMlMetricsPeriodKey('d7'), '7d');
+  assert.equal(normalizeMlMetricsPeriodKey('15d'), '15d');
+  assert.equal(normalizeMlMetricsPeriodKey('d15'), '15d');
+  assert.equal(normalizeMlMetricsPeriodKey('30d'), '30d');
+  assert.equal(normalizeMlMetricsPeriodKey('d30'), '30d');
+
+  assert.equal(mapPeriodToWindowField('24h'), 'h24');
+  assert.equal(mapPeriodToWindowField('h24'), 'h24');
+  assert.equal(mapPeriodToWindowField('7d'), 'd7');
+  assert.equal(mapPeriodToWindowField('d7'), 'd7');
+  assert.equal(mapPeriodToWindowField('15d'), 'd15');
+  assert.equal(mapPeriodToWindowField('d15'), 'd15');
+  assert.equal(mapPeriodToWindowField('30d'), 'd30');
+  assert.equal(mapPeriodToWindowField('d30'), 'd30');
+
+  assert.equal(mapDashboardPeriodToMetricsKey('h24'), '24h');
+  assert.equal(mapDashboardPeriodToMetricsKey('d15'), '15d');
+});
+
+test('resolveRealListingDisplayTitle nunca retorna apenas código MLB quando há título ou permalink real', () => {
+  assert.equal(
+    resolveRealListingDisplayTitle({
+      titulo: 'Tapete Higiênico Super Seco Cães 30 Unidades',
+      itemId: 'MLB4455667788',
+      sellerSku: 'TAP-30',
+      permalink: 'https://produto.mercadolivre.com.br/MLB-4455667788-tapete-higienico-_JM',
+    }),
+    'Tapete Higiênico Super Seco Cães 30 Unidades'
+  );
+  assert.equal(
+    resolveRealListingDisplayTitle({
+      titulo: 'MLB4455667788',
+      itemId: 'MLB4455667788',
+      sellerSku: 'TAP-30',
+      permalink: 'https://produto.mercadolivre.com.br/MLB-4455667788-tapete-higienico-caes-30un-_JM',
+    }),
+    'Tapete Higienico Caes 30un'
+  );
+  assert.equal(
+    resolveRealListingDisplayTitle({
+      titulo: 'MLB-4455667788',
+      itemId: 'MLB4455667788',
+      sellerSku: 'SKU-PET-99',
+      permalink: 'https://produto.mercadolivre.com.br/MLB-4455667788',
+    }),
+    'Anúncio SKU SKU-PET-99'
+  );
+});
+
+test('buildOfficialHourlyRankings filtra e ordena rigorosamente por período (24h/h24, 7d/d7, 15d/d15, 30d/d30) em múltiplas contas', () => {
+  const makeItem = (params: {
+    itemId: string;
+    contaId: string;
+    nomeConta: string;
+    titulo: string;
+    h24: [number, number, number]; // [visitas, unidades, faturamento]
+    d7: [number, number, number];
+    d15: [number, number, number];
+    d30: [number, number, number];
+  }): MlItemRealMetrics => ({
+    itemId: params.itemId,
+    contaId: params.contaId,
+    nomeConta: params.nomeConta,
+    sellerId: params.contaId,
+    sellerSku: `SKU-${params.itemId}`,
+    titulo: params.titulo,
+    url: `https://produto.mercadolivre.com.br/MLB-${params.itemId.replace(/^MLB/, '')}`,
+    thumbnail: 'https://http2.mlstatic.com/D_NQ_NP_sample.jpg',
+    status: 'active',
+    preco: 100,
+    originalPrice: 120,
+    estoqueAtual: 20,
+    fotos: 6,
+    full: true,
+    catalogo: false,
+    tipoAnuncio: 'Premium',
+    listingTypeId: 'gold_pro',
+    categoryId: 'MLB1071',
+    janelas: {
+      h24: {
+        visitas: params.h24[0],
+        unidades: params.h24[1],
+        pedidos: params.h24[1],
+        faturamento: params.h24[2],
+        taxaConversaoPct: computeWindowConversionPct(params.h24[0], params.h24[1]),
+      },
+      d7: {
+        visitas: params.d7[0],
+        unidades: params.d7[1],
+        pedidos: params.d7[1],
+        faturamento: params.d7[2],
+        taxaConversaoPct: computeWindowConversionPct(params.d7[0], params.d7[1]),
+      },
+      d15: {
+        visitas: params.d15[0],
+        unidades: params.d15[1],
+        pedidos: params.d15[1],
+        faturamento: params.d15[2],
+        taxaConversaoPct: computeWindowConversionPct(params.d15[0], params.d15[1]),
+      },
+      d30: {
+        visitas: params.d30[0],
+        unidades: params.d30[1],
+        pedidos: params.d30[1],
+        faturamento: params.d30[2],
+        taxaConversaoPct: computeWindowConversionPct(params.d30[0], params.d30[1]),
+      },
+    },
+    historicoHorario: Array(24).fill(0),
+    historicoHorario24h: Array(24).fill(0),
+    horarioPico: '14h',
+    historicoDiario: [],
+    origemDados: 'leitura_direta',
+    seloOrigem: '🟢 Leitura Direta',
+  });
+
+  const items: MlItemRealMetrics[] = [
+    makeItem({
+      itemId: 'MLB101',
+      contaId: 'conta-1',
+      nomeConta: 'PlacePet',
+      titulo: 'Ração Golden Adultos 15kg',
+      h24: [5, 2, 320], // 40% conv em 24h (<10 visitas, deve vencer conversão em 24h!)
+      d7: [200, 10, 1600],
+      d15: [350, 18, 2880],
+      d30: [800, 30, 4800],
+    }),
+    makeItem({
+      itemId: 'MLB102',
+      contaId: 'conta-2',
+      nomeConta: 'PetPrime',
+      titulo: 'Areia Higiênica Sílica 4kg',
+      h24: [40, 4, 240], // 10% conv, mais acessado & mais comprado em 24h
+      d7: [90, 15, 900],
+      d15: [120, 22, 1320],
+      d30: [180, 45, 2700],
+    }),
+    makeItem({
+      itemId: 'MLB103',
+      contaId: 'conta-1',
+      nomeConta: 'PlacePet',
+      titulo: 'Comedouro Inox Antiderrapante 500ml',
+      h24: [0, 0, 0], // Zerado em 24h (não deve entrar nos rankings de 24h!)
+      d7: [25, 0, 0],
+      d15: [500, 5, 250],
+      d30: [1200, 12, 600],
+    }),
+  ];
+
+  const r24 = buildOfficialHourlyRankings(items, 'h24');
+  assert.deepEqual(
+    r24.maisAcessados.map((i) => i.itemId),
+    ['MLB102', 'MLB101']
+  );
+  assert.deepEqual(
+    r24.maisComprados.map((i) => i.itemId),
+    ['MLB102', 'MLB101']
+  );
+  assert.deepEqual(
+    r24.maiorConversao.map((i) => i.itemId),
+    ['MLB101', 'MLB102']
+  );
+
+  const r7 = buildOfficialHourlyRankings(items, 'd7');
+  assert.deepEqual(
+    r7.maisAcessados.map((i) => i.itemId),
+    ['MLB101', 'MLB102', 'MLB103']
+  );
+  assert.deepEqual(
+    r7.maisComprados.map((i) => i.itemId),
+    ['MLB102', 'MLB101']
+  );
+  assert.deepEqual(
+    r7.maiorConversao.map((i) => i.itemId),
+    ['MLB102', 'MLB101', 'MLB103']
+  );
+
+  const r30 = buildOfficialHourlyRankings(items, '30d');
+  assert.equal(r30.maisAcessados[0].itemId, 'MLB103');
+  assert.equal(r30.maisComprados[0].itemId, 'MLB102');
+  assert.equal(r30.maiorConversao[0].itemId, 'MLB102'); // 45/180 = 25% > 30/800 = 3.75%
+});
+

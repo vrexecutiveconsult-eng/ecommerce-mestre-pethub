@@ -111,6 +111,7 @@ import { MasterConsultantView } from './components/MasterConsultantView';
 import { StoreReportsView } from './components/StoreReportsView';
 import {
   mapDashboardPeriodToMetricsKey,
+  normalizeMlMetricsPeriodKey,
   type MlDashboardPeriodKey,
   type MlItemRealMetrics,
   type MlMetricsPeriodKey,
@@ -1023,9 +1024,10 @@ export default function App() {
   );
 
   const handleChangeMetricsPeriod = useCallback(
-    (next: MlMetricsPeriodKey) => {
-      setMlRealMetricsPeriod(next);
-      setMlDashboardPeriod(next === '24h' ? 'hoje' : next);
+    (next: MlMetricsPeriodKey | string) => {
+      const normalized = normalizeMlMetricsPeriodKey(next);
+      setMlRealMetricsPeriod(normalized);
+      setMlDashboardPeriod(normalized === '24h' ? 'hoje' : normalized);
     },
     []
   );
