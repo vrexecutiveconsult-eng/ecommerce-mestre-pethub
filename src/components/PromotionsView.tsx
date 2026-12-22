@@ -274,7 +274,7 @@ function ProfitBreakdownTooltip({
 
             <div className="font-tabular space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-sans text-slate-300">Preço na Promoção:</span>
+                <span className="font-sans text-slate-300">Preço Simulado:</span>
                 <span className="font-semibold text-amber-300">{formatBrl(precoPromocao)}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -720,10 +720,12 @@ export function PromotionsView({
                     const activeKey = getCampaignOptionKey(activeOption);
                     const simKey = `${rowKey}::${activeKey}`;
 
-                    const precoMin =
-                      Number(activeOption.precoMin ?? activeOption.deal_price) || 0;
-                    const precoMax =
-                      Number(activeOption.precoMax ?? activeOption.deal_price) || 0;
+                    const precoMin = Number(
+                      activeOption.precoMin || activeOption.deal_price || 0
+                    );
+                    const precoMax = Number(
+                      activeOption.precoMax || activeOption.deal_price || 0
+                    );
                     const hasRange = precoMin > 0 && precoMax > precoMin;
 
                     const inferredImpostoPct =
@@ -734,15 +736,19 @@ export function PromotionsView({
                           ? (activeOption.imposto_valor / activeOption.deal_price) * 100
                           : 0;
 
+                    const defaultSimPrice =
+                      activeOption.deal_price > 0
+                        ? Math.min(precoMax, Math.max(precoMin, activeOption.deal_price))
+                        : precoMax;
                     const effectiveSimPrice = hasRange
                       ? Math.min(
                           precoMax,
                           Math.max(
                             precoMin,
-                            simulatedPriceByOptKey[simKey] ?? precoMax
+                            simulatedPriceByOptKey[simKey] ?? defaultSimPrice
                           )
                         )
-                      : activeOption.deal_price;
+                      : Number(activeOption.deal_price || 0);
 
                     const isTarifaIndisponivel = Boolean(
                       activeOption.tarifaIndisponivel ||
@@ -763,13 +769,13 @@ export function PromotionsView({
                             activeOption.status_custo === 'Com Custo'
                               ? activeOption.custo_real
                               : null,
-                          comissaoPct: activeOption.comissaoPct ?? 0,
-                          frete: activeOption.frete,
+                          comissaoPct: Number(activeOption.comissaoPct ?? 0),
+                          frete: Number(activeOption.frete ?? 0),
                           impostoPct: inferredImpostoPct,
-                          gastosUnitario: activeOption.gastos ?? 0,
-                          taxaFixaOverride: activeOption.taxaFixa ?? null,
-                          baseDealPrice: activeOption.deal_price,
-                          baseTarifaMl: activeOption.tarifa_ml,
+                          gastosUnitario: Number(activeOption.gastos ?? 0),
+                          taxaFixaOverride: Number(activeOption.taxaFixa ?? 0),
+                          baseDealPrice: Number(activeOption.deal_price ?? 0),
+                          baseTarifaMl: Number(activeOption.tarifa_ml ?? 0),
                           tarifaIndisponivel: isTarifaIndisponivel,
                           freteIndisponivel: isFreteIndisponivel,
                           profitTarget: promosData?.metaLucro ?? null,
@@ -784,13 +790,13 @@ export function PromotionsView({
                             activeOption.status_custo === 'Com Custo'
                               ? activeOption.custo_real
                               : null,
-                          comissaoPct: activeOption.comissaoPct ?? 0,
-                          frete: activeOption.frete,
+                          comissaoPct: Number(activeOption.comissaoPct ?? 0),
+                          frete: Number(activeOption.frete ?? 0),
                           impostoPct: inferredImpostoPct,
-                          gastosUnitario: activeOption.gastos ?? 0,
-                          taxaFixaOverride: activeOption.taxaFixa ?? null,
-                          baseDealPrice: activeOption.deal_price,
-                          baseTarifaMl: activeOption.tarifa_ml,
+                          gastosUnitario: Number(activeOption.gastos ?? 0),
+                          taxaFixaOverride: Number(activeOption.taxaFixa ?? 0),
+                          baseDealPrice: Number(activeOption.deal_price ?? 0),
+                          baseTarifaMl: Number(activeOption.tarifa_ml ?? 0),
                           tarifaIndisponivel: isTarifaIndisponivel,
                           freteIndisponivel: isFreteIndisponivel,
                           profitTarget: promosData?.metaLucro ?? null,
@@ -805,41 +811,32 @@ export function PromotionsView({
                             activeOption.status_custo === 'Com Custo'
                               ? activeOption.custo_real
                               : null,
-                          comissaoPct: activeOption.comissaoPct ?? 0,
-                          frete: activeOption.frete,
+                          comissaoPct: Number(activeOption.comissaoPct ?? 0),
+                          frete: Number(activeOption.frete ?? 0),
                           impostoPct: inferredImpostoPct,
-                          gastosUnitario: activeOption.gastos ?? 0,
-                          taxaFixaOverride: activeOption.taxaFixa ?? null,
-                          baseDealPrice: activeOption.deal_price,
-                          baseTarifaMl: activeOption.tarifa_ml,
+                          gastosUnitario: Number(activeOption.gastos ?? 0),
+                          taxaFixaOverride: Number(activeOption.taxaFixa ?? 0),
+                          baseDealPrice: Number(activeOption.deal_price ?? 0),
+                          baseTarifaMl: Number(activeOption.tarifa_ml ?? 0),
                           tarifaIndisponivel: isTarifaIndisponivel,
                           freteIndisponivel: isFreteIndisponivel,
                           profitTarget: promosData?.metaLucro ?? null,
                         })
                       : null;
 
-                    const displayDealPrice = liveSim
-                      ? liveSim.simulatedPrice
-                      : activeOption.deal_price;
+                    const displayDealPrice = effectiveSimPrice;
                     const displayDescontoPct = liveSim
                       ? liveSim.descontoPct
                       : activeOption.desconto_pct;
-                    const displayTarifaMl = liveSim
-                      ? liveSim.tarifaMl
-                      : activeOption.tarifa_ml;
-                    const displayComissaoPct = liveSim
-                      ? liveSim.comissaoPct
-                      : activeOption.comissaoPct ?? 0;
-                    const displayTaxaFixa = liveSim
-                      ? liveSim.taxaFixa
-                      : activeOption.taxaFixa ?? 0;
-                    const displayComissaoValor = liveSim
-                      ? liveSim.comissaoValor
-                      : Math.max(
-                          0,
-                          Number((displayTarifaMl - displayTaxaFixa).toFixed(2))
-                        );
-                    const custoShippingApi = activeOption.frete;
+                    const displayComissaoPct = Number(activeOption.comissaoPct ?? 0);
+                    const displayTaxaFixa = Number(activeOption.taxaFixa ?? 0);
+                    const custoShippingApi = Number(activeOption.frete ?? 0);
+                    const displayComissaoValor = !isTarifaIndisponivel
+                      ? Number((displayDealPrice * (displayComissaoPct / 100)).toFixed(2))
+                      : 0;
+                    const displayTarifaMl = !isTarifaIndisponivel
+                      ? Number((displayComissaoValor + displayTaxaFixa).toFixed(2))
+                      : 0;
                     const displayVoceRecebeMl = !isDadosMlIndisponiveis
                       ? Number(
                           (
@@ -850,39 +847,52 @@ export function PromotionsView({
                           ).toFixed(2)
                         )
                       : null;
-                    const displayImpostoValor = liveSim
-                      ? liveSim.impostoValor
-                      : activeOption.imposto_valor;
+                    const displayImpostoValor =
+                      inferredImpostoPct > 0
+                        ? Number((displayDealPrice * (inferredImpostoPct / 100)).toFixed(2))
+                        : Number(activeOption.imposto_valor || 0);
+                    const liveCustoReal =
+                      activeOption.status_custo === 'Com Custo' &&
+                      activeOption.custo_real !== null
+                        ? Number(activeOption.custo_real)
+                        : null;
+                    const liveGastos = Number(activeOption.gastos ?? 0);
                     const breakEvenDenom =
                       1 - (displayComissaoPct + inferredImpostoPct) / 100;
                     const displayBreakEvenPrice =
-                      liveSim && typeof liveSim.breakEvenPrice === 'number'
-                        ? liveSim.breakEvenPrice
-                        : activeOption.status_custo === 'Com Custo' &&
-                            activeOption.custo_real !== null &&
-                            activeOption.custo_real > 0 &&
-                            !isDadosMlIndisponiveis &&
-                            breakEvenDenom > 0
-                          ? Number(
-                              (
-                                (activeOption.custo_real +
-                                  custoShippingApi +
-                                  displayTaxaFixa +
-                                  (activeOption.gastos ?? 0)) /
-                                breakEvenDenom
-                              ).toFixed(2)
-                            )
-                          : null;
-                    const displayLucroLiquido = isDadosMlIndisponiveis
-                      ? null
-                      : liveSim
-                        ? liveSim.lucroLiquido
-                        : activeOption.lucro_liquido;
-                    const displayMargemPct = isDadosMlIndisponiveis
-                      ? null
-                      : liveSim
-                        ? liveSim.margemPct
-                        : activeOption.margem_real;
+                      liveCustoReal !== null &&
+                      liveCustoReal > 0 &&
+                      !isDadosMlIndisponiveis &&
+                      breakEvenDenom > 0
+                        ? Number(
+                            (
+                              (liveCustoReal +
+                                custoShippingApi +
+                                displayTaxaFixa +
+                                liveGastos) /
+                              breakEvenDenom
+                            ).toFixed(2)
+                          )
+                        : null;
+                    const displayLucroLiquido =
+                      isDadosMlIndisponiveis ||
+                      liveCustoReal === null ||
+                      displayVoceRecebeMl === null
+                        ? null
+                        : Number(
+                            (
+                              displayVoceRecebeMl -
+                              liveCustoReal -
+                              displayImpostoValor -
+                              liveGastos
+                            ).toFixed(2)
+                          );
+                    const displayMargemPct =
+                      isDadosMlIndisponiveis || displayLucroLiquido === null
+                        ? null
+                        : displayDealPrice > 0
+                          ? Number(((displayLucroLiquido / displayDealPrice) * 100).toFixed(2))
+                          : 0;
                     const displayEmPrejuizo = isDadosMlIndisponiveis
                       ? false
                       : liveSim
@@ -1031,9 +1041,9 @@ export function PromotionsView({
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                                     <span className="font-semibold text-slate-200">
-                                      {activeOption.promocaoNome}:{' '}
+                                      Faixa Oficial da Campanha:{' '}
                                       <span className="font-tabular text-sky-300">
-                                        {formatBrl(precoMin)} a {formatBrl(precoMax)}
+                                        {formatBrl(precoMin)} ~ {formatBrl(precoMax)}
                                       </span>
                                       {activeOption.status_custo === 'Com Custo' &&
                                         rangeLucroMin !== null &&
@@ -1075,7 +1085,7 @@ export function PromotionsView({
                                     type="range"
                                     min={precoMin}
                                     max={precoMax}
-                                    step={0.1}
+                                    step={0.01}
                                     value={effectiveSimPrice}
                                     aria-label={`Simular preço promocional para ${displayTitle}`}
                                     onChange={(e) => {
@@ -1101,7 +1111,7 @@ export function PromotionsView({
                                           }))
                                         }
                                         className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
-                                          Math.abs(effectiveSimPrice - precoMin) < 0.05
+                                          Math.abs(effectiveSimPrice - precoMin) < 0.02
                                             ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                                             : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
                                         }`}
@@ -1117,7 +1127,7 @@ export function PromotionsView({
                                           }))
                                         }
                                         className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
-                                          Math.abs(effectiveSimPrice - precoMax) < 0.05
+                                          Math.abs(effectiveSimPrice - precoMax) < 0.02
                                             ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                                             : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
                                         }`}

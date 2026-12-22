@@ -22388,7 +22388,7 @@ async function handleMlPromotions(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const forceRefresh = isForceRefreshRequest(req);
-  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v12::${reqContaId.toLowerCase() || 'todos'}`;
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v13::${reqContaId.toLowerCase() || 'todos'}`;
 
   if (!forceRefresh) {
     const cached = getCachedMlPayload<Record<string, unknown>>(cacheKey);
@@ -23457,16 +23457,37 @@ async function handleMlPromotions(
         });
         const modalityBadge = getMlListingTypeBadgeInfo(meta.listingTypeId);
 
-        const resolvedPrecoMin =
-          parsed.precoMin && parsed.precoMin > 0 ? parsed.precoMin : parsed.dealPrice;
-        const resolvedPrecoMax =
-          parsed.precoMax && parsed.precoMax > 0
-            ? Math.max(parsed.precoMax, resolvedPrecoMin)
-            : Math.max(parsed.dealPrice, resolvedPrecoMin);
+        const rawOffersArr = Array.isArray(rawPromo.offers)
+          ? (rawPromo.offers as Array<Record<string, unknown>>)
+          : [];
+        const rawFirstOffer = rawOffersArr.at(0) ?? null;
+        const rawMinDiscounted = Number(
+          rawPromo.min_discounted_price ?? rawFirstOffer?.min_price ?? 0
+        );
+        const rawMaxDiscounted = Number(
+          rawPromo.max_discounted_price ?? rawFirstOffer?.max_price ?? 0
+        );
+        const resolvedPrecoMin = Number(
+          (
+            parsed.precoMin ||
+            (Number.isFinite(rawMinDiscounted) && rawMinDiscounted > 0
+              ? rawMinDiscounted
+              : 0) ||
+            parsed.dealPrice
+          ).toFixed(2)
+        );
+        const resolvedPrecoMax = Number(
+          Math.max(
+            resolvedPrecoMin,
+            parsed.precoMax ||
+              (Number.isFinite(rawMaxDiscounted) && rawMaxDiscounted > 0
+                ? rawMaxDiscounted
+                : 0) ||
+              parsed.dealPrice
+          ).toFixed(2)
+        );
         const hasOfficialRange =
-          Boolean(parsed.hasOfficialRange) &&
-          resolvedPrecoMin > 0 &&
-          resolvedPrecoMax > resolvedPrecoMin;
+          resolvedPrecoMin > 0 && resolvedPrecoMax > resolvedPrecoMin;
 
         const minSim = simulatePromoPriceMetrics({
           simulatedPrice: resolvedPrecoMin,
@@ -23565,7 +23586,43 @@ async function handleMlPromotions(
       }
     }
 
-    const promocoesAgrupadas = groupPromotionsByMlbId(promocoes);
+    const normalizeNumericCampaignOption = (
+      opt: MlRealPromotionEntry
+    ): MlRealPromotionEntry => {
+      const safeDealPrice = Number(opt.deal_price || 0);
+      const safeMin = Number(opt.precoMin || safeDealPrice);
+      const safeMax = Number(Math.max(safeMin, opt.precoMax || safeDealPrice));
+      const safeComissaoPct = Number(opt.comissaoPct || 0);
+      const safeFrete = Number(opt.frete || 0);
+      const safeImpostoValor = Number(opt.imposto_valor || 0);
+      const safeGastos = Number(opt.gastos || 0);
+      const safeCustoReal =
+        opt.custo_real !== null && opt.custo_real !== undefined && Number.isFinite(Number(opt.custo_real))
+          ? Number(opt.custo_real)
+          : null;
+      return {
+        ...opt,
+        deal_price: safeDealPrice,
+        precoMin: safeMin,
+        precoMax: safeMax,
+        hasOfficialRange: safeMin > 0 && safeMax > safeMin,
+        comissaoPct: safeComissaoPct,
+        frete: safeFrete,
+        custo_real: safeCustoReal,
+        imposto_valor: safeImpostoValor,
+        gastos: safeGastos,
+      };
+    };
+
+    const promocoesAgrupadas = groupPromotionsByMlbId(promocoes).map((grp) => ({
+      ...grp,
+      campanhaPrincipal: normalizeNumericCampaignOption(
+        grp.campanhaPrincipal as MlRealPromotionEntry
+      ),
+      opcoesCampanha: grp.opcoesCampanha.map((opt) =>
+        normalizeNumericCampaignOption(opt as MlRealPromotionEntry)
+      ),
+    }));
     const totalAtivas = promocoesAgrupadas.filter((g) => g.hasActiveCampaign).length;
     const totalElegiveis = promocoesAgrupadas.filter((g) => !g.hasActiveCampaign).length;
     const totalSemCusto = promocoesAgrupadas.filter(
