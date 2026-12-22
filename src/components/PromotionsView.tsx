@@ -59,7 +59,7 @@ interface PromotionsViewProps {
 }
 
 function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
-  const [broken, setBroken] = useState(false);
+  const [hasError, setHasError] = useState(false);
   const safeSrc = useMemo(() => {
     const clean = String(src || '').trim();
     if (!clean) return '';
@@ -77,24 +77,25 @@ function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
       : String(alt || 'ML').slice(0, 2).toUpperCase();
   }, [alt]);
 
-  if (!safeSrc || broken) {
+  if (!safeSrc || hasError) {
     return (
       <div
-        className="flex w-12 h-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900/90 text-[11px] font-bold tracking-wider text-slate-400"
+        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900/90 text-[11px] font-bold tracking-wider text-slate-400"
         title={alt}
       >
         {fallbackInitials}
       </div>
     );
   }
+
   return (
     <img
       src={safeSrc}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setBroken(true)}
-      className="w-12 h-12 shrink-0 rounded-lg object-cover border border-white/10 bg-slate-950"
+      onError={() => setHasError(true)}
+      className="w-12 h-12 rounded-lg object-cover border border-white/10"
     />
   );
 }

@@ -11838,10 +11838,12 @@ export function extractMlPromotionPriceAndDiscount(params: {
   descontoPct: number;
 } {
   const { rawPromo, fallbackPrice, fallbackOriginalPrice } = params;
+  const status = String(rawPromo.status || '').trim().toLowerCase();
   const offersArr = Array.isArray(rawPromo.offers)
     ? (rawPromo.offers as Array<Record<string, unknown>>)
     : [];
-  const firstOffer = offersArr[0] || {};
+  const firstOffer = offersArr.find((o) => Number(o.new_price || o.price || o.deal_price) > 0) || offersArr[0] || {};
+  
   const originalPrice = Number(
     (
       Number(rawPromo.original_price) ||
@@ -11851,33 +11853,30 @@ export function extractMlPromotionPriceAndDiscount(params: {
       0
     ).toFixed(2)
   );
-  const rawDealPrice =
-    Number(rawPromo.price) ||
-    Number(rawPromo.new_price) ||
-    Number(firstOffer.new_price) ||
-    Number(firstOffer.price) ||
-    Number(rawPromo.suggested_discounted_price) ||
-    Number(rawPromo.min_discounted_price) ||
-    Number(rawPromo.deal_price) ||
-    0;
-  const discountRaw =
-    Number(rawPromo.discount_percentage) ||
-    Number(firstOffer.discount_percentage) ||
-    0;
+
+  let rawDealPrice = 0;
+  if (status === 'started' || status === 'active') {
+    rawDealPrice = Number(rawPromo.price) || Number(firstOffer.price) || Number(rawPromo.deal_price) || 0;
+  } else {
+    rawDealPrice =
+      Number(rawPromo.suggested_discounted_price) ||
+      Number(firstOffer.new_price) ||
+      Number(rawPromo.price) ||
+      Number(firstOffer.price) ||
+      Number(rawPromo.min_discounted_price) ||
+      Number(rawPromo.deal_price) ||
+      0;
+  }
 
   const dealPrice =
     rawDealPrice > 0
       ? Number(rawDealPrice.toFixed(2))
-      : originalPrice > 0 && discountRaw > 0
-        ? Number((originalPrice * (1 - discountRaw / 100)).toFixed(2))
-        : Number((fallbackPrice || 0).toFixed(2));
+      : Number((fallbackPrice || 0).toFixed(2));
 
   const descontoPct =
-    discountRaw > 0
-      ? Number(discountRaw.toFixed(1))
-      : originalPrice > 0 && dealPrice > 0 && dealPrice < originalPrice
-        ? Number((((originalPrice - dealPrice) / originalPrice) * 100).toFixed(1))
-        : 0;
+    originalPrice > 0 && dealPrice > 0 && dealPrice < originalPrice
+      ? Number((((originalPrice - dealPrice) / originalPrice) * 100).toFixed(1))
+      : 0;
 
   return {
     originalPrice,
@@ -14949,23 +14948,14 @@ export function extractMlItemMetadataFromApiBody(
   const pics = Array.isArray(body.pictures)
     ? (body.pictures as Array<Record<string, unknown>>)
     : [];
-  const thumbId = String(body.thumbnail_id || '').trim();
-  const variations = Array.isArray(body.variations)
-    ? (body.variations as Array<Record<string, unknown>>)
-    : [];
-  const firstVarPicId =
-    Array.isArray(variations[0]?.picture_ids) && variations[0].picture_ids[0]
-      ? String(variations[0].picture_ids[0]).trim()
-      : '';
-  const resolvedPicId = thumbId || firstVarPicId;
+  const firstPic = pics.at(0)?.secure_url || pics.at(0)?.url || '';
   const rawThumb = String(
-    pics[0]?.secure_url ||
+    firstPic ||
       body.secure_thumbnail ||
       body.thumbnail ||
-      pics[0]?.url ||
-      (resolvedPicId ? `https://http2.mlstatic.com/D_${resolvedPicId}-I.jpg` : '')
+      ''
   ).trim();
-  const thumbnail = forceHttpsThumbnailUrl(rawThumb);
+  const thumbnail = rawThumb.replace(/^http:\/\//i, 'https://');
   const sellerSku = extractMlSellerSkuFromItemBody(body);
   const permalink = String(body.permalink || '').trim();
   const preco = Number(body.price) || 0;
@@ -15073,59 +15063,37 @@ export function parseMlListingPriceFee(params: {
       ? rawList.find(
           (e) => String(e?.listing_type_id || '').trim().toLowerCase() === targetType
         )
-      : undefined) || rawList[0];
+      : undefined) || rawList.at(0) || {};
 
-  if (matchedEntry && typeof matchedEntry === 'object') {
-    const details =
-      matchedEntry.sale_fee_details && typeof matchedEntry.sale_fee_details === 'object'
-        ? (matchedEntry.sale_fee_details as Record<string, unknown>)
-        : {};
-    const rawSaleFee = Number(matchedEntry.sale_fee_amount);
-    const rawGross = Number(details.gross_amount);
-    const rawPct = Number(details.percentage_fee);
-    const rawFixed = Number(details.fixed_fee);
+  const details =
+    matchedEntry.sale_fee_details && typeof matchedEntry.sale_fee_details === 'object'
+      ? (matchedEntry.sale_fee_details as Record<string, unknown>)
+      : {};
+  const rawSaleFee = Number(matchedEntry.sale_fee_amount);
+  const rawPct = Number(details.percentage_fee);
+  const rawFixed = Number(details.fixed_fee);
 
-    const hasOfficialSaleFee = Number.isFinite(rawSaleFee) && rawSaleFee > 0;
-    const hasOfficialPct = Number.isFinite(rawPct) && rawPct > 0;
-
-    if (hasOfficialSaleFee || hasOfficialPct) {
-      const taxaFixa =
-        Number.isFinite(rawFixed) && rawFixed >= 0 ? Number(rawFixed.toFixed(2)) : 0;
-      const saleFeeFromParts =
-        hasOfficialPct && price > 0
-          ? Number((price * (rawPct / 100) + taxaFixa).toFixed(2))
-          : 0;
-      const saleFeeAmount = hasOfficialSaleFee
-        ? Number(rawSaleFee.toFixed(2))
-        : Number.isFinite(rawGross) && rawGross > 0
-          ? Number(rawGross.toFixed(2))
-          : saleFeeFromParts;
-      const comissaoPct = hasOfficialPct
-        ? Number(rawPct.toFixed(2))
-        : price > 0
-          ? Number((Math.max(0, saleFeeAmount - taxaFixa) / price * 100).toFixed(2))
-          : 0;
-
-      return {
-        source: 'listing_prices',
-        saleFeeAmount,
-        comissaoPct,
-        taxaFixa,
-        listingTypeId:
-          String(matchedEntry.listing_type_id || targetType || '').trim(),
-      };
-    }
+  const percentageFee = Number.isFinite(rawPct) && rawPct >= 0 ? rawPct : (targetType === 'gold_pro' ? 17 : params.catalogListing ? 14 : 12);
+  
+  let calculatedFixed = 0;
+  if (price > 0 && price < 79) {
+    if (price < 29) calculatedFixed = 6.25;
+    else if (price < 50) calculatedFixed = 6.50;
+    else calculatedFixed = 6.75;
   }
+  const fixedFee = Number.isFinite(rawFixed) && rawFixed > 0 ? rawFixed : calculatedFixed;
 
-  const isPremium = targetType === 'gold_pro';
-  const fallbackPct = isPremium ? 17 : params.catalogListing ? 14 : 12;
-  const fallbackFixed = price > 0 && price < 79 ? 6 : 0;
+  const comissaoValor = Number(((price * percentageFee) / 100).toFixed(2));
+  const taxaFixa = Number((fixedFee || 0).toFixed(2));
+  const rawTotalFromApi = Number.isFinite(rawSaleFee) && rawSaleFee > 0 ? rawSaleFee : 0;
+  const tarifaTotal = Number(Math.max(rawTotalFromApi, comissaoValor + taxaFixa).toFixed(2));
+
   return {
-    source: 'fallback',
-    saleFeeAmount: Number((price * (fallbackPct / 100) + fallbackFixed).toFixed(2)),
-    comissaoPct: fallbackPct,
-    taxaFixa: fallbackFixed,
-    listingTypeId: targetType || (isPremium ? 'gold_pro' : 'gold_special'),
+    source: rawTotalFromApi > 0 ? 'listing_prices' : 'fallback',
+    saleFeeAmount: tarifaTotal,
+    comissaoPct: percentageFee,
+    taxaFixa,
+    listingTypeId: String(matchedEntry.listing_type_id || targetType || 'gold_special').trim(),
   };
 }
 
