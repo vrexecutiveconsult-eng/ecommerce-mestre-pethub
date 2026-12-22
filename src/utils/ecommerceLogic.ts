@@ -143,7 +143,12 @@ export interface MonitoredListing {
   catalogProductId?: string;
   thumbnail?: string;
   mappedSku?: string;
-  tarifaFonte?: 'listing_prices' | 'fallback';
+  tarifaFonte?:
+    | 'promotion_net_proceeds'
+    | 'order_sale_fee'
+    | 'user_listing_prices'
+    | 'listing_prices'
+    | 'fallback';
 }
 
 export interface PricingDefaults {
@@ -11029,6 +11034,8 @@ export interface ResolvedRealCostEconomics {
   taxaFixa: number;
   tarifaMl: number;
   freteEstimado: number;
+  tarifaIndisponivel?: boolean;
+  freteIndisponivel?: boolean;
   matchedSku?: string;
 }
 
@@ -11045,6 +11052,8 @@ export function resolveListingRealCostEconomics(params: {
   taxaFixaOverride?: number;
   tarifaMlOverride?: number;
   freteOverride?: number;
+  tarifaIndisponivel?: boolean;
+  freteIndisponivel?: boolean;
   directCostOverride?: number;
   inventoryItems: InventoryCostItem[];
   upsellerSkuMap?: UpsellerSkuMapRow[];
@@ -11170,47 +11179,45 @@ export function resolveListingRealCostEconomics(params: {
       ? matchedInv.custoCompra
       : Number(params.directCostOverride) || 0;
 
-  const isPremium =
-    String(params.listingTypeId || '').trim().toLowerCase() === 'gold_pro';
-  const defaultComissao = isPremium
-    ? 17
-    : params.catalogListing
-      ? 14
-      : 12;
-  const comissaoPct =
-    params.comissaoPctOverride && params.comissaoPctOverride > 0
+  const tarifaIndisponivel = Boolean(params.tarifaIndisponivel);
+  const freteIndisponivel = Boolean(params.freteIndisponivel);
+
+  const comissaoPct = tarifaIndisponivel
+    ? 0
+    : params.comissaoPctOverride && params.comissaoPctOverride > 0
       ? Number(params.comissaoPctOverride.toFixed(2))
-      : defaultComissao;
+      : 0;
   const impostoPct =
     matchedInv && matchedInv.impostoPct >= 0
       ? Number(matchedInv.impostoPct.toFixed(2))
       : params.impostoPctOverride !== undefined && params.impostoPctOverride >= 0
         ? Number(params.impostoPctOverride.toFixed(2))
-        : 6;
-  const taxaFixa =
-    params.taxaFixaOverride !== undefined && params.taxaFixaOverride >= 0
+        : 0;
+  const taxaFixa = tarifaIndisponivel
+    ? 0
+    : params.taxaFixaOverride !== undefined && params.taxaFixaOverride >= 0
       ? Number(params.taxaFixaOverride.toFixed(2))
-      : preco > 0 && preco < 79
-        ? 6
-        : 0;
-  const freteEstimado =
-    params.freteOverride !== undefined && params.freteOverride >= 0
+      : 0;
+  const freteEstimado = freteIndisponivel
+    ? 0
+    : params.freteOverride !== undefined && params.freteOverride >= 0
       ? Number(params.freteOverride.toFixed(2))
-      : preco >= 79
-        ? 18.5
-        : 0;
+      : 0;
 
-  const tarifaMl =
-    params.tarifaMlOverride !== undefined && params.tarifaMlOverride >= 0
+  const comissaoValor = Number(((preco * comissaoPct) / 100).toFixed(2));
+  const summedTarifa = Number((comissaoValor + taxaFixa).toFixed(2));
+  const tarifaMl = tarifaIndisponivel
+    ? 0
+    : params.tarifaMlOverride !== undefined && params.tarifaMlOverride >= 0
       ? Number(params.tarifaMlOverride.toFixed(2))
-      : Number((preco * (comissaoPct / 100) + taxaFixa).toFixed(2));
+      : summedTarifa;
 
-  if (custoCandidate <= 0) {
+  if (custoCandidate <= 0 || tarifaIndisponivel || freteIndisponivel) {
     return {
-      custo_real: null,
+      custo_real: custoCandidate > 0 ? Number(custoCandidate.toFixed(2)) : null,
       margem_real: null,
       lucro_liquido: null,
-      status_custo: 'Sem Custo',
+      status_custo: custoCandidate > 0 ? 'Com Custo' : 'Sem Custo',
       acos_ideal: null,
       roas_objetivo: null,
       impostoPct,
@@ -11218,6 +11225,8 @@ export function resolveListingRealCostEconomics(params: {
       taxaFixa,
       tarifaMl,
       freteEstimado,
+      tarifaIndisponivel,
+      freteIndisponivel,
       matchedSku: matchedInv?.sku || params.sellerSku || undefined,
     };
   }
@@ -11257,6 +11266,8 @@ export function resolveListingRealCostEconomics(params: {
     taxaFixa,
     tarifaMl,
     freteEstimado,
+    tarifaIndisponivel: false,
+    freteIndisponivel: false,
     matchedSku: matchedInv?.sku || params.sellerSku || undefined,
   };
 }
@@ -11828,6 +11839,209 @@ export function normalizeMlPromotionStatus(
   return null;
 }
 
+function toPositiveFinitePrice(value: unknown): number {
+  if (value === null || value === undefined || value === '') return 0;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : 0;
+}
+
+export function getMlOfficialFixedFeeByPrice(price: number): number {
+  const p = Number(price || 0);
+  if (!Number.isFinite(p) || p <= 0 || p >= 79) return 0;
+  if (p < 30) return 6.85;
+  if (p < 50) return 7.90;
+  return 8.75;
+}
+
+export interface SimulatedPromoPriceMetrics {
+  simulatedPrice: number;
+  descontoPct: number;
+  comissaoPct: number;
+  comissaoValor: number;
+  taxaFixa: number;
+  tarifaMl: number;
+  impostoValor: number;
+  frete: number;
+  gastosUnitario: number;
+  voceRecebeMl: number | null;
+  breakEvenPrice: number | null;
+  lucroLiquido: number | null;
+  margemPct: number | null;
+  atingeMeta: boolean;
+  tier: 'favoravel' | 'atencao' | 'prejuizo' | 'sem_custo' | 'indisponivel';
+}
+
+export function simulatePromoPriceMetrics(params: {
+  simulatedPrice: number;
+  originalPrice: number;
+  custoReal: number | null;
+  comissaoPct: number;
+  frete: number;
+  impostoPct: number;
+  gastosUnitario: number;
+  taxaFixaOverride?: number | null;
+  baseDealPrice?: number | null;
+  baseTarifaMl?: number | null;
+  tarifaIndisponivel?: boolean;
+  freteIndisponivel?: boolean;
+  profitTarget?: { tipo: 'pct' | 'brl'; valor: number } | null;
+}): SimulatedPromoPriceMetrics {
+  const simulatedPrice = Number(Math.max(0, Number(params.simulatedPrice) || 0).toFixed(2));
+  const originalPrice = Number(Math.max(0, Number(params.originalPrice) || 0).toFixed(2));
+  const tarifaIndisponivel = Boolean(params.tarifaIndisponivel);
+  const freteIndisponivel = Boolean(params.freteIndisponivel);
+  const comissaoPct = tarifaIndisponivel ? 0 : Math.max(0, Number(params.comissaoPct) || 0);
+  const frete = freteIndisponivel ? 0 : Number(Math.max(0, Number(params.frete) || 0).toFixed(2));
+  const impostoPct = Math.max(0, Number(params.impostoPct) || 0);
+  const gastosUnitario = Number(Math.max(0, Number(params.gastosUnitario) || 0).toFixed(2));
+
+  const descontoPct =
+    originalPrice > 0 && simulatedPrice > 0 && simulatedPrice < originalPrice
+      ? Number((((originalPrice - simulatedPrice) / originalPrice) * 100).toFixed(1))
+      : 0;
+
+  const baseDealPrice =
+    typeof params.baseDealPrice === 'number' &&
+    Number.isFinite(params.baseDealPrice) &&
+    params.baseDealPrice > 0
+      ? Number(params.baseDealPrice.toFixed(2))
+      : 0;
+  const baseTarifaMl =
+    typeof params.baseTarifaMl === 'number' &&
+    Number.isFinite(params.baseTarifaMl) &&
+    params.baseTarifaMl > 0
+      ? Number(params.baseTarifaMl.toFixed(2))
+      : 0;
+  const hasTaxaFixaOverride =
+    typeof params.taxaFixaOverride === 'number' &&
+    Number.isFinite(params.taxaFixaOverride) &&
+    params.taxaFixaOverride >= 0;
+
+  const taxaFixa = tarifaIndisponivel
+    ? 0
+    : hasTaxaFixaOverride
+      ? Number((params.taxaFixaOverride as number).toFixed(2))
+      : 0;
+
+  let comissaoValor: number;
+  let tarifaMl: number;
+  if (tarifaIndisponivel) {
+    comissaoValor = 0;
+    tarifaMl = 0;
+  } else if (
+    baseDealPrice > 0 &&
+    baseTarifaMl > 0 &&
+    Math.abs(simulatedPrice - baseDealPrice) <= 0.005
+  ) {
+    tarifaMl = baseTarifaMl;
+    comissaoValor = Math.max(0, Number((tarifaMl - taxaFixa).toFixed(2)));
+  } else {
+    comissaoValor = Number(((simulatedPrice * comissaoPct) / 100).toFixed(2));
+    tarifaMl = Number((comissaoValor + taxaFixa).toFixed(2));
+  }
+
+  const impostoValor = Number(((simulatedPrice * impostoPct) / 100).toFixed(2));
+  const voceRecebeMl =
+    !tarifaIndisponivel && !freteIndisponivel
+      ? Number((simulatedPrice - comissaoValor - taxaFixa - frete).toFixed(2))
+      : null;
+
+  const breakEvenDenom = 1 - (comissaoPct + impostoPct) / 100;
+  const breakEvenPrice =
+    params.custoReal !== null &&
+    Number.isFinite(params.custoReal) &&
+    params.custoReal > 0 &&
+    !tarifaIndisponivel &&
+    !freteIndisponivel &&
+    breakEvenDenom > 0
+      ? Number(
+          ((params.custoReal + frete + taxaFixa + gastosUnitario) / breakEvenDenom).toFixed(2)
+        )
+      : null;
+
+  if (tarifaIndisponivel || freteIndisponivel) {
+    return {
+      simulatedPrice,
+      descontoPct,
+      comissaoPct,
+      comissaoValor,
+      taxaFixa,
+      tarifaMl,
+      impostoValor,
+      frete,
+      gastosUnitario,
+      voceRecebeMl: null,
+      breakEvenPrice: null,
+      lucroLiquido: null,
+      margemPct: null,
+      atingeMeta: false,
+      tier: 'indisponivel',
+    };
+  }
+
+  if (params.custoReal === null || !Number.isFinite(params.custoReal) || params.custoReal <= 0) {
+    return {
+      simulatedPrice,
+      descontoPct,
+      comissaoPct,
+      comissaoValor,
+      taxaFixa,
+      tarifaMl,
+      impostoValor,
+      frete,
+      gastosUnitario,
+      voceRecebeMl,
+      breakEvenPrice: null,
+      lucroLiquido: null,
+      margemPct: null,
+      atingeMeta: false,
+      tier: 'sem_custo',
+    };
+  }
+
+  const lucroLiquido = Number(
+    (
+      simulatedPrice -
+      params.custoReal -
+      tarifaMl -
+      frete -
+      impostoValor -
+      gastosUnitario
+    ).toFixed(2)
+  );
+  const margemPct =
+    simulatedPrice > 0 ? Number(((lucroLiquido / simulatedPrice) * 100).toFixed(2)) : 0;
+
+  const target =
+    params.profitTarget && params.profitTarget.valor > 0 ? params.profitTarget : null;
+  const atingeMeta = target
+    ? target.tipo === 'pct'
+      ? margemPct >= target.valor
+      : lucroLiquido >= target.valor
+    : lucroLiquido > 0;
+
+  const tier: 'favoravel' | 'atencao' | 'prejuizo' =
+    lucroLiquido <= 0 ? 'prejuizo' : atingeMeta ? 'favoravel' : 'atencao';
+
+  return {
+    simulatedPrice,
+    descontoPct,
+    comissaoPct,
+    comissaoValor,
+    taxaFixa,
+    tarifaMl,
+    impostoValor,
+    frete,
+    gastosUnitario,
+    voceRecebeMl,
+    breakEvenPrice,
+    lucroLiquido,
+    margemPct,
+    atingeMeta,
+    tier,
+  };
+}
+
 export function extractMlPromotionPriceAndDiscount(params: {
   rawPromo: Record<string, unknown>;
   fallbackPrice: number;
@@ -11835,43 +12049,71 @@ export function extractMlPromotionPriceAndDiscount(params: {
 }): {
   originalPrice: number;
   dealPrice: number;
+  precoMin: number;
+  precoMax: number;
+  hasOfficialRange: boolean;
   descontoPct: number;
+  hasSuggestedPrice: boolean;
 } {
   const { rawPromo, fallbackPrice, fallbackOriginalPrice } = params;
-  const status = String(rawPromo.status || '').trim().toLowerCase();
+  const normStatus = normalizeMlPromotionStatus(rawPromo.status);
   const offersArr = Array.isArray(rawPromo.offers)
     ? (rawPromo.offers as Array<Record<string, unknown>>)
     : [];
-  const firstOffer = offersArr.find((o) => Number(o.new_price || o.price || o.deal_price) > 0) || offersArr[0] || {};
-  
+  const firstOffer = offersArr.at(0) || {};
+
   const originalPrice = Number(
     (
-      Number(rawPromo.original_price) ||
-      Number(firstOffer.original_price) ||
-      fallbackOriginalPrice ||
-      fallbackPrice ||
+      toPositiveFinitePrice(rawPromo.original_price) ||
+      toPositiveFinitePrice(firstOffer.original_price) ||
+      toPositiveFinitePrice(fallbackOriginalPrice) ||
+      toPositiveFinitePrice(fallbackPrice) ||
       0
     ).toFixed(2)
   );
 
+  const rawPrice = toPositiveFinitePrice(rawPromo.price);
+  const suggestedPrice = toPositiveFinitePrice(rawPromo.suggested_discounted_price);
+  const firstOfferNewPrice = toPositiveFinitePrice(firstOffer.new_price);
+
+  let precoMin = 0;
+  let precoMax = 0;
   let rawDealPrice = 0;
-  if (status === 'started' || status === 'active') {
-    rawDealPrice = Number(rawPromo.price) || Number(firstOffer.price) || Number(rawPromo.deal_price) || 0;
+  let hasSuggestedPrice = false;
+
+  if (normStatus === 'started') {
+    const activePrice =
+      rawPrice ||
+      toPositiveFinitePrice(firstOffer.price) ||
+      toPositiveFinitePrice(rawPromo.deal_price);
+    precoMin = activePrice;
+    precoMax = activePrice;
+    rawDealPrice = activePrice;
   } else {
-    rawDealPrice =
-      Number(rawPromo.suggested_discounted_price) ||
-      Number(firstOffer.new_price) ||
-      Number(rawPromo.price) ||
-      Number(firstOffer.price) ||
-      Number(rawPromo.min_discounted_price) ||
-      Number(rawPromo.deal_price) ||
+    // Faixa oficial para propostas elegíveis ('candidate'):
+    // Nunca inventa preços usando max_discount_percentage quando min/max/suggested vierem na API.
+    const minApi =
+      toPositiveFinitePrice(rawPromo.min_discounted_price) ||
+      toPositiveFinitePrice(firstOffer.min_price) ||
       0;
+    const maxApi =
+      toPositiveFinitePrice(rawPromo.max_discounted_price) ||
+      suggestedPrice ||
+      firstOfferNewPrice ||
+      rawPrice ||
+      0;
+    precoMax = maxApi || minApi;
+    precoMin = minApi && minApi <= precoMax ? minApi : precoMax;
+
+    // Preço inicial exibido: prioriza suggested_discounted_price -> offers.at(0)?.new_price -> precoMax -> price
+    rawDealPrice = suggestedPrice || firstOfferNewPrice || precoMax || rawPrice;
+    hasSuggestedPrice = Boolean(
+      suggestedPrice || firstOfferNewPrice || (minApi > 0 && maxApi > 0)
+    );
   }
 
-  const dealPrice =
-    rawDealPrice > 0
-      ? Number(rawDealPrice.toFixed(2))
-      : Number((fallbackPrice || 0).toFixed(2));
+  const dealPrice = rawDealPrice > 0 ? Number(rawDealPrice.toFixed(2)) : 0;
+  const hasOfficialRange = precoMin > 0 && precoMax > precoMin;
 
   const descontoPct =
     originalPrice > 0 && dealPrice > 0 && dealPrice < originalPrice
@@ -11881,7 +12123,11 @@ export function extractMlPromotionPriceAndDiscount(params: {
   return {
     originalPrice,
     dealPrice,
+    precoMin,
+    precoMax,
+    hasOfficialRange,
     descontoPct,
+    hasSuggestedPrice,
   };
 }
 
@@ -13966,12 +14212,14 @@ export function evaluateRealProfitWithOperationalExpenses(params: {
     : '15% (padrão)';
 
   if (
+    params.econ.tarifaIndisponivel ||
+    params.econ.freteIndisponivel ||
     params.econ.status_custo === 'Sem Custo' ||
     params.econ.lucro_liquido === null ||
     params.econ.custo_real === null
   ) {
     return {
-      custoReal: null,
+      custoReal: params.econ.custo_real ?? null,
       lucroAntesGastos: null,
       gastoOperacionalRateado: g,
       lucroLiquidoReal: null,
@@ -14927,6 +15175,7 @@ export interface ExtractedMlItemApiMetadata {
   catalogo: boolean;
   catalogProductId: string;
   freeShipping: boolean;
+  logisticType?: string;
   status: string;
 }
 
@@ -14948,14 +15197,25 @@ export function extractMlItemMetadataFromApiBody(
   const pics = Array.isArray(body.pictures)
     ? (body.pictures as Array<Record<string, unknown>>)
     : [];
-  const firstPic = pics.at(0)?.secure_url || pics.at(0)?.url || '';
+  const firstPicSecure = String(pics.at(0)?.secure_url || '').trim();
+  const firstPicUrl = String(pics.at(0)?.url || '').trim();
+  const thumbId = String(body.thumbnail_id || '').trim();
+  const variations = Array.isArray(body.variations)
+    ? (body.variations as Array<Record<string, unknown>>)
+    : [];
+  const firstVarPicId =
+    Array.isArray(variations[0]?.picture_ids) && variations[0].picture_ids[0]
+      ? String(variations[0].picture_ids[0]).trim()
+      : '';
+  const resolvedPicId = thumbId || firstVarPicId;
   const rawThumb = String(
-    firstPic ||
+    firstPicSecure ||
       body.secure_thumbnail ||
       body.thumbnail ||
-      ''
+      firstPicUrl ||
+      (resolvedPicId ? `https://http2.mlstatic.com/D_${resolvedPicId}-I.jpg` : '')
   ).trim();
-  const thumbnail = rawThumb.replace(/^http:\/\//i, 'https://');
+  const thumbnail = forceHttpsThumbnailUrl(rawThumb);
   const sellerSku = extractMlSellerSkuFromItemBody(body);
   const permalink = String(body.permalink || '').trim();
   const preco = Number(body.price) || 0;
@@ -14972,6 +15232,7 @@ export function extractMlItemMetadataFromApiBody(
       ? (body.shipping as Record<string, unknown>)
       : {};
   const freeShipping = Boolean(shippingObj.free_shipping);
+  const logisticType = String(shippingObj.logistic_type || '').trim().toLowerCase();
   const status = String(body.status || 'active').trim().toLowerCase();
 
   return {
@@ -14987,6 +15248,7 @@ export function extractMlItemMetadataFromApiBody(
     catalogo,
     catalogProductId,
     freeShipping,
+    logisticType,
     status,
   };
 }
@@ -15037,11 +15299,12 @@ export function getMlListingTypeBadgeInfo(
 }
 
 export interface ParsedMlListingPriceFee {
-  source: 'listing_prices' | 'fallback';
+  source: 'user_listing_prices' | 'listing_prices' | 'fallback';
   saleFeeAmount: number;
   comissaoPct: number;
   taxaFixa: number;
   listingTypeId: string;
+  tarifaIndisponivel?: boolean;
 }
 
 export function parseMlListingPriceFee(params: {
@@ -15049,6 +15312,7 @@ export function parseMlListingPriceFee(params: {
   price: number;
   listingTypeId?: string;
   catalogListing?: boolean;
+  officialSource?: 'user_listing_prices' | 'listing_prices';
 }): ParsedMlListingPriceFee {
   const price = Math.max(0, Number(params.price) || 0);
   const targetType = String(params.listingTypeId || '').trim().toLowerCase();
@@ -15070,30 +15334,61 @@ export function parseMlListingPriceFee(params: {
       ? (matchedEntry.sale_fee_details as Record<string, unknown>)
       : {};
   const rawSaleFee = Number(matchedEntry.sale_fee_amount);
+  const rawGross = Number(details.gross_amount);
   const rawPct = Number(details.percentage_fee);
   const rawFixed = Number(details.fixed_fee);
 
-  const percentageFee = Number.isFinite(rawPct) && rawPct >= 0 ? rawPct : (targetType === 'gold_pro' ? 17 : params.catalogListing ? 14 : 12);
-  
-  let calculatedFixed = 0;
-  if (price > 0 && price < 79) {
-    if (price < 29) calculatedFixed = 6.25;
-    else if (price < 50) calculatedFixed = 6.50;
-    else calculatedFixed = 6.75;
-  }
-  const fixedFee = Number.isFinite(rawFixed) && rawFixed > 0 ? rawFixed : calculatedFixed;
+  const hasValidRawSaleFee = Number.isFinite(rawSaleFee) && rawSaleFee > 0;
+  const hasValidRawGross = Number.isFinite(rawGross) && rawGross > 0;
+  const hasValidRawPct = Number.isFinite(rawPct) && rawPct > 0;
+  const hasValidRawFixed = Number.isFinite(rawFixed) && rawFixed > 0;
 
+  const hasOfficialSource = hasValidRawSaleFee || hasValidRawGross || hasValidRawPct;
+  const resolvedListingTypeId = String(
+    matchedEntry.listing_type_id || targetType || 'gold_special'
+  ).trim();
+
+  if (!hasOfficialSource) {
+    return {
+      source: 'fallback',
+      saleFeeAmount: 0,
+      comissaoPct: 0,
+      taxaFixa: 0,
+      listingTypeId: resolvedListingTypeId,
+      tarifaIndisponivel: true,
+    };
+  }
+
+  const officialBaseTotal = hasValidRawSaleFee
+    ? rawSaleFee
+    : hasValidRawGross
+      ? rawGross
+      : 0;
+
+  const rawFixedExtracted = hasValidRawFixed
+    ? Number(rawFixed.toFixed(2))
+    : hasValidRawSaleFee && hasValidRawPct && price > 0
+      ? Math.max(0, Number((rawSaleFee - (price * rawPct) / 100).toFixed(2)))
+      : 0;
+  const fixedFeeFromApi =
+    Number.isFinite(rawFixedExtracted) && rawFixedExtracted > 0 ? rawFixedExtracted : 0;
+  const percentageFee = hasValidRawPct
+    ? Number(rawPct.toFixed(2))
+    : officialBaseTotal > 0 && price > 0
+      ? Number(((Math.max(0, officialBaseTotal - fixedFeeFromApi) / price) * 100).toFixed(2))
+      : 0;
+
+  // Mantém exclusivamente a comissão percentual oficial em listing_prices
+  // para não somar a taxa fixa duas vezes quando o custo operacional vem da API de shipping.
   const comissaoValor = Number(((price * percentageFee) / 100).toFixed(2));
-  const taxaFixa = Number((fixedFee || 0).toFixed(2));
-  const rawTotalFromApi = Number.isFinite(rawSaleFee) && rawSaleFee > 0 ? rawSaleFee : 0;
-  const tarifaTotal = Number(Math.max(rawTotalFromApi, comissaoValor + taxaFixa).toFixed(2));
 
   return {
-    source: rawTotalFromApi > 0 ? 'listing_prices' : 'fallback',
-    saleFeeAmount: tarifaTotal,
+    source: params.officialSource || 'listing_prices',
+    saleFeeAmount: comissaoValor,
     comissaoPct: percentageFee,
-    taxaFixa,
-    listingTypeId: String(matchedEntry.listing_type_id || targetType || 'gold_special').trim(),
+    taxaFixa: 0,
+    listingTypeId: resolvedListingTypeId,
+    tarifaIndisponivel: false,
   };
 }
 
@@ -15106,14 +15401,8 @@ export interface ParsedMlSellerShippingCost {
 export function parseMlOfficialSellerShippingCost(params: {
   apiJson: unknown;
   freeShipping?: boolean;
+  price?: number;
 }): ParsedMlSellerShippingCost {
-  if (params.freeShipping === false) {
-    return {
-      cost: 0,
-      source: 'buyer_pays',
-      freeShipping: false,
-    };
-  }
   const root =
     params.apiJson && typeof params.apiJson === 'object'
       ? (params.apiJson as Record<string, unknown>)
@@ -15126,12 +15415,43 @@ export function parseMlOfficialSellerShippingCost(params: {
     coverage?.all_country && typeof coverage.all_country === 'object'
       ? (coverage.all_country as Record<string, unknown>)
       : null;
-  const rawListCost = allCountry ? Number(allCountry.list_cost) : Number.NaN;
-  if (Number.isFinite(rawListCost) && rawListCost >= 0) {
+  const optionsArr = Array.isArray(root?.options)
+    ? (root.options as Array<Record<string, unknown>>)
+    : [];
+  const firstOption = optionsArr.at(0) ?? null;
+
+  const rawCoverageListCost = allCountry ? Number(allCountry.list_cost) : Number.NaN;
+  const rawOptionListCost = firstOption ? Number(firstOption.list_cost) : Number.NaN;
+
+  // Lê o custo real cobrado do vendedor direto da API de shipping (list_cost),
+  // mesmo quando free_shipping === false e price < 79 (ex.: R$ 6,85 / R$ 7,90 / R$ 8,75).
+  const apiListCost = Number.isFinite(rawCoverageListCost) && rawCoverageListCost >= 0
+    ? rawCoverageListCost
+    : Number.isFinite(rawOptionListCost) && rawOptionListCost >= 0
+      ? rawOptionListCost
+      : Number.NaN;
+
+  if (Number.isFinite(apiListCost) && apiListCost >= 0) {
+    const rounded = Number(apiListCost.toFixed(2));
+    if (rounded === 0 && params.freeShipping === false) {
+      return {
+        cost: 0,
+        source: 'buyer_pays',
+        freeShipping: false,
+      };
+    }
     return {
-      cost: Number(rawListCost.toFixed(2)),
+      cost: rounded,
       source: 'shipping_options_free',
-      freeShipping: true,
+      freeShipping: Boolean(params.freeShipping),
+    };
+  }
+
+  if (params.freeShipping === false) {
+    return {
+      cost: 0,
+      source: 'buyer_pays',
+      freeShipping: false,
     };
   }
   return {
@@ -15149,8 +15469,13 @@ export interface ParsedStrictOfficialMlPromotion {
   promocaoTipo: string;
   originalPrice: number;
   dealPrice: number;
+  precoMin: number;
+  precoMax: number;
+  hasOfficialRange: boolean;
   descontoPct: number;
   dedupeCampaignKey: string;
+  hasSuggestedPrice?: boolean;
+  netProceeds?: number | null;
 }
 
 export function parseStrictOfficialMlPromotionEntry(params: {
@@ -15212,38 +15537,63 @@ export function parseStrictOfficialMlPromotionEntry(params: {
   const offersArr = Array.isArray(rawPromo.offers)
     ? (rawPromo.offers as Array<Record<string, unknown>>)
     : [];
-  const firstOffer = offersArr[0] || {};
+  const firstOffer = offersArr.at(0) ?? null;
 
-  const hasExplicitDealPrice =
-    Number(rawPromo.price) > 0 ||
-    Number(rawPromo.new_price) > 0 ||
-    Number(firstOffer.new_price) > 0 ||
-    Number(firstOffer.price) > 0 ||
-    Number(rawPromo.suggested_discounted_price) > 0 ||
-    Number(rawPromo.min_discounted_price) > 0 ||
-    Number(rawPromo.deal_price) > 0;
-  const hasExplicitDiscountPct =
-    Number(rawPromo.discount_percentage) > 0 ||
-    Number(firstOffer.discount_percentage) > 0;
+  const originalPrice = Number(
+    (
+      toPositiveFinitePrice(rawPromo.original_price) ||
+      toPositiveFinitePrice(firstOffer?.original_price) ||
+      toPositiveFinitePrice(params.fallbackOriginalPrice) ||
+      toPositiveFinitePrice(params.fallbackPrice) ||
+      0
+    ).toFixed(2)
+  );
 
-  if (!hasExplicitDealPrice && !hasExplicitDiscountPct) {
+  const precoMinApi = Number(rawPromo.min_discounted_price ?? firstOffer?.min_price ?? 0);
+  const precoMaxApi = Number(rawPromo.max_discounted_price ?? firstOffer?.max_price ?? 0);
+  const precoEfetivoApi =
+    toPositiveFinitePrice(rawPromo.price) ||
+    toPositiveFinitePrice(rawPromo.effective_price) ||
+    toPositiveFinitePrice(rawPromo.max_discounted_price) ||
+    toPositiveFinitePrice(rawPromo.suggested_discounted_price) ||
+    toPositiveFinitePrice(firstOffer?.new_price) ||
+    toPositiveFinitePrice(firstOffer?.suggested_discounted_price) ||
+    0;
+
+  const precoFinal = precoEfetivoApi > 0 ? Number(precoEfetivoApi.toFixed(2)) : 0;
+
+  if (precoFinal <= 0) {
+    return null;
+  }
+  if (originalPrice > 0 && precoFinal > originalPrice) {
     return null;
   }
 
-  const priced = extractMlPromotionPriceAndDiscount({
-    rawPromo,
-    fallbackPrice: Number(params.fallbackPrice) || 0,
-    fallbackOriginalPrice: Number(params.fallbackOriginalPrice) || 0,
-  });
+  const sliderMinRaw =
+    precoMinApi > 0 ? Math.min(precoMinApi, precoFinal) : precoFinal;
+  const sliderMaxRaw =
+    precoMaxApi > 0 ? Math.max(precoMaxApi, precoFinal) : precoFinal;
+  const sliderMin = Number(sliderMinRaw.toFixed(2));
+  const sliderMax = Number(sliderMaxRaw.toFixed(2));
+  const hasOfficialRange = sliderMin > 0 && sliderMax > sliderMin;
 
-  if (priced.dealPrice <= 0) {
-    return null;
-  }
-  if (priced.originalPrice > 0 && priced.dealPrice > priced.originalPrice) {
-    return null;
-  }
+  const descontoPct =
+    originalPrice > 0 && precoFinal > 0 && precoFinal < originalPrice
+      ? Number((((originalPrice - precoFinal) / originalPrice) * 100).toFixed(1))
+      : 0;
 
   const dedupeCampaignKey = (promocaoId || explicitCampaignName).toLowerCase();
+
+  const rawNetProceeds =
+    toPositiveFinitePrice(rawPromo.net_proceeds) ||
+    toPositiveFinitePrice(rawPromo.seller_receive_amount) ||
+    toPositiveFinitePrice(firstOffer?.net_proceeds) ||
+    toPositiveFinitePrice(firstOffer?.seller_receive_amount) ||
+    0;
+  const netProceeds =
+    rawNetProceeds > 0 && rawNetProceeds < precoFinal
+      ? Number(rawNetProceeds.toFixed(2))
+      : null;
 
   return {
     status: normStatus,
@@ -15251,10 +15601,15 @@ export function parseStrictOfficialMlPromotionEntry(params: {
     promocaoId,
     promocaoNome,
     promocaoTipo,
-    originalPrice: priced.originalPrice,
-    dealPrice: priced.dealPrice,
-    descontoPct: priced.descontoPct,
+    originalPrice,
+    dealPrice: precoFinal,
+    precoMin: sliderMin,
+    precoMax: sliderMax,
+    hasOfficialRange,
+    descontoPct,
     dedupeCampaignKey,
+    hasSuggestedPrice: precoEfetivoApi > 0 || (precoMinApi > 0 && precoMaxApi > 0),
+    netProceeds,
   };
 }
 
@@ -15300,6 +15655,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     catalogo?: boolean;
     catalogProductId?: string;
     freeShipping?: boolean;
+    logisticType?: string;
     status?: string;
     faturamento30d?: number;
     unidades30d?: number;
@@ -15319,6 +15675,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
   catalogo: boolean;
   catalogProductId: string;
   freeShipping: boolean | undefined;
+  logisticType: string;
   status: string;
   faturamento30d: number;
   unidades30d: number;
@@ -15404,6 +15761,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
         : typeof prev.freeShipping === 'boolean'
           ? prev.freeShipping
           : undefined,
+    logisticType: String(api.logisticType || prev.logisticType || '').trim().toLowerCase(),
     status: String(api.status || prev.status || 'active').trim().toLowerCase(),
     faturamento30d: Math.max(0, Number(prev.faturamento30d) || 0),
     unidades30d: Math.max(0, Number(prev.unidades30d) || 0),

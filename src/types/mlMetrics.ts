@@ -235,9 +235,17 @@ export interface MlPromocaoRealItem {
   deal_price: number;
   desconto_pct: number;
   preco_atual: number;
+  precoMin?: number;
+  precoMax?: number;
+  lucroMin?: number | null;
+  lucroMax?: number | null;
+  margemMin?: number | null;
+  margemMax?: number | null;
+  hasOfficialRange?: boolean;
   tarifa_ml: number;
   frete: number;
   imposto_valor: number;
+  impostoPct?: number;
   custo_real: number | null;
   gastos?: number;
   gasto_operacional_rateado?: number;
@@ -257,7 +265,17 @@ export interface MlPromocaoRealItem {
   mappedSku?: string;
   comissaoPct?: number;
   taxaFixa?: number;
-  tarifaFonte?: 'listing_prices' | 'fallback';
+  tarifaFonte?:
+    | 'promotion_net_proceeds'
+    | 'order_sale_fee'
+    | 'user_listing_prices'
+    | 'listing_prices'
+    | 'fallback';
+  tarifaIndisponivel?: boolean;
+  freteIndisponivel?: boolean;
+  voceRecebeMl?: number | null;
+  netProceeds?: number | null;
+  logisticType?: string;
   freteFonte?: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
   freeShipping?: boolean;
   fonte_promocao?: 'seller_promotions' | 'vitrine_original_price';

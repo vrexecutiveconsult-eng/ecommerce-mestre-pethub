@@ -401,6 +401,14 @@ export function InventoryProfitView({
       }
     >();
 
+    const listingById = new Map<string, MonitoredListing>();
+    const listingBySku = new Map<string, MonitoredListing>();
+    for (const l of listings) {
+      if (l.id) listingById.set(l.id.toUpperCase(), l);
+      const lSku = l.sellerSku?.trim().toLowerCase();
+      if (lSku && !listingBySku.has(lSku)) listingBySku.set(lSku, l);
+    }
+
     for (const row of insights) {
       const { item } = row;
       const mlbIdFromUrl = extractMlbIdFromText(row.matchedListingUrl || '');
@@ -411,13 +419,9 @@ export function InventoryProfitView({
         (mlbUpper ? mlStockLookup.get(mlbUpper) : undefined) ||
         (skuKey ? mlStockLookup.get(skuKey) : undefined);
 
-      const matchingListing = listings.find((l) => {
-        if (mlbUpper && l.id.toUpperCase() === mlbUpper) return true;
-        if (skuKey && l.sellerSku && l.sellerSku.trim().toLowerCase() === skuKey) {
-          return true;
-        }
-        return false;
-      });
+      const matchingListing =
+        (mlbUpper ? listingById.get(mlbUpper) : undefined) ||
+        (skuKey ? listingBySku.get(skuKey) : undefined);
 
       const realItem =
         (mlbUpper ? realItemLookup.byId.get(mlbUpper) : undefined) ||

@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
+  Copy,
   Flame,
   Loader2,
   Pencil,
@@ -16,6 +18,7 @@ import {
   groupPromotionsByMlbId,
   groupPromotionsByModality,
   resolveRealListingDisplayTitle,
+  simulatePromoPriceMetrics,
 } from '../utils/ecommerceLogic';
 import { DataOriginBadge } from './DataOriginBadge';
 import type {
@@ -67,6 +70,10 @@ function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
     return clean.startsWith('http://') ? `https://${clean.slice(7)}` : clean;
   }, [src]);
 
+  useEffect(() => {
+    setHasError(false);
+  }, [safeSrc]);
+
   const fallbackInitials = useMemo(() => {
     const words = String(alt || 'ML')
       .trim()
@@ -95,8 +102,238 @@ function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
-      className="w-12 h-12 rounded-lg object-cover border border-white/10"
+      className="h-12 w-12 shrink-0 rounded-lg border border-white/10 bg-slate-950 object-cover"
     />
+  );
+}
+
+interface ProfitBreakdownTooltipProps {
+  precoPromocao: number;
+  comissaoValor: number;
+  comissaoPct: number;
+  taxaFixa: number;
+  frete: number;
+  voceRecebeMl: number;
+  impostoValor: number;
+  custoReal: number;
+  gastosUnitario: number;
+  breakEvenPrice: number | null;
+  lucroLiquido: number;
+  margemPct: number;
+  tier: 'favoravel' | 'atencao' | 'prejuizo' | 'sem_custo' | 'indisponivel';
+}
+
+function ProfitBreakdownTooltip({
+  precoPromocao,
+  comissaoValor,
+  comissaoPct,
+  taxaFixa,
+  frete,
+  voceRecebeMl,
+  impostoValor,
+  custoReal,
+  gastosUnitario,
+  breakEvenPrice,
+  lucroLiquido,
+  margemPct,
+  tier,
+}: ProfitBreakdownTooltipProps) {
+  const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; placeAbove: boolean } | null>(
+    null
+  );
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  const updatePosition = () => {
+    const el = btnRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const tooltipWidth = 300;
+    const estimatedHeight = 250;
+    const placeAbove =
+      rect.bottom + estimatedHeight > window.innerHeight - 12 &&
+      rect.top > estimatedHeight;
+    const rawLeft = rect.right - tooltipWidth;
+    const left = Math.max(12, Math.min(rawLeft, window.innerWidth - tooltipWidth - 12));
+    const top = placeAbove ? Math.max(12, rect.top - 8) : rect.bottom + 8;
+    setCoords({ top, left, placeAbove });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const handleScrollOrResize = () => updatePosition();
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        btnRef.current?.contains(target) ||
+        panelRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setPinned(false);
+      setOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinned(false);
+        setOpen(false);
+      }
+    };
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  const lucroColor =
+    tier === 'favoravel'
+      ? 'text-emerald-400'
+      : tier === 'atencao'
+        ? 'text-amber-300'
+        : 'text-rose-400';
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label="Ver memória de cálculo do lucro"
+        aria-expanded={open}
+        onMouseEnter={() => {
+          updatePosition();
+          setOpen(true);
+        }}
+        onMouseLeave={() => {
+          if (!pinned) setOpen(false);
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          updatePosition();
+          if (pinned) {
+            setPinned(false);
+            setOpen(false);
+          } else {
+            setPinned(true);
+            setOpen(true);
+          }
+        }}
+        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-extrabold leading-none transition focus:outline-none focus:ring-2 focus:ring-sky-400/60 ${
+          open
+            ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+            : 'border-slate-500/70 bg-slate-800/90 text-slate-300 hover:border-sky-400 hover:text-sky-200'
+        }`}
+      >
+        !
+      </button>
+
+      {open &&
+        coords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={panelRef}
+            role="tooltip"
+            onMouseEnter={() => setOpen(true)}
+            onMouseLeave={() => {
+              if (!pinned) setOpen(false);
+            }}
+            style={{
+              position: 'fixed',
+              top: coords.top,
+              left: coords.left,
+              width: 300,
+              transform: coords.placeAbove ? 'translateY(-100%)' : 'none',
+            }}
+            className="z-[9999] rounded-xl border border-slate-600/80 bg-slate-950/98 p-3 text-left font-sans text-[11px] text-slate-200 shadow-2xl shadow-black/60 backdrop-blur-md"
+          >
+            <div className="mb-2 flex items-center justify-between border-b border-slate-700/80 pb-1.5">
+              <span className="font-bold text-slate-100">Memória de Cálculo do Lucro</span>
+              {pinned && (
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => {
+                    setPinned(false);
+                    setOpen(false);
+                  }}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="font-tabular space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-300">Preço na Promoção:</span>
+                <span className="font-semibold text-amber-300">{formatBrl(precoPromocao)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-400">
+                  (-) Comissão ML ({comissaoPct.toFixed(1)}%):
+                </span>
+                <span className="text-rose-300">- {formatBrl(comissaoValor)}</span>
+              </div>
+              {taxaFixa > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-sans text-slate-400">(-) Taxa Fixa ML:</span>
+                  <span className="text-rose-300">- {formatBrl(taxaFixa)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-400">
+                  (-) {precoPromocao < 79 && frete > 0 ? 'Custo Fixo / Shipping API:' : 'Frete Oficial ML (API):'}
+                </span>
+                <span className="text-rose-300">- {formatBrl(frete)}</span>
+              </div>
+              <div className="my-1 flex items-center justify-between gap-2 border-y border-slate-700/70 py-1">
+                <span className="font-sans font-semibold text-sky-300">
+                  (=) Você recebe no ML:
+                </span>
+                <span className="font-bold text-sky-300">{formatBrl(voceRecebeMl)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-400">(-) Imposto cadastrado:</span>
+                <span className="text-rose-300">- {formatBrl(impostoValor)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-400">(-) Custo do Produto (UpSeller):</span>
+                <span className="text-rose-300">- {formatBrl(custoReal)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-400">
+                  (-) Gastos Operacionais rateados:
+                </span>
+                <span className="text-rose-300">- {formatBrl(gastosUnitario)}</span>
+              </div>
+              {breakEvenPrice !== null && (
+                <div className="flex items-center justify-between gap-2 border-t border-slate-700/60 pt-1">
+                  <span className="font-sans text-slate-300">Preço-Piso (Break-Even):</span>
+                  <span className="font-semibold text-amber-300">{formatBrl(breakEvenPrice)}</span>
+                </div>
+              )}
+              <div className="mt-1 flex items-center justify-between gap-2 border-t border-slate-600/80 pt-1.5">
+                <span className="font-sans font-bold text-slate-100">
+                  (=) Lucro Líquido Final:
+                </span>
+                <span className={`font-bold ${lucroColor}`}>
+                  {formatBrl(lucroLiquido)} ({margemPct.toFixed(1)}%)
+                </span>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
   );
 }
 
@@ -129,6 +366,21 @@ export function PromotionsView({
   const [selectedVariantByCardKey, setSelectedVariantByCardKey] = useState<
     Record<string, string>
   >({});
+  const [simulatedPriceByOptKey, setSimulatedPriceByOptKey] = useState<
+    Record<string, number>
+  >({});
+  const [copiedPriceKey, setCopiedPriceKey] = useState<string | null>(null);
+
+  const handleCopySimulatedPrice = (simKey: string, price: number) => {
+    const formatted = price.toFixed(2).replace('.', ',');
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(formatted).catch(() => {});
+    }
+    setCopiedPriceKey(simKey);
+    window.setTimeout(() => {
+      setCopiedPriceKey((curr) => (curr === simKey ? null : curr));
+    }, 1800);
+  };
 
   const groupedPromos: MlGroupedPromotionItem[] = useMemo(() => {
     if (promosData?.promocoesAgrupadas && promosData.promocoesAgrupadas.length > 0) {
@@ -466,6 +718,212 @@ export function PromotionsView({
                     );
                     const isStarted = activeOption.status === 'started';
                     const activeKey = getCampaignOptionKey(activeOption);
+                    const simKey = `${rowKey}::${activeKey}`;
+
+                    const precoMin =
+                      Number(activeOption.precoMin ?? activeOption.deal_price) || 0;
+                    const precoMax =
+                      Number(activeOption.precoMax ?? activeOption.deal_price) || 0;
+                    const hasRange = precoMin > 0 && precoMax > precoMin;
+
+                    const inferredImpostoPct =
+                      typeof activeOption.impostoPct === 'number' &&
+                      activeOption.impostoPct >= 0
+                        ? activeOption.impostoPct
+                        : activeOption.deal_price > 0 && activeOption.imposto_valor > 0
+                          ? (activeOption.imposto_valor / activeOption.deal_price) * 100
+                          : 0;
+
+                    const effectiveSimPrice = hasRange
+                      ? Math.min(
+                          precoMax,
+                          Math.max(
+                            precoMin,
+                            simulatedPriceByOptKey[simKey] ?? precoMax
+                          )
+                        )
+                      : activeOption.deal_price;
+
+                    const isTarifaIndisponivel = Boolean(
+                      activeOption.tarifaIndisponivel ||
+                        activeOption.tarifaFonte === 'fallback'
+                    );
+                    const isFreteIndisponivel = Boolean(
+                      activeOption.freteIndisponivel ||
+                        activeOption.freteFonte === 'unavailable'
+                    );
+                    const isDadosMlIndisponiveis =
+                      isTarifaIndisponivel || isFreteIndisponivel;
+
+                    const liveSim = hasRange
+                      ? simulatePromoPriceMetrics({
+                          simulatedPrice: effectiveSimPrice,
+                          originalPrice: activeOption.original_price,
+                          custoReal:
+                            activeOption.status_custo === 'Com Custo'
+                              ? activeOption.custo_real
+                              : null,
+                          comissaoPct: activeOption.comissaoPct ?? 0,
+                          frete: activeOption.frete,
+                          impostoPct: inferredImpostoPct,
+                          gastosUnitario: activeOption.gastos ?? 0,
+                          taxaFixaOverride: activeOption.taxaFixa ?? null,
+                          baseDealPrice: activeOption.deal_price,
+                          baseTarifaMl: activeOption.tarifa_ml,
+                          tarifaIndisponivel: isTarifaIndisponivel,
+                          freteIndisponivel: isFreteIndisponivel,
+                          profitTarget: promosData?.metaLucro ?? null,
+                        })
+                      : null;
+
+                    const minRangeSim = hasRange
+                      ? simulatePromoPriceMetrics({
+                          simulatedPrice: precoMin,
+                          originalPrice: activeOption.original_price,
+                          custoReal:
+                            activeOption.status_custo === 'Com Custo'
+                              ? activeOption.custo_real
+                              : null,
+                          comissaoPct: activeOption.comissaoPct ?? 0,
+                          frete: activeOption.frete,
+                          impostoPct: inferredImpostoPct,
+                          gastosUnitario: activeOption.gastos ?? 0,
+                          taxaFixaOverride: activeOption.taxaFixa ?? null,
+                          baseDealPrice: activeOption.deal_price,
+                          baseTarifaMl: activeOption.tarifa_ml,
+                          tarifaIndisponivel: isTarifaIndisponivel,
+                          freteIndisponivel: isFreteIndisponivel,
+                          profitTarget: promosData?.metaLucro ?? null,
+                        })
+                      : null;
+
+                    const maxRangeSim = hasRange
+                      ? simulatePromoPriceMetrics({
+                          simulatedPrice: precoMax,
+                          originalPrice: activeOption.original_price,
+                          custoReal:
+                            activeOption.status_custo === 'Com Custo'
+                              ? activeOption.custo_real
+                              : null,
+                          comissaoPct: activeOption.comissaoPct ?? 0,
+                          frete: activeOption.frete,
+                          impostoPct: inferredImpostoPct,
+                          gastosUnitario: activeOption.gastos ?? 0,
+                          taxaFixaOverride: activeOption.taxaFixa ?? null,
+                          baseDealPrice: activeOption.deal_price,
+                          baseTarifaMl: activeOption.tarifa_ml,
+                          tarifaIndisponivel: isTarifaIndisponivel,
+                          freteIndisponivel: isFreteIndisponivel,
+                          profitTarget: promosData?.metaLucro ?? null,
+                        })
+                      : null;
+
+                    const displayDealPrice = liveSim
+                      ? liveSim.simulatedPrice
+                      : activeOption.deal_price;
+                    const displayDescontoPct = liveSim
+                      ? liveSim.descontoPct
+                      : activeOption.desconto_pct;
+                    const displayTarifaMl = liveSim
+                      ? liveSim.tarifaMl
+                      : activeOption.tarifa_ml;
+                    const displayComissaoPct = liveSim
+                      ? liveSim.comissaoPct
+                      : activeOption.comissaoPct ?? 0;
+                    const displayTaxaFixa = liveSim
+                      ? liveSim.taxaFixa
+                      : activeOption.taxaFixa ?? 0;
+                    const displayComissaoValor = liveSim
+                      ? liveSim.comissaoValor
+                      : Math.max(
+                          0,
+                          Number((displayTarifaMl - displayTaxaFixa).toFixed(2))
+                        );
+                    const custoShippingApi = activeOption.frete;
+                    const displayVoceRecebeMl = !isDadosMlIndisponiveis
+                      ? Number(
+                          (
+                            displayDealPrice -
+                            displayComissaoValor -
+                            displayTaxaFixa -
+                            custoShippingApi
+                          ).toFixed(2)
+                        )
+                      : null;
+                    const displayImpostoValor = liveSim
+                      ? liveSim.impostoValor
+                      : activeOption.imposto_valor;
+                    const breakEvenDenom =
+                      1 - (displayComissaoPct + inferredImpostoPct) / 100;
+                    const displayBreakEvenPrice =
+                      liveSim && typeof liveSim.breakEvenPrice === 'number'
+                        ? liveSim.breakEvenPrice
+                        : activeOption.status_custo === 'Com Custo' &&
+                            activeOption.custo_real !== null &&
+                            activeOption.custo_real > 0 &&
+                            !isDadosMlIndisponiveis &&
+                            breakEvenDenom > 0
+                          ? Number(
+                              (
+                                (activeOption.custo_real +
+                                  custoShippingApi +
+                                  displayTaxaFixa +
+                                  (activeOption.gastos ?? 0)) /
+                                breakEvenDenom
+                              ).toFixed(2)
+                            )
+                          : null;
+                    const displayLucroLiquido = isDadosMlIndisponiveis
+                      ? null
+                      : liveSim
+                        ? liveSim.lucroLiquido
+                        : activeOption.lucro_liquido;
+                    const displayMargemPct = isDadosMlIndisponiveis
+                      ? null
+                      : liveSim
+                        ? liveSim.margemPct
+                        : activeOption.margem_real;
+                    const displayEmPrejuizo = isDadosMlIndisponiveis
+                      ? false
+                      : liveSim
+                        ? liveSim.tier === 'prejuizo' || liveSim.tier === 'atencao'
+                        : Boolean(activeOption.em_prejuizo);
+                    const displayTier:
+                      | 'favoravel'
+                      | 'atencao'
+                      | 'prejuizo'
+                      | 'sem_custo'
+                      | 'indisponivel' = isDadosMlIndisponiveis
+                      ? 'indisponivel'
+                      : liveSim
+                        ? liveSim.tier
+                        : activeOption.status_custo === 'Sem Custo'
+                          ? 'sem_custo'
+                          : activeOption.lucro_liquido !== null &&
+                              activeOption.lucro_liquido <= 0
+                            ? 'prejuizo'
+                            : activeOption.em_prejuizo
+                              ? 'atencao'
+                              : 'favoravel';
+
+                    const rangeLucroMin = isDadosMlIndisponiveis
+                      ? null
+                      : typeof activeOption.lucroMin === 'number'
+                        ? activeOption.lucroMin
+                        : minRangeSim?.lucroLiquido ?? null;
+                    const rangeLucroMax = isDadosMlIndisponiveis
+                      ? null
+                      : typeof activeOption.lucroMax === 'number'
+                        ? activeOption.lucroMax
+                        : maxRangeSim?.lucroLiquido ?? null;
+                    const sliderAccentClass =
+                      displayTier === 'favoravel'
+                        ? 'accent-emerald-400'
+                        : displayTier === 'atencao' || displayTier === 'indisponivel'
+                          ? 'accent-amber-400'
+                          : displayTier === 'prejuizo'
+                            ? 'accent-rose-400'
+                            : 'accent-sky-400';
 
                     return (
                       <tr
@@ -566,6 +1024,134 @@ export function PromotionsView({
                                 </span>
                               </div>
 
+                              {hasRange && (
+                                <div
+                                  className="mt-1.5 space-y-2 rounded-xl border border-sky-500/25 bg-slate-950/75 p-2.5"
+                                  data-testid={`promo-slider-${group.itemId}`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                    <span className="font-semibold text-slate-200">
+                                      {activeOption.promocaoNome}:{' '}
+                                      <span className="font-tabular text-sky-300">
+                                        {formatBrl(precoMin)} a {formatBrl(precoMax)}
+                                      </span>
+                                      {activeOption.status_custo === 'Com Custo' &&
+                                        rangeLucroMin !== null &&
+                                        rangeLucroMax !== null && (
+                                          <>
+                                            <span className="mx-1 text-slate-500">•</span>
+                                            <span className="text-slate-400">Lucro:</span>{' '}
+                                            <span
+                                              className={`font-tabular font-bold ${
+                                                rangeLucroMax <= 0
+                                                  ? 'text-rose-400'
+                                                  : rangeLucroMin <= 0
+                                                    ? 'text-amber-300'
+                                                    : 'text-emerald-400'
+                                              }`}
+                                            >
+                                              {formatBrl(rangeLucroMin)} a{' '}
+                                              {formatBrl(rangeLucroMax)}
+                                            </span>
+                                          </>
+                                        )}
+                                    </span>
+                                    <span
+                                      className={`font-tabular rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                        displayTier === 'favoravel'
+                                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                          : displayTier === 'atencao'
+                                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                                            : displayTier === 'prejuizo'
+                                              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                              : 'border-slate-600 bg-slate-900 text-slate-300'
+                                      }`}
+                                    >
+                                      Simulado: {formatBrl(effectiveSimPrice)}
+                                    </span>
+                                  </div>
+
+                                  <input
+                                    type="range"
+                                    min={precoMin}
+                                    max={precoMax}
+                                    step={0.1}
+                                    value={effectiveSimPrice}
+                                    aria-label={`Simular preço promocional para ${displayTitle}`}
+                                    onChange={(e) => {
+                                      const nextVal = Number(e.target.value);
+                                      if (Number.isFinite(nextVal)) {
+                                        setSimulatedPriceByOptKey((prev) => ({
+                                          ...prev,
+                                          [simKey]: nextVal,
+                                        }));
+                                      }
+                                    }}
+                                    className={`h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 ${sliderAccentClass}`}
+                                  />
+
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSimulatedPriceByOptKey((prev) => ({
+                                            ...prev,
+                                            [simKey]: precoMin,
+                                          }))
+                                        }
+                                        className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                          Math.abs(effectiveSimPrice - precoMin) < 0.05
+                                            ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                                        }`}
+                                      >
+                                        Mínimo ({formatBrl(precoMin)})
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSimulatedPriceByOptKey((prev) => ({
+                                            ...prev,
+                                            [simKey]: precoMax,
+                                          }))
+                                        }
+                                        className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                          Math.abs(effectiveSimPrice - precoMax) < 0.05
+                                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                                        }`}
+                                      >
+                                        Máximo ({formatBrl(precoMax)})
+                                      </button>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCopySimulatedPrice(
+                                          simKey,
+                                          effectiveSimPrice
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                                    >
+                                      {copiedPriceKey === simKey ? (
+                                        <>
+                                          <Check className="h-3 w-3 text-emerald-300" />
+                                          <span className="text-emerald-300">Copiado!</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="h-3 w-3" />
+                                          Copiar Preço
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
                               {group.hasActiveCampaign && activeOption.status !== 'started' && (
                                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-200">
                                   <span>
@@ -603,13 +1189,22 @@ export function PromotionsView({
                                     {group.opcoesCampanha.map((opt) => {
                                       const optKey = getCampaignOptionKey(opt);
                                       const isSelected = optKey === activeKey;
+                                      const optIndisponivel = Boolean(
+                                        opt.tarifaIndisponivel ||
+                                          opt.tarifaFonte === 'fallback' ||
+                                          opt.freteIndisponivel ||
+                                          opt.freteFonte === 'unavailable'
+                                      );
                                       const optProfit =
-                                        opt.status_custo === 'Com Custo' &&
-                                        opt.lucro_liquido !== null
-                                          ? formatBrl(opt.lucro_liquido)
-                                          : 'Sem custo';
-                                      const optProfitTone =
                                         opt.status_custo !== 'Com Custo'
+                                          ? 'Sem Custo'
+                                          : optIndisponivel
+                                            ? 'Aguardando API ML'
+                                            : opt.lucro_liquido !== null
+                                              ? formatBrl(opt.lucro_liquido)
+                                              : 'Sem Custo';
+                                      const optProfitTone =
+                                        opt.status_custo !== 'Com Custo' || optIndisponivel
                                           ? 'text-amber-300'
                                           : (opt.lucro_liquido ?? 0) > 0 && !opt.em_prejuizo
                                             ? 'text-emerald-300'
@@ -645,12 +1240,16 @@ export function PromotionsView({
                                               Ativa
                                             </span>
                                           )}
+                                          <span className="text-slate-500">•</span>
                                           <span className="font-semibold text-amber-300">
-                                            -{opt.desconto_pct.toFixed(1)}%
+                                            {formatBrl(opt.deal_price)}
                                           </span>
-                                          <span className="text-slate-400">·</span>
                                           <span className={`font-bold ${optProfitTone}`}>
-                                            {optProfit}
+                                            {opt.status_custo === 'Com Custo' &&
+                                            !optIndisponivel &&
+                                            opt.lucro_liquido !== null
+                                              ? `(Lucro ${optProfit})`
+                                              : `(${optProfit})`}
                                           </span>
                                         </button>
                                       );
@@ -667,38 +1266,70 @@ export function PromotionsView({
                             {formatBrl(activeOption.original_price)}
                           </div>
                           <div className="text-sm font-bold text-amber-300">
-                            {formatBrl(activeOption.deal_price)}
+                            {formatBrl(displayDealPrice)}
                           </div>
-                          {activeOption.desconto_pct > 0 && (
+                          {displayDescontoPct > 0 && (
                             <span className="text-[10px] font-semibold text-emerald-300">
-                              -{activeOption.desconto_pct.toFixed(1)}% OFF
+                              -{displayDescontoPct.toFixed(1)}% OFF
                             </span>
+                          )}
+                          {hasRange && (
+                            <div className="mt-0.5 text-[10px] text-sky-300/90">
+                              Faixa: {formatBrl(precoMin)}–{formatBrl(precoMax)}
+                            </div>
                           )}
                         </td>
 
                         <td className="px-3 py-3.5 text-right whitespace-nowrap text-slate-300">
-                          <div className="font-medium text-slate-200">
-                            Tarifa ML: {formatBrl(activeOption.tarifa_ml)}
-                          </div>
-                          {typeof activeOption.comissaoPct === 'number' &&
-                            activeOption.comissaoPct > 0 && (
-                              <div className="text-[10px] text-slate-400">
-                                Comissão {activeOption.comissaoPct.toFixed(1)}% + Taxa Fixa{' '}
-                                {formatBrl(activeOption.taxaFixa ?? 0)}
+                          {isTarifaIndisponivel ? (
+                            <div className="font-sans text-[11px] font-medium text-amber-300">
+                              Comissão ML: Aguardando retorno da API ML
+                            </div>
+                          ) : displayTaxaFixa > 0 ? (
+                            <>
+                              <div className="font-medium text-slate-200">
+                                Tarifa ML: {formatBrl(displayTarifaMl)}
                               </div>
-                            )}
-                          <div className="text-[11px] text-slate-300">
-                            Frete Oficial ML: {formatBrl(activeOption.frete)}
-                            {activeOption.frete === 0 &&
-                              (activeOption.freteFonte === 'buyer_pays' ||
-                                activeOption.freeShipping === false) && (
-                                <span className="ml-1 text-[10px] text-slate-400">
-                                  (Comprador)
-                                </span>
-                              )}
-                          </div>
-                          <div className="text-[10px] text-slate-400">
-                            Imposto: {formatBrl(activeOption.imposto_valor)}
+                              <div className="text-[10px] text-slate-400">
+                                Comissão {displayComissaoPct.toFixed(1)}% ({formatBrl(displayComissaoValor)}) + Taxa Fixa{' '}
+                                {formatBrl(displayTaxaFixa)}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="font-medium text-slate-200">
+                              Comissão ML ({displayComissaoPct.toFixed(1)}%): {formatBrl(displayComissaoValor)}
+                            </div>
+                          )}
+                          {isFreteIndisponivel ? (
+                            <div className="font-sans text-[11px] font-medium text-amber-300">
+                              Frete Oficial ML: Aguardando retorno da API ML
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-300">
+                              {displayDealPrice < 79 && custoShippingApi > 0
+                                ? 'Custo Fixo / Shipping API: '
+                                : 'Frete Oficial ML: '}
+                              {formatBrl(custoShippingApi)}
+                              {custoShippingApi === 0 &&
+                                (activeOption.freteFonte === 'buyer_pays' ||
+                                  activeOption.freeShipping === false) && (
+                                  <span className="ml-1 text-[10px] text-slate-400">
+                                    (Comprador)
+                                  </span>
+                                )}
+                            </div>
+                          )}
+                          {isDadosMlIndisponiveis || displayVoceRecebeMl === null ? (
+                            <div className="mt-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-amber-200">
+                              Você recebe (ML): Aguardando retorno da API ML
+                            </div>
+                          ) : (
+                            <div className="mt-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                              Você recebe (ML): {formatBrl(displayVoceRecebeMl)}
+                            </div>
+                          )}
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            Imposto: {formatBrl(displayImpostoValor)}
                             {typeof activeOption.gastos === 'number' &&
                               activeOption.gastos > 0 && (
                                 <span className="ml-1.5 text-amber-300">
@@ -782,23 +1413,60 @@ export function PromotionsView({
                         </td>
 
                         <td className="px-3 py-3.5 text-right whitespace-nowrap">
-                          {activeOption.status_custo === 'Com Custo' &&
-                          activeOption.lucro_liquido !== null ? (
+                          {activeOption.status_custo !== 'Com Custo' ? (
+                            <span className="font-sans text-[11px] font-medium text-amber-300">
+                              Sem Custo
+                            </span>
+                          ) : isDadosMlIndisponiveis ? (
+                            <span className="font-sans text-[11px] font-medium text-amber-200">
+                              Aguardando retorno da API ML
+                            </span>
+                          ) : displayLucroLiquido !== null ? (
                             <div>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <span
+                                  className={`text-sm font-bold ${
+                                    displayTier === 'favoravel'
+                                      ? 'text-emerald-400'
+                                      : displayTier === 'atencao'
+                                        ? 'text-amber-300'
+                                        : 'text-rose-400'
+                                  }`}
+                                >
+                                  {formatBrl(displayLucroLiquido)}
+                                </span>
+                                <ProfitBreakdownTooltip
+                                  precoPromocao={displayDealPrice}
+                                  comissaoValor={displayComissaoValor}
+                                  comissaoPct={displayComissaoPct}
+                                  taxaFixa={displayTaxaFixa}
+                                  frete={custoShippingApi}
+                                  voceRecebeMl={displayVoceRecebeMl ?? 0}
+                                  impostoValor={displayImpostoValor}
+                                  custoReal={activeOption.custo_real ?? 0}
+                                  gastosUnitario={activeOption.gastos ?? 0}
+                                  breakEvenPrice={displayBreakEvenPrice}
+                                  lucroLiquido={displayLucroLiquido}
+                                  margemPct={displayMargemPct ?? 0}
+                                  tier={displayTier}
+                                />
+                              </div>
                               <div
-                                className={`text-sm font-bold ${
-                                  activeOption.lucro_liquido > 0 && !activeOption.em_prejuizo
-                                    ? 'text-emerald-400'
-                                    : activeOption.lucro_liquido > 0
-                                      ? 'text-amber-300'
-                                      : 'text-rose-400'
+                                className={`text-[11px] ${
+                                  displayTier === 'favoravel'
+                                    ? 'text-emerald-300/90'
+                                    : displayTier === 'atencao'
+                                      ? 'text-amber-200/90'
+                                      : 'text-rose-300/90'
                                 }`}
                               >
-                                {formatBrl(activeOption.lucro_liquido)}
+                                Margem: {(displayMargemPct ?? 0).toFixed(1)}%
                               </div>
-                              <div className="text-[11px] text-slate-400">
-                                Margem: {(activeOption.margem_real ?? 0).toFixed(1)}%
-                              </div>
+                              {displayBreakEvenPrice !== null && (
+                                <div className="text-[10px] font-semibold text-amber-300/90">
+                                  Preço-Piso: {formatBrl(displayBreakEvenPrice)}
+                                </div>
+                              )}
                               {typeof activeOption.preco_ideal === 'number' &&
                                 activeOption.preco_ideal > 0 && (
                                   <div className="text-[11px] font-semibold text-sky-300">
@@ -807,8 +1475,8 @@ export function PromotionsView({
                                 )}
                             </div>
                           ) : (
-                            <span className="font-sans text-[11px] text-slate-500">
-                              Aguardando custo
+                            <span className="font-sans text-[11px] text-amber-200">
+                              Aguardando retorno da API ML
                             </span>
                           )}
                         </td>
@@ -829,28 +1497,30 @@ export function PromotionsView({
 
                             <span
                               className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-                                activeOption.status_custo === 'Sem Custo'
+                                displayTier === 'indisponivel'
                                   ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                                  : activeOption.lucro_liquido !== null &&
-                                      activeOption.lucro_liquido <= 0
-                                    ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
-                                    : activeOption.em_prejuizo
-                                      ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                  : displayTier === 'sem_custo'
+                                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                    : displayTier === 'prejuizo'
+                                      ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                                      : displayTier === 'atencao' || displayEmPrejuizo
+                                        ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                                        : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                               }`}
                             >
-                              {activeOption.status_custo === 'Sem Custo'
-                                ? '⚠️ Cadastrar Custo'
-                                : activeOption.lucro_liquido !== null &&
-                                    activeOption.lucro_liquido <= 0
-                                  ? '🔴 Em Prejuízo'
-                                  : activeOption.em_prejuizo
-                                    ? `🟠 Abaixo da Meta${
-                                        activeOption.meta_lucro_label
-                                          ? ` (${activeOption.meta_lucro_label})`
-                                          : ''
-                                      }`
-                                    : '🟢 Válida com Lucro'}
+                              {displayTier === 'indisponivel'
+                                ? '⏳ Aguardando retorno da API ML'
+                                : displayTier === 'sem_custo'
+                                  ? '⚠️ Sem Custo'
+                                  : displayTier === 'prejuizo'
+                                    ? '🔴 Em Prejuízo'
+                                    : displayTier === 'atencao' || displayEmPrejuizo
+                                      ? `🟠 Abaixo da Meta${
+                                          activeOption.meta_lucro_label
+                                            ? ` (${activeOption.meta_lucro_label})`
+                                            : ''
+                                        }`
+                                      : '🟢 Válida com Lucro'}
                             </span>
                           </div>
                         </td>
@@ -863,7 +1533,7 @@ export function PromotionsView({
                                 onRunProfitDiagnosis({
                                   itemId: activeOption.itemId,
                                   contaId: activeOption.contaId,
-                                  precoPromocional: activeOption.deal_price,
+                                  precoPromocional: displayDealPrice,
                                   promocaoNome: activeOption.promocaoNome,
                                 })
                               }

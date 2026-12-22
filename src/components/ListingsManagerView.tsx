@@ -34,6 +34,7 @@ import {
   formatBrl,
   generateListingSuggestions,
   getMlListingTypeBadgeInfo,
+  getMlOfficialFixedFeeByPrice,
   groupMonitoredListingsByModality,
   isAllowedBrazilMarketplaceUrl,
   parseNumeroBR,
@@ -793,19 +794,27 @@ export function ListingsManagerView({
 
   const periodWinKey = mapPeriodToWindowField(mlMetricsPeriod);
 
+  const inventoryLookup = useMemo(() => {
+    const bySku = new Map<string, InventoryCostItem>();
+    const byTitle = new Map<string, InventoryCostItem>();
+    for (const inv of inventoryItems) {
+      const invSku = inv.sku.trim().toLowerCase();
+      if (invSku && !bySku.has(invSku)) bySku.set(invSku, inv);
+      const invTit = inv.titulo.trim().toLowerCase();
+      if (invTit && !byTitle.has(invTit)) byTitle.set(invTit, inv);
+    }
+    return { bySku, byTitle };
+  }, [inventoryItems]);
+
   const listingsWithPromoAnalysis = useMemo(() => {
     return filteredListings.map((item) => {
       const skuCandidate = String(item.sellerSku || item.grupoProduto || '')
         .trim()
         .toLowerCase();
-      const matchingInv = inventoryItems.find((inv) => {
-        const invSku = inv.sku.trim().toLowerCase();
-        const invTit = inv.titulo.trim().toLowerCase();
-        return Boolean(
-          (skuCandidate && invSku && invSku === skuCandidate) ||
-            (item.titulo && invTit && invTit === item.titulo.trim().toLowerCase())
-        );
-      });
+      const titleCandidate = String(item.titulo || '').trim().toLowerCase();
+      const matchingInv =
+        (skuCandidate ? inventoryLookup.bySku.get(skuCandidate) : undefined) ||
+        (titleCandidate ? inventoryLookup.byTitle.get(titleCandidate) : undefined);
       const mlbFromItem =
         extractMlbIdFromText(item.url) || extractMlbIdFromText(item.id);
       const realMatch =
@@ -841,7 +850,7 @@ export function ListingsManagerView({
             : 12;
       const taxaFixa = hasOfficialFee
         ? realMatch!.taxaFixa ?? 0
-        : item.taxaFixa ?? (item.preco > 0 && item.preco < 79 ? 6 : 0);
+        : item.taxaFixa ?? getMlOfficialFixedFeeByPrice(item.preco);
       const frete = item.freteEstimado ?? (item.preco >= 79 ? 18.5 : 0);
 
       const baseBreakdown = calculatePricingBreakdown({
@@ -886,7 +895,10 @@ export function ListingsManagerView({
         meuCusto: custo,
         impostoPct: imposto,
         comissaoPct: comissao,
-        taxaFixa: promoPrice > 0 && promoPrice < 79 && item.taxaFixa === undefined ? 6 : taxaFixa,
+        taxaFixa:
+          promoPrice > 0 && promoPrice < 79 && item.taxaFixa === undefined
+            ? getMlOfficialFixedFeeByPrice(promoPrice)
+            : taxaFixa,
         freteEstimado: frete,
       });
 
@@ -1009,7 +1021,7 @@ export function ListingsManagerView({
         buyBoxMatchProfit,
       };
     });
-  }, [filteredListings, inventoryItems, profitTarget, realItemLookup, mlStockLookup, buyBoxData]);
+  }, [filteredListings, inventoryLookup, profitTarget, realItemLookup, mlStockLookup, buyBoxData]);
 
   const semCustoListingsCount = useMemo(() => {
     return listingsWithPromoAnalysis.filter(
