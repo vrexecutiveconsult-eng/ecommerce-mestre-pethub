@@ -24,6 +24,7 @@ import {
   normalizeRadarSentimentPayload,
   parseMlAdvertiserIdFromResponse,
   parseMlListingPriceFee,
+  parseMlOfficialSellerShippingCost,
   parseStrictOfficialMlPromotionEntry,
   selectWinningListing,
   type MonitoredListing,
@@ -6193,6 +6194,117 @@ test('groupPromotionsByModality e groupMonitoredListingsByModality agrupam Clás
   assert.equal(listingCards[0].variants[0].modalityLabel, '🏷️ Clássico');
   assert.equal(listingCards[0].variants[1].modalityLabel, '💎 Premium');
 });
+
+test('parseMlOfficialSellerShippingCost extrai list_cost oficial quando free_shipping=true e retorna 0 sem estimativa R$ 18,50', () => {
+  const officialFreeShip = parseMlOfficialSellerShippingCost({
+    apiJson: {
+      coverage: {
+        all_country: {
+          list_cost: 21.45,
+          currency_id: 'BRL',
+        },
+      },
+    },
+    freeShipping: true,
+  });
+  assert.equal(officialFreeShip.source, 'shipping_options_free');
+  assert.equal(officialFreeShip.cost, 21.45);
+  assert.equal(officialFreeShip.freeShipping, true);
+
+  const buyerPays = parseMlOfficialSellerShippingCost({
+    apiJson: {
+      coverage: {
+        all_country: {
+          list_cost: 24.9,
+        },
+      },
+    },
+    freeShipping: false,
+  });
+  assert.equal(buyerPays.source, 'buyer_pays');
+  assert.equal(buyerPays.cost, 0);
+  assert.equal(buyerPays.freeShipping, false);
+
+  const unavailableNoFixedEstimate = parseMlOfficialSellerShippingCost({
+    apiJson: null,
+    freeShipping: true,
+  });
+  assert.equal(unavailableNoFixedEstimate.source, 'unavailable');
+  assert.equal(unavailableNoFixedEstimate.cost, 0);
+});
+
+test('groupPromotionsByMlbId consolida duplicatas de variação pelo mesmo nome/ID de campanha e prioriza started', () => {
+  const basePromo = {
+    contaId: 'loja-1',
+    nomeConta: 'Pet Prime',
+    sellerId: '123',
+    itemId: 'MLB777888999',
+    titulo: 'Ração Golden Fórmula 15kg',
+    title: 'Ração Golden Fórmula 15kg',
+    sellerSku: 'GOLD-15',
+    SELLER_SKU: 'GOLD-15',
+    url: 'https://produto.mercadolivre.com.br/MLB-777888999-racao-golden',
+    permalink: 'https://produto.mercadolivre.com.br/MLB-777888999-racao-golden',
+    thumbnail: 'https://http2.mlstatic.com/D_NQ_NP_777-I.jpg',
+    promocaoTipo: 'DEAL',
+    original_price: 200,
+    deal_price: 170,
+    desconto_pct: 15,
+    preco_atual: 200,
+    tarifa_ml: 23.8,
+    frete: 22.9,
+    imposto_valor: 10.2,
+    custo_real: 100,
+    lucro_liquido: 13.1,
+    margem_real: 7.7,
+    lucro_preco_atual: 25,
+    margem_preco_atual: 12.5,
+    status_custo: 'Com Custo' as const,
+    classificacao: 'lucrativa' as const,
+  };
+
+  const grouped = groupPromotionsByMlbId([
+    {
+      ...basePromo,
+      promocaoId: '',
+      promocaoNome: 'Natal',
+      status: 'candidate',
+      statusLabel: 'Elegível',
+      deal_price: 165,
+      lucro_liquido: 9.5,
+    },
+    {
+      ...basePromo,
+      promocaoId: 'P-NATAL-2026',
+      promocaoNome: 'Natal',
+      status: 'started',
+      statusLabel: 'Ativa',
+      deal_price: 170,
+      lucro_liquido: 13.1,
+    },
+    {
+      ...basePromo,
+      promocaoId: 'P-REBAJAS-2026',
+      promocaoNome: 'Ofertas Relâmpago',
+      status: 'candidate',
+      statusLabel: 'Elegível',
+      deal_price: 155,
+      desconto_pct: 22.5,
+      lucro_liquido: 2.0,
+    },
+  ]);
+
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].opcoesCampanha.length, 2);
+  assert.equal(grouped[0].hasActiveCampaign, true);
+  assert.equal(grouped[0].statusPrincipalLabel, '✅ Você já ativou');
+  assert.equal(grouped[0].campanhaPrincipal.status, 'started');
+  assert.equal(grouped[0].campanhaPrincipal.promocaoNome, 'Natal');
+  assert.equal(grouped[0].campanhaPrincipal.promocaoId, 'P-NATAL-2026');
+  assert.equal(grouped[0].opcoesCampanha[1].status, 'candidate');
+  assert.equal(grouped[0].opcoesCampanha[1].promocaoNome, 'Ofertas Relâmpago');
+});
+
 
 
 

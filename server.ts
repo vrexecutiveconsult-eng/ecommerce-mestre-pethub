@@ -113,8 +113,10 @@ import {
   parseFlexibleNumberBr,
   parseMlAdvertiserIdFromResponse,
   parseMlListingPriceFee,
+  parseMlOfficialSellerShippingCost,
   parseStrictOfficialMlPromotionEntry,
   type ParsedMlListingPriceFee,
+  type ParsedMlSellerShippingCost,
   parseInventoryCsvText,
   parseInventoryRowsMatrix,
   parseInventoryWeightToKg,
@@ -17269,13 +17271,19 @@ async function fetchMlOfficialListingFee(params: {
       )}&category_id=${encodeURIComponent(categoryId)}&listing_type_id=${encodeURIComponent(
         listingTypeId
       )}`;
-      const resp = await fetch(url, {
+      let resp = await fetch(url, {
         headers: {
           Authorization: `Bearer ${params.accessToken}`,
           Accept: 'application/json',
         },
         signal: AbortSignal.timeout(6000),
       });
+      if (resp.status === 401 || resp.status === 403) {
+        resp = await fetch(url, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(6000),
+        });
+      }
       if (!resp.ok) return fallback;
       const json = (await resp.json().catch(() => null)) as unknown;
       const parsed = parseMlListingPriceFee({
@@ -17299,6 +17307,86 @@ async function fetchMlOfficialListingFee(params: {
   })();
 
   ML_LISTING_PRICE_FEE_INFLIGHT.set(cacheKey, runner);
+  return runner;
+}
+
+const ML_SELLER_SHIPPING_CACHE_TTL_MS = 60 * 60 * 1000;
+const ML_SELLER_SHIPPING_CACHE = new Map<
+  string,
+  { cachedAtMs: number; shipping: ParsedMlSellerShippingCost }
+>();
+const ML_SELLER_SHIPPING_INFLIGHT = new Map<
+  string,
+  Promise<ParsedMlSellerShippingCost>
+>();
+
+async function fetchMlOfficialSellerShippingCost(params: {
+  accessToken?: string;
+  sellerId?: string;
+  itemId: string;
+  price: number;
+  freeShipping?: boolean;
+}): Promise<ParsedMlSellerShippingCost> {
+  const price = Number(Math.max(0, Number(params.price) || 0).toFixed(2));
+  const itemId = normalizeMlAdId(params.itemId) || String(params.itemId || '').trim().toUpperCase();
+  const sellerId = String(params.sellerId || '').trim();
+
+  if (params.freeShipping === false) {
+    return parseMlOfficialSellerShippingCost({ apiJson: null, freeShipping: false });
+  }
+  if (params.freeShipping !== true && price < 79) {
+    return parseMlOfficialSellerShippingCost({ apiJson: null, freeShipping: false });
+  }
+  if (!params.accessToken || !sellerId || !itemId || price <= 0) {
+    return parseMlOfficialSellerShippingCost({ apiJson: null, freeShipping: params.freeShipping });
+  }
+
+  const cacheKey = `${sellerId}::${itemId}::${price.toFixed(2)}::${params.freeShipping ? '1' : 'u'}`;
+  const cached = ML_SELLER_SHIPPING_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAtMs < ML_SELLER_SHIPPING_CACHE_TTL_MS) {
+    return cached.shipping;
+  }
+
+  const inflight = ML_SELLER_SHIPPING_INFLIGHT.get(cacheKey);
+  if (inflight) return inflight;
+
+  const runner = (async (): Promise<ParsedMlSellerShippingCost> => {
+    try {
+      const url = `https://api.mercadolibre.com/users/${encodeURIComponent(
+        sellerId
+      )}/shipping_options/free?item_id=${encodeURIComponent(
+        itemId
+      )}&price=${encodeURIComponent(price.toFixed(2))}`;
+      const resp = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!resp.ok) {
+        return parseMlOfficialSellerShippingCost({ apiJson: null, freeShipping: params.freeShipping });
+      }
+      const json = (await resp.json().catch(() => null)) as unknown;
+      const parsed = parseMlOfficialSellerShippingCost({
+        apiJson: json,
+        freeShipping: true,
+      });
+      if (parsed.source === 'shipping_options_free') {
+        ML_SELLER_SHIPPING_CACHE.set(cacheKey, {
+          cachedAtMs: Date.now(),
+          shipping: parsed,
+        });
+      }
+      return parsed;
+    } catch {
+      return parseMlOfficialSellerShippingCost({ apiJson: null, freeShipping: params.freeShipping });
+    } finally {
+      ML_SELLER_SHIPPING_INFLIGHT.delete(cacheKey);
+    }
+  })();
+
+  ML_SELLER_SHIPPING_INFLIGHT.set(cacheKey, runner);
   return runner;
 }
 
@@ -22106,6 +22194,8 @@ interface MlRealPromotionEntry {
   comissaoPct?: number;
   taxaFixa?: number;
   tarifaFonte?: 'listing_prices' | 'fallback';
+  freteFonte?: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
+  freeShipping?: boolean;
   fonte_promocao: 'seller_promotions' | 'vitrine_original_price';
   status_custo: 'Com Custo' | 'Sem Custo';
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
@@ -22123,7 +22213,7 @@ async function handleMlPromotions(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const forceRefresh = isForceRefreshRequest(req);
-  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v4::${reqContaId.toLowerCase() || 'todos'}`;
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v5::${reqContaId.toLowerCase() || 'todos'}`;
 
   if (!forceRefresh) {
     const cached = getCachedMlPayload<Record<string, unknown>>(cacheKey);
@@ -22531,7 +22621,16 @@ async function handleMlPromotions(
         const m = itemMetaById.get(id);
         if (!m) return true;
         if (!batchSuccessIds.has(id)) return true;
-        if (!m.thumbnail || !m.permalinkLiteral || !m.sellerSku) return true;
+        if (
+          !m.thumbnail ||
+          !m.permalinkLiteral ||
+          !m.sellerSku ||
+          !m.categoryId ||
+          !m.listingTypeId ||
+          typeof m.freeShipping !== 'boolean'
+        ) {
+          return true;
+        }
         if (
           !m.titulo ||
           /^#?MLB[-_]?\d+$/i.test(m.titulo) ||
@@ -22649,6 +22748,7 @@ async function handleMlPromotions(
         rawPromo: Record<string, unknown>;
       }
       const dedupedAccountPromos = new Map<string, DedupedPromoCandidate>();
+      const dedupedNameAlias = new Map<string, string>();
 
       const collectStrictPromoEntry = (
         meta: ReturnType<typeof mergeMlPromoMetadataWithCatalogFallback>,
@@ -22663,7 +22763,19 @@ async function handleMlPromotions(
         });
         if (!parsed) return;
 
-        const dedupeKey = `${acc.contaId.toLowerCase()}::${meta.itemId.toUpperCase()}::${parsed.dedupeCampaignKey}`;
+        const baseItemPrefix = `${acc.contaId.toLowerCase()}::${meta.itemId.toUpperCase()}`;
+        const rawDedupeKey = `${baseItemPrefix}::${parsed.dedupeCampaignKey}`;
+        const normNameKey = parsed.promocaoNome
+          ? `${baseItemPrefix}::name::${parsed.promocaoNome.trim().toLowerCase().replace(/\s+/g, ' ')}`
+          : '';
+        const aliasTarget =
+          (dedupedAccountPromos.has(rawDedupeKey) ? rawDedupeKey : undefined) ||
+          (normNameKey ? dedupedNameAlias.get(normNameKey) : undefined);
+        const dedupeKey = aliasTarget || rawDedupeKey;
+        if (normNameKey && !dedupedNameAlias.has(normNameKey)) {
+          dedupedNameAlias.set(normNameKey, dedupeKey);
+        }
+
         const existing = dedupedAccountPromos.get(dedupeKey);
         if (!existing) {
           dedupedAccountPromos.set(dedupeKey, { meta, parsed, rawPromo });
@@ -22677,7 +22789,20 @@ async function handleMlPromotions(
           parsed.dealPrice > 0 &&
           (existing.parsed.dealPrice <= 0 || parsed.dealPrice < existing.parsed.dealPrice)
         ) {
-          dedupedAccountPromos.set(dedupeKey, { meta, parsed, rawPromo });
+          dedupedAccountPromos.set(dedupeKey, {
+            meta,
+            parsed: {
+              ...parsed,
+              promocaoId: parsed.promocaoId || existing.parsed.promocaoId,
+            },
+            rawPromo,
+          });
+        } else if (!existing.parsed.promocaoId && parsed.promocaoId) {
+          dedupedAccountPromos.set(dedupeKey, {
+            meta: existing.meta,
+            parsed: { ...existing.parsed, promocaoId: parsed.promocaoId },
+            rawPromo: existing.rawPromo,
+          });
         }
       };
 
@@ -22723,7 +22848,7 @@ async function handleMlPromotions(
         collectStrictPromoEntry(meta, campEntry.rawPromo);
       }
 
-      // Consulta oficial em lote da tarifa real (/sites/MLB/listing_prices) para preço promocional e preço original
+      // Consulta oficial em lote da tarifa real (/sites/MLB/listing_prices) e frete real (/users/{seller_id}/shipping_options/free)
       const promoFeeRequests = new Map<
         string,
         { categoryId: string; listingTypeId: string; price: number; catalogListing: boolean }
@@ -22741,11 +22866,29 @@ async function handleMlPromotions(
         }
       };
 
+      const promoShippingRequests = new Map<
+        string,
+        { itemId: string; price: number; freeShipping?: boolean }
+      >();
+      const registerShippingReq = (
+        itemId: string,
+        price: number,
+        freeShipping?: boolean
+      ) => {
+        if (!itemId || price <= 0) return;
+        const k = `${itemId.toUpperCase()}::${price.toFixed(2)}`;
+        if (!promoShippingRequests.has(k)) {
+          promoShippingRequests.set(k, { itemId, price, freeShipping });
+        }
+      };
+
       for (const { meta, parsed } of dedupedAccountPromos.values()) {
         registerFeeReq(meta.categoryId, meta.listingTypeId, parsed.dealPrice, meta.catalogo);
+        registerShippingReq(meta.itemId, parsed.dealPrice, meta.freeShipping);
         const origP = parsed.originalPrice || meta.preco;
         if (origP > 0) {
           registerFeeReq(meta.categoryId, meta.listingTypeId, origP, meta.catalogo);
+          registerShippingReq(meta.itemId, origP, meta.freeShipping);
         }
       }
 
@@ -22769,6 +22912,26 @@ async function handleMlPromotions(
         }
       }
 
+      const promoShippingMap = new Map<string, ParsedMlSellerShippingCost>();
+      const shippingReqEntries = Array.from(promoShippingRequests.entries());
+      for (let i = 0; i < shippingReqEntries.length; i += 10) {
+        const chunk = shippingReqEntries.slice(i, i + 10);
+        const shipResults = await Promise.all(
+          chunk.map(([, rq]) =>
+            fetchMlOfficialSellerShippingCost({
+              accessToken,
+              sellerId,
+              itemId: rq.itemId,
+              price: rq.price,
+              freeShipping: rq.freeShipping,
+            })
+          )
+        );
+        for (let j = 0; j < chunk.length; j += 1) {
+          promoShippingMap.set(chunk[j][0], shipResults[j]);
+        }
+      }
+
       for (const [dedupeKey, { meta, parsed, rawPromo }] of dedupedAccountPromos.entries()) {
         if (dedupePromoKeys.has(dedupeKey)) continue;
         dedupePromoKeys.add(dedupeKey);
@@ -22778,6 +22941,16 @@ async function handleMlPromotions(
             ? `${meta.categoryId.toUpperCase()}::${meta.listingTypeId.toLowerCase()}::${parsed.dealPrice.toFixed(2)}`
             : '';
         const dealOfficialFee = dealFeeKey ? promoFeeMap.get(dealFeeKey) : undefined;
+        const dealShipKey =
+          parsed.dealPrice > 0
+            ? `${meta.itemId.toUpperCase()}::${parsed.dealPrice.toFixed(2)}`
+            : '';
+        const dealOfficialShip =
+          (dealShipKey ? promoShippingMap.get(dealShipKey) : undefined) ||
+          parseMlOfficialSellerShippingCost({
+            apiJson: null,
+            freeShipping: meta.freeShipping === false ? false : undefined,
+          });
 
         const baseOrigPrice = parsed.originalPrice || meta.preco;
         const origFeeKey =
@@ -22785,6 +22958,16 @@ async function handleMlPromotions(
             ? `${meta.categoryId.toUpperCase()}::${meta.listingTypeId.toLowerCase()}::${baseOrigPrice.toFixed(2)}`
             : '';
         const origOfficialFee = origFeeKey ? promoFeeMap.get(origFeeKey) : undefined;
+        const origShipKey =
+          baseOrigPrice > 0
+            ? `${meta.itemId.toUpperCase()}::${baseOrigPrice.toFixed(2)}`
+            : '';
+        const origOfficialShip =
+          (origShipKey ? promoShippingMap.get(origShipKey) : undefined) ||
+          parseMlOfficialSellerShippingCost({
+            apiJson: null,
+            freeShipping: meta.freeShipping === false ? false : undefined,
+          });
 
         const promoEcon = resolveListingRealCostEconomics({
           precoVenda: parsed.dealPrice,
@@ -22806,6 +22989,7 @@ async function handleMlPromotions(
             dealOfficialFee?.source === 'listing_prices'
               ? dealOfficialFee.saleFeeAmount
               : undefined,
+          freteOverride: dealOfficialShip.cost,
           inventoryItems,
           upsellerSkuMap,
           skuMapRelationships,
@@ -22830,6 +23014,7 @@ async function handleMlPromotions(
             origOfficialFee?.source === 'listing_prices'
               ? origOfficialFee.saleFeeAmount
               : undefined,
+          freteOverride: origOfficialShip.cost,
           inventoryItems,
           upsellerSkuMap,
           skuMapRelationships,
@@ -22913,6 +23098,8 @@ async function handleMlPromotions(
           preco_atual: meta.preco || parsed.originalPrice,
           tarifa_ml: tarifaMl,
           frete: promoEcon.freteEstimado,
+          freteFonte: dealOfficialShip.source,
+          freeShipping: dealOfficialShip.freeShipping,
           imposto_valor: impostoValor,
           custo_real: promoEcon.custo_real,
           gastos: promoProfitEval.gastoOperacionalRateado,
@@ -26921,6 +27108,7 @@ async function handleMlProfitDiagnosis(
     );
     let livePrice = matchedItem.preco;
     let liveOriginalPrice = matchedItem.originalPrice || matchedItem.preco;
+    let liveFreeShipping: boolean | undefined;
     let livePromoName: string | null = null;
     let livePromoPrice: number | null =
       liveOriginalPrice > livePrice && livePrice > 0 ? livePrice : null;
@@ -26947,6 +27135,13 @@ async function handleMlProfitDiagnosis(
             b.original_price !== null && b.original_price !== undefined
               ? Number(Number(b.original_price).toFixed(2))
               : livePrice;
+          const shipObj =
+            b.shipping && typeof b.shipping === 'object'
+              ? (b.shipping as Record<string, unknown>)
+              : null;
+          if (shipObj && typeof shipObj.free_shipping === 'boolean') {
+            liveFreeShipping = shipObj.free_shipping;
+          }
         }
       }
 
@@ -27005,24 +27200,41 @@ async function handleMlProfitDiagnosis(
     const basePriceForCalc =
       liveOriginalPrice > livePrice ? liveOriginalPrice : livePrice;
 
-    const [baseOfficialFee, promoOfficialFee] = await Promise.all([
-      fetchMlOfficialListingFee({
-        accessToken: tokenInfo?.accessToken,
-        categoryId: matchedItem.categoryId,
-        listingTypeId: matchedItem.listingTypeId,
-        price: basePriceForCalc,
-        catalogListing: matchedItem.catalogo,
-      }),
-      livePromoPrice !== null && livePromoPrice > 0
-        ? fetchMlOfficialListingFee({
-            accessToken: tokenInfo?.accessToken,
-            categoryId: matchedItem.categoryId,
-            listingTypeId: matchedItem.listingTypeId,
-            price: livePromoPrice,
-            catalogListing: matchedItem.catalogo,
-          })
-        : Promise.resolve(null),
-    ]);
+    const [baseOfficialFee, promoOfficialFee, baseOfficialShip, promoOfficialShip] =
+      await Promise.all([
+        fetchMlOfficialListingFee({
+          accessToken: tokenInfo?.accessToken,
+          categoryId: matchedItem.categoryId,
+          listingTypeId: matchedItem.listingTypeId,
+          price: basePriceForCalc,
+          catalogListing: matchedItem.catalogo,
+        }),
+        livePromoPrice !== null && livePromoPrice > 0
+          ? fetchMlOfficialListingFee({
+              accessToken: tokenInfo?.accessToken,
+              categoryId: matchedItem.categoryId,
+              listingTypeId: matchedItem.listingTypeId,
+              price: livePromoPrice,
+              catalogListing: matchedItem.catalogo,
+            })
+          : Promise.resolve(null),
+        fetchMlOfficialSellerShippingCost({
+          accessToken: tokenInfo?.accessToken,
+          sellerId: tokenInfo?.sellerId || matchedItem.sellerId,
+          itemId: matchedItem.itemId,
+          price: basePriceForCalc,
+          freeShipping: liveFreeShipping,
+        }),
+        livePromoPrice !== null && livePromoPrice > 0
+          ? fetchMlOfficialSellerShippingCost({
+              accessToken: tokenInfo?.accessToken,
+              sellerId: tokenInfo?.sellerId || matchedItem.sellerId,
+              itemId: matchedItem.itemId,
+              price: livePromoPrice,
+              freeShipping: liveFreeShipping,
+            })
+          : Promise.resolve(null),
+      ]);
 
     const currentEcon = resolveListingRealCostEconomics({
       precoVenda: basePriceForCalc,
@@ -27044,6 +27256,7 @@ async function handleMlProfitDiagnosis(
         baseOfficialFee.source === 'listing_prices'
           ? baseOfficialFee.saleFeeAmount
           : undefined,
+      freteOverride: baseOfficialShip.cost,
       inventoryItems,
       upsellerSkuMap,
       skuMapRelationships,
@@ -27078,6 +27291,7 @@ async function handleMlProfitDiagnosis(
           promoOfficialFee?.source === 'listing_prices'
             ? promoOfficialFee.saleFeeAmount
             : undefined,
+        freteOverride: promoOfficialShip ? promoOfficialShip.cost : baseOfficialShip.cost,
         inventoryItems,
         upsellerSkuMap,
         skuMapRelationships,

@@ -14927,6 +14927,7 @@ export interface ExtractedMlItemApiMetadata {
   categoryId: string;
   catalogo: boolean;
   catalogProductId: string;
+  freeShipping: boolean;
   status: string;
 }
 
@@ -14949,12 +14950,20 @@ export function extractMlItemMetadataFromApiBody(
     ? (body.pictures as Array<Record<string, unknown>>)
     : [];
   const thumbId = String(body.thumbnail_id || '').trim();
+  const variations = Array.isArray(body.variations)
+    ? (body.variations as Array<Record<string, unknown>>)
+    : [];
+  const firstVarPicId =
+    Array.isArray(variations[0]?.picture_ids) && variations[0].picture_ids[0]
+      ? String(variations[0].picture_ids[0]).trim()
+      : '';
+  const resolvedPicId = thumbId || firstVarPicId;
   const rawThumb = String(
     pics[0]?.secure_url ||
       body.secure_thumbnail ||
       body.thumbnail ||
       pics[0]?.url ||
-      (thumbId ? `https://http2.mlstatic.com/D_${thumbId}-I.jpg` : '')
+      (resolvedPicId ? `https://http2.mlstatic.com/D_${resolvedPicId}-I.jpg` : '')
   ).trim();
   const thumbnail = forceHttpsThumbnailUrl(rawThumb);
   const sellerSku = extractMlSellerSkuFromItemBody(body);
@@ -14968,6 +14977,11 @@ export function extractMlItemMetadataFromApiBody(
   const categoryId = String(body.category_id || '').trim();
   const catalogo = Boolean(body.catalog_listing);
   const catalogProductId = String(body.catalog_product_id || '').trim();
+  const shippingObj =
+    body.shipping && typeof body.shipping === 'object'
+      ? (body.shipping as Record<string, unknown>)
+      : {};
+  const freeShipping = Boolean(shippingObj.free_shipping);
   const status = String(body.status || 'active').trim().toLowerCase();
 
   return {
@@ -14982,6 +14996,7 @@ export function extractMlItemMetadataFromApiBody(
     categoryId,
     catalogo,
     catalogProductId,
+    freeShipping,
     status,
   };
 }
@@ -15111,6 +15126,50 @@ export function parseMlListingPriceFee(params: {
     comissaoPct: fallbackPct,
     taxaFixa: fallbackFixed,
     listingTypeId: targetType || (isPremium ? 'gold_pro' : 'gold_special'),
+  };
+}
+
+export interface ParsedMlSellerShippingCost {
+  cost: number;
+  source: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
+  freeShipping: boolean;
+}
+
+export function parseMlOfficialSellerShippingCost(params: {
+  apiJson: unknown;
+  freeShipping?: boolean;
+}): ParsedMlSellerShippingCost {
+  if (params.freeShipping === false) {
+    return {
+      cost: 0,
+      source: 'buyer_pays',
+      freeShipping: false,
+    };
+  }
+  const root =
+    params.apiJson && typeof params.apiJson === 'object'
+      ? (params.apiJson as Record<string, unknown>)
+      : null;
+  const coverage =
+    root?.coverage && typeof root.coverage === 'object'
+      ? (root.coverage as Record<string, unknown>)
+      : null;
+  const allCountry =
+    coverage?.all_country && typeof coverage.all_country === 'object'
+      ? (coverage.all_country as Record<string, unknown>)
+      : null;
+  const rawListCost = allCountry ? Number(allCountry.list_cost) : Number.NaN;
+  if (Number.isFinite(rawListCost) && rawListCost >= 0) {
+    return {
+      cost: Number(rawListCost.toFixed(2)),
+      source: 'shipping_options_free',
+      freeShipping: true,
+    };
+  }
+  return {
+    cost: 0,
+    source: 'unavailable',
+    freeShipping: Boolean(params.freeShipping),
   };
 }
 
@@ -15272,6 +15331,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     categoryId?: string;
     catalogo?: boolean;
     catalogProductId?: string;
+    freeShipping?: boolean;
     status?: string;
     faturamento30d?: number;
     unidades30d?: number;
@@ -15290,6 +15350,7 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
   categoryId: string;
   catalogo: boolean;
   catalogProductId: string;
+  freeShipping: boolean | undefined;
   status: string;
   faturamento30d: number;
   unidades30d: number;
@@ -15369,6 +15430,12 @@ export function mergeMlPromoMetadataWithCatalogFallback(params: {
     categoryId: String(api.categoryId || prev.categoryId || cat?.categoryId || '').trim(),
     catalogo: Boolean(api.catalogo ?? prev.catalogo ?? cat?.catalogo ?? false),
     catalogProductId: String(api.catalogProductId || prev.catalogProductId || cat?.catalogProductId || '').trim(),
+    freeShipping:
+      typeof api.freeShipping === 'boolean'
+        ? api.freeShipping
+        : typeof prev.freeShipping === 'boolean'
+          ? prev.freeShipping
+          : undefined,
     status: String(api.status || prev.status || 'active').trim().toLowerCase(),
     faturamento30d: Math.max(0, Number(prev.faturamento30d) || 0),
     unidades30d: Math.max(0, Number(prev.unidades30d) || 0),
@@ -15503,6 +15570,7 @@ export function groupPromotionsByMlbId(
 
   for (const g of groupsMap.values()) {
     const campaignByKey = new Map<string, MlPromocaoRealItem>();
+    const keyByCampaignName = new Map<string, string>();
     for (const raw of g.rawEntries) {
       const enriched: MlPromocaoRealItem = {
         ...raw,
@@ -15519,14 +15587,39 @@ export function groupPromotionsByMlbId(
         catalogProductId: g.catalogProductId || raw.catalogProductId,
         mappedSku: g.mappedSku || raw.mappedSku,
       };
+      const cleanId = String(enriched.promocaoId || '').trim().toLowerCase();
+      const cleanName = String(enriched.promocaoNome || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      const existingByNameKey = cleanName ? keyByCampaignName.get(cleanName) : undefined;
       const cKey =
-        String(enriched.promocaoId || '').trim().toLowerCase() ||
-        `${String(enriched.promocaoNome || '').trim().toLowerCase()}::${enriched.deal_price.toFixed(2)}::${enriched.desconto_pct.toFixed(1)}`;
+        (cleanId && campaignByKey.has(`id::${cleanId}`) ? `id::${cleanId}` : undefined) ||
+        existingByNameKey ||
+        (cleanId ? `id::${cleanId}` : `name::${cleanName}::${enriched.deal_price.toFixed(2)}`);
+
+      if (cleanName && !keyByCampaignName.has(cleanName)) {
+        keyByCampaignName.set(cleanName, cKey);
+      }
+
       const prev = campaignByKey.get(cKey);
       if (!prev) {
         campaignByKey.set(cKey, enriched);
-      } else if (prev.status !== 'started' && enriched.status === 'started') {
-        campaignByKey.set(cKey, enriched);
+      } else {
+        const shouldReplace =
+          (prev.status !== 'started' && enriched.status === 'started') ||
+          (prev.status === enriched.status &&
+            ((!prev.promocaoId && Boolean(enriched.promocaoId)) ||
+              (enriched.deal_price > 0 &&
+                (prev.deal_price <= 0 || enriched.deal_price < prev.deal_price))));
+        if (shouldReplace) {
+          campaignByKey.set(cKey, {
+            ...enriched,
+            promocaoId: enriched.promocaoId || prev.promocaoId,
+          });
+        } else if (!prev.promocaoId && enriched.promocaoId) {
+          campaignByKey.set(cKey, { ...prev, promocaoId: enriched.promocaoId });
+        }
       }
     }
 

@@ -4,7 +4,6 @@ import {
   Check,
   Flame,
   Loader2,
-  Package,
   Pencil,
   RefreshCw,
   Search,
@@ -68,13 +67,23 @@ function PromoThumbnail({ src, alt }: { src?: string; alt: string }) {
     return clean.startsWith('http://') ? `https://${clean.slice(7)}` : clean;
   }, [src]);
 
+  const fallbackInitials = useMemo(() => {
+    const words = String(alt || 'ML')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    return words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : String(alt || 'ML').slice(0, 2).toUpperCase();
+  }, [alt]);
+
   if (!safeSrc || broken) {
     return (
       <div
-        className="flex w-12 h-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900/90 text-slate-400"
+        className="flex w-12 h-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-slate-900/90 text-[11px] font-bold tracking-wider text-slate-400"
         title={alt}
       >
-        <Package className="h-4 w-4" />
+        {fallbackInitials}
       </div>
     );
   }
@@ -237,7 +246,7 @@ export function PromotionsView({
               />
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
-              Agrupamento inteligente de Clássico &amp; Premium por SKU/Catálogo ({totalProdutosAgrupados} {totalProdutosAgrupados === 1 ? 'produto' : 'produtos'} · {totalAnuncios} {totalAnuncios === 1 ? 'anúncio' : 'anúncios'}) com tarifa oficial ML e lucro líquido real
+              Agrupamento inteligente de Clássico &amp; Premium por SKU/Catálogo ({totalProdutosAgrupados} {totalProdutosAgrupados === 1 ? 'produto' : 'produtos'} · {totalAnuncios} {totalAnuncios === 1 ? 'anúncio' : 'anúncios'}) com tarifa exata (listing_prices), frete oficial do vendedor (shipping_options/free) e lucro líquido real
               {typeof promosData?.gastosMensaisTotais === 'number' &&
               promosData.gastosMensaisTotais > 0
                 ? ` (${formatBrl(promosData.gastosMensaisTotais)}/mês em gastos)`
@@ -403,7 +412,7 @@ export function PromotionsView({
                       Preço Cheio → Promo
                     </th>
                     <th className="px-3 py-3 text-right font-semibold">
-                      Tarifa ML + Frete
+                      Tarifa ML + Frete Oficial
                     </th>
                     <th className="px-3 py-3 text-right font-semibold">
                       Custo UpSeller
@@ -556,6 +565,28 @@ export function PromotionsView({
                                 </span>
                               </div>
 
+                              {group.hasActiveCampaign && activeOption.status !== 'started' && (
+                                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-200">
+                                  <span>
+                                    ✅ Você já ativou:{' '}
+                                    <strong>{group.campanhaPrincipal.promocaoNome}</strong>{' '}
+                                    · Simulando proposta elegível
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedOptionByRowKey((prev) => ({
+                                        ...prev,
+                                        [rowKey]: getCampaignOptionKey(group.campanhaPrincipal),
+                                      }))
+                                    }
+                                    className="font-semibold text-emerald-300 underline hover:text-emerald-200"
+                                  >
+                                    Voltar para ativa
+                                  </button>
+                                </div>
+                              )}
+
                               {/* Opções selecionáveis quando o anúncio participa/é elegível a múltiplas campanhas */}
                               {group.opcoesCampanha.length > 1 && (
                                 <div
@@ -563,7 +594,9 @@ export function PromotionsView({
                                   data-testid={`promo-options-${group.itemId}`}
                                 >
                                   <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                                    Opções de campanha para este anúncio ({group.opcoesCampanha.length}):
+                                    {group.hasActiveCampaign
+                                      ? `Ativa no anúncio + Propostas elegíveis para simulação (${group.opcoesCampanha.length}):`
+                                      : `Propostas elegíveis para este anúncio (${group.opcoesCampanha.length}):`}
                                   </div>
                                   <div className="flex flex-wrap gap-1.5">
                                     {group.opcoesCampanha.map((opt) => {
@@ -596,7 +629,9 @@ export function PromotionsView({
                                           data-testid={`promo-option-${group.itemId}-${opt.promocaoId || opt.desconto_pct}`}
                                           className={`font-tabular flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
                                             isSelected
-                                              ? 'border-sky-400 bg-sky-500/15 text-slate-100'
+                                              ? opt.status === 'started'
+                                                ? 'border-emerald-400 bg-emerald-500/15 text-slate-100'
+                                                : 'border-sky-400 bg-sky-500/15 text-slate-100'
                                               : 'border-[#334155] bg-slate-900/75 text-slate-300 hover:border-slate-500'
                                           }`}
                                         >
@@ -604,6 +639,11 @@ export function PromotionsView({
                                           <span className="font-sans max-w-[140px] truncate font-medium">
                                             {opt.promocaoNome}
                                           </span>
+                                          {opt.status === 'started' && (
+                                            <span className="font-sans rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold text-emerald-300">
+                                              Ativa
+                                            </span>
+                                          )}
                                           <span className="font-semibold text-amber-300">
                                             -{opt.desconto_pct.toFixed(1)}%
                                           </span>
@@ -637,29 +677,34 @@ export function PromotionsView({
 
                         <td className="px-3 py-3.5 text-right whitespace-nowrap text-slate-300">
                           <div className="font-medium text-slate-200">
-                            Tarifa: {formatBrl(activeOption.tarifa_ml)}
+                            Tarifa ML: {formatBrl(activeOption.tarifa_ml)}
                           </div>
                           {typeof activeOption.comissaoPct === 'number' &&
                             activeOption.comissaoPct > 0 && (
                               <div className="text-[10px] text-slate-400">
-                                {activeOption.tarifaFonte === 'listing_prices' ? 'Oficial ' : ''}
-                                {activeOption.comissaoPct.toFixed(1)}%
-                                {typeof activeOption.taxaFixa === 'number' &&
-                                activeOption.taxaFixa > 0
-                                  ? ` + ${formatBrl(activeOption.taxaFixa)}`
-                                  : ''}
+                                Comissão {activeOption.comissaoPct.toFixed(1)}% + Taxa Fixa{' '}
+                                {formatBrl(activeOption.taxaFixa ?? 0)}
                               </div>
                             )}
-                          <div className="text-[11px] text-slate-400">
-                            Frete: {formatBrl(activeOption.frete)} · Imp:{' '}
-                            {formatBrl(activeOption.imposto_valor)}
+                          <div className="text-[11px] text-slate-300">
+                            Frete Oficial ML: {formatBrl(activeOption.frete)}
+                            {activeOption.frete === 0 &&
+                              (activeOption.freteFonte === 'buyer_pays' ||
+                                activeOption.freeShipping === false) && (
+                                <span className="ml-1 text-[10px] text-slate-400">
+                                  (Comprador)
+                                </span>
+                              )}
                           </div>
-                          {typeof activeOption.gastos === 'number' &&
-                            activeOption.gastos > 0 && (
-                              <div className="text-[11px] text-amber-300">
-                                Gastos: {formatBrl(activeOption.gastos)}/un.
-                              </div>
-                            )}
+                          <div className="text-[10px] text-slate-400">
+                            Imposto: {formatBrl(activeOption.imposto_valor)}
+                            {typeof activeOption.gastos === 'number' &&
+                              activeOption.gastos > 0 && (
+                                <span className="ml-1.5 text-amber-300">
+                                  · Gastos: {formatBrl(activeOption.gastos)}/un.
+                                </span>
+                              )}
+                          </div>
                         </td>
 
                         <td className="px-3 py-3.5 text-right whitespace-nowrap">

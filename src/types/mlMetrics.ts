@@ -258,6 +258,8 @@ export interface MlPromocaoRealItem {
   comissaoPct?: number;
   taxaFixa?: number;
   tarifaFonte?: 'listing_prices' | 'fallback';
+  freteFonte?: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
+  freeShipping?: boolean;
   fonte_promocao?: 'seller_promotions' | 'vitrine_original_price';
   status_custo: 'Com Custo' | 'Sem Custo';
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
