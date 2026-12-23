@@ -11908,6 +11908,14 @@ export function classifyMlPromotionModality(rawType: unknown): {
   switch (t) {
     case 'LIGHTNING':
       return { ...base, code: 'LIGHTNING', label: 'Oferta Relâmpago (LIGHTNING)', isUnknown: false };
+    case 'SMART_LIGHTNING':
+      return {
+        ...base,
+        code: 'SMART_LIGHTNING',
+        label: 'Oferta Relâmpago Compartilhada (SMART_LIGHTNING)',
+        isUnknown: false,
+        coFunded: true,
+      };
     case 'DEAL':
       return { ...base, code: 'DEAL', label: 'Campanha / Deal (DEAL)', isUnknown: false };
     case 'DOD':
@@ -16051,6 +16059,129 @@ export interface ParsedMlSellerShippingCost {
   /** True quando originado de cotação por CEP (/items/{id}/shipping_options) e não do endpoint do vendedor. */
   isEstimatedQuote: boolean;
   reason?: string | null;
+}
+
+export interface MlPromotionQuotePayload {
+  price: number;
+  currencyId: string;
+  comissaoPct: number;
+  comissao: number;
+  comissaoCalculoOrigem: 'valor_calculado_radar' | 'indisponivel';
+  frete: number | null;
+  voceRecebeMl: number | null;
+  tarifaIndisponivel: boolean;
+  freteIndisponivel: boolean;
+  tarifaFonte: 'listing_prices' | 'user_listing_prices' | 'fallback';
+  tarifaOrigem: 'valor_oficial_api' | 'indisponivel';
+  officialSaleFeeAmount: number | null;
+  officialGrossAmount: number | null;
+  officialFixedFee: number | null;
+  officialPercentageFee: number | null;
+  officialFinancingAddOnFee: number | null;
+  fixedFeeAlreadyIncludedInSaleFee: boolean;
+  missingFeeParams: string[];
+  billableWeightNota: string | null;
+  freteFonte: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
+  freteEndpointSource: 'users_shipping_options_free' | 'items_shipping_options_quote' | 'none';
+  freteClassificacao: MlSellerShippingClassification;
+  freteOrigem: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
+  freteListCost: number | null;
+  freteBuyerCost: number | null;
+  freteDiscountAmount: number | null;
+  freteCotacaoEstimada: boolean;
+  freteMotivo: string | null;
+  voceRecebeMlOrigem: 'valor_calculado_radar' | 'indisponivel';
+  voceRecebeMlMotivo: string;
+  netProceeds: null;
+  netProceedsDetails: null;
+}
+
+export function buildMlPromotionQuotePayload(params: {
+  price: number;
+  feeResult: ParsedMlListingPriceFee;
+  shipResult: ParsedMlSellerShippingCost;
+  currencyId?: string;
+}): MlPromotionQuotePayload {
+  const price = Number(Math.max(0, Number(params.price) || 0).toFixed(2));
+  const currencyId = String(params.currencyId || 'BRL').trim().toUpperCase() || 'BRL';
+  const { feeResult, shipResult } = params;
+
+  const tarifaIndisponivel = Boolean(
+    feeResult.tarifaIndisponivel || feeResult.source === 'fallback'
+  );
+  const freteIndisponivel =
+    shipResult.source === 'unavailable' || shipResult.cost === null;
+  const comissaoPct = tarifaIndisponivel
+    ? 0
+    : Number((feeResult.comissaoPct || 0).toFixed(2));
+  const comissao = tarifaIndisponivel
+    ? 0
+    : Number(((price * comissaoPct) / 100).toFixed(2));
+  const frete = freteIndisponivel
+    ? null
+    : Number((shipResult.cost as number).toFixed(2));
+  const voceRecebeMl =
+    tarifaIndisponivel || freteIndisponivel || frete === null
+      ? null
+      : Number((price - comissao - frete).toFixed(2));
+
+  const missingFeeParams = Array.isArray(feeResult.missingFeeParams)
+    ? [...feeResult.missingFeeParams]
+    : [];
+  const billableWeightNota = missingFeeParams.includes('billable_weight')
+    ? 'billable_weight é opcional/contextual no MLB (obrigatório no MLA); sua ausência não bloqueia a cotação, mas pode limitar precisão em logísticas específicas.'
+    : null;
+
+  const freteOrigem: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel' =
+    freteIndisponivel
+      ? 'indisponivel'
+      : shipResult.isEstimatedQuote
+        ? 'valor_calculado_radar'
+        : 'valor_oficial_api';
+
+  // O endpoint de cotação consulta listing_prices + shipping_options/free;
+  // nunca retorna net_proceeds oficial do Mercado Livre.
+  const voceRecebeMlOrigem: 'valor_calculado_radar' | 'indisponivel' =
+    voceRecebeMl !== null ? 'valor_calculado_radar' : 'indisponivel';
+  const voceRecebeMlMotivo =
+    voceRecebeMl !== null
+      ? 'Calculado pelo Radar (preço - comissão - frete); endpoint de cotação não retorna net_proceeds oficial do Mercado Livre.'
+      : 'Indisponível: tarifa ou frete oficial não retornou pela API do Mercado Livre.';
+
+  return {
+    price,
+    currencyId,
+    comissaoPct,
+    comissao,
+    comissaoCalculoOrigem: tarifaIndisponivel ? 'indisponivel' : 'valor_calculado_radar',
+    frete,
+    voceRecebeMl,
+    tarifaIndisponivel,
+    freteIndisponivel,
+    tarifaFonte: feeResult.source,
+    tarifaOrigem: tarifaIndisponivel ? 'indisponivel' : 'valor_oficial_api',
+    officialSaleFeeAmount: feeResult.officialSaleFeeAmount ?? null,
+    officialGrossAmount: feeResult.officialGrossAmount ?? null,
+    officialFixedFee: feeResult.officialFixedFee ?? null,
+    officialPercentageFee: feeResult.officialPercentageFee ?? null,
+    officialFinancingAddOnFee: feeResult.officialFinancingAddOnFee ?? null,
+    fixedFeeAlreadyIncludedInSaleFee: Boolean(feeResult.fixedFeeAlreadyIncludedInSaleFee),
+    missingFeeParams,
+    billableWeightNota,
+    freteFonte: shipResult.source,
+    freteEndpointSource: shipResult.endpointSource,
+    freteClassificacao: shipResult.classification,
+    freteOrigem,
+    freteListCost: shipResult.listCost,
+    freteBuyerCost: shipResult.buyerCost,
+    freteDiscountAmount: shipResult.discountAmount,
+    freteCotacaoEstimada: shipResult.isEstimatedQuote,
+    freteMotivo: shipResult.reason ?? null,
+    voceRecebeMlOrigem,
+    voceRecebeMlMotivo,
+    netProceeds: null,
+    netProceedsDetails: null,
+  };
 }
 
 function extractMlShippingDiscountAmount(rawDiscount: unknown): number | null {

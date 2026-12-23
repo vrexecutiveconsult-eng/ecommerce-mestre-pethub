@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildMlPromotionQuotePayload,
   buildMlPromotionsHeaders,
   classifyMlPromotionModality,
   classifyMlPromotionStatus,
@@ -650,4 +651,224 @@ test('[UNITÁRIO] 43 - simulatePromoPriceMetrics bloqueia lucro e repasse líqui
   assert.equal(blocked.margemPct, null);
   assert.equal(blocked.breakEvenPrice, null);
   assert.equal(blocked.tier, 'indisponivel');
+});
+
+// 44. Evidência real de cotação: 88,71 - 12,42 (14%) - 13,53 = 62,76 (voceRecebeMl é CALCULADO, nunca oficial ML)
+test('[FIXTURE] 44 - buildMlPromotionQuotePayload preserva origem real da evidência 88.71/14%/12.42/13.53/62.76', () => {
+  const feeResult = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 12.42,
+        sale_fee_details: {
+          percentage_fee: 14,
+          fixed_fee: 0,
+          gross_amount: 12.42,
+          financing_add_on_fee: 0,
+        },
+      },
+    ],
+    price: 88.71,
+    listingTypeId: 'gold_special',
+    categoryId: 'MLB108704',
+    logisticType: 'fulfillment',
+    shippingMode: 'me2',
+    billableWeight: 500,
+  });
+
+  const shipResult = parseMlOfficialSellerShippingCost({
+    apiJson: {
+      coverage: {
+        all_country: {
+          list_cost: 13.53,
+        },
+      },
+    },
+    freeShipping: true,
+    price: 88.71,
+    endpointSource: 'users_shipping_options_free',
+  });
+
+  const quote = buildMlPromotionQuotePayload({
+    price: 88.71,
+    feeResult,
+    shipResult,
+    currencyId: 'BRL',
+  });
+
+  assert.equal(quote.currencyId, 'BRL');
+  assert.equal(quote.price, 88.71);
+  assert.equal(quote.comissaoPct, 14);
+  assert.equal(quote.comissao, 12.42);
+  assert.equal(quote.comissaoCalculoOrigem, 'valor_calculado_radar');
+  assert.equal(quote.tarifaOrigem, 'valor_oficial_api');
+  assert.equal(quote.tarifaFonte, 'listing_prices');
+  assert.equal(quote.officialSaleFeeAmount, 12.42);
+  assert.equal(quote.officialPercentageFee, 14);
+  assert.equal(quote.frete, 13.53);
+  assert.equal(quote.freteIndisponivel, false);
+  assert.equal(quote.freteOrigem, 'valor_oficial_api');
+  assert.equal(quote.freteFonte, 'shipping_options_free');
+  assert.equal(quote.freteEndpointSource, 'users_shipping_options_free');
+  assert.equal(quote.freteListCost, 13.53);
+  assert.equal(quote.freteBuyerCost, 0);
+  assert.equal(quote.freteDiscountAmount, null);
+  assert.equal(quote.freteCotacaoEstimada, false);
+  assert.equal(quote.voceRecebeMl, 62.76);
+  // Regra central: endpoint de cotação NÃO retorna net_proceeds oficial
+  assert.equal(quote.voceRecebeMlOrigem, 'valor_calculado_radar');
+  assert.equal(quote.netProceeds, null);
+  assert.equal(quote.netProceedsDetails, null);
+  assert.equal(
+    Number((quote.price - quote.comissao - (quote.frete as number)).toFixed(2)),
+    quote.voceRecebeMl
+  );
+  assert.deepEqual(quote.missingFeeParams, []);
+  assert.equal(quote.billableWeightNota, null);
+});
+
+// 45. Frete indisponível ≠ 0 e tarifa indisponível sem fallback silencioso
+test('[UNITÁRIO] 45 - buildMlPromotionQuotePayload nunca transforma frete/tarifa ausente em zero nem inventa repasse', () => {
+  const unavailableFee = parseMlListingPriceFee({
+    apiJson: null,
+    price: 88.71,
+    listingTypeId: 'gold_special',
+  });
+  const unavailableShip = parseMlOfficialSellerShippingCost({
+    apiJson: null,
+    freeShipping: false,
+    price: 88.71,
+  });
+
+  const q1 = buildMlPromotionQuotePayload({
+    price: 88.71,
+    feeResult: unavailableFee,
+    shipResult: unavailableShip,
+  });
+  assert.equal(q1.tarifaIndisponivel, true);
+  assert.equal(q1.tarifaOrigem, 'indisponivel');
+  assert.equal(q1.comissaoCalculoOrigem, 'indisponivel');
+  assert.equal(q1.freteIndisponivel, true);
+  assert.equal(q1.frete, null);
+  assert.equal(q1.freteOrigem, 'indisponivel');
+  assert.equal(q1.voceRecebeMl, null);
+  assert.equal(q1.voceRecebeMlOrigem, 'indisponivel');
+  assert.equal(q1.netProceeds, null);
+});
+
+// 46. Cotação por CEP estimada não é rotulada como oficial do vendedor
+test('[FIXTURE] 46 - cotação por CEP marca freteOrigem=valor_calculado_radar e freteCotacaoEstimada=true', () => {
+  const feeResult = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 12.42,
+        sale_fee_details: { percentage_fee: 14, fixed_fee: 0 },
+      },
+    ],
+    price: 88.71,
+    listingTypeId: 'gold_special',
+  });
+  const cepShip = parseMlOfficialSellerShippingCost({
+    apiJson: { options: [{ list_cost: 19.9, cost: 0 }] },
+    freeShipping: true,
+    price: 88.71,
+    endpointSource: 'items_shipping_options_quote',
+  });
+
+  const quote = buildMlPromotionQuotePayload({
+    price: 88.71,
+    feeResult,
+    shipResult: cepShip,
+  });
+  assert.equal(quote.frete, 19.9);
+  assert.equal(quote.freteCotacaoEstimada, true);
+  assert.equal(quote.freteOrigem, 'valor_calculado_radar');
+  assert.equal(quote.voceRecebeMlOrigem, 'valor_calculado_radar');
+});
+
+// 47. SMART_LIGHTNING mapeada separadamente de LIGHTNING; tipo desconhecido permanece UNKNOWN
+test('[UNITÁRIO] 47 - classifica SMART_LIGHTNING como modalidade compartilhada distinta de LIGHTNING', () => {
+  const smart = classifyMlPromotionModality('SMART_LIGHTNING');
+  assert.equal(smart.code, 'SMART_LIGHTNING');
+  assert.equal(smart.isUnknown, false);
+  assert.equal(smart.coFunded, true);
+
+  const plain = classifyMlPromotionModality('LIGHTNING');
+  assert.equal(plain.code, 'LIGHTNING');
+  assert.notEqual(smart.code, plain.code);
+  assert.equal(plain.coFunded, false);
+
+  const unknown = classifyMlPromotionModality('NEW_ML_PROMO_XYZ');
+  assert.equal(unknown.code, 'UNKNOWN');
+  assert.equal(unknown.isUnknown, true);
+  assert.match(unknown.label, /NEW_ML_PROMO_XYZ/);
+
+  const parsedSmart = parseStrictOfficialMlPromotionEntry({
+    itemId: 'MLB1000',
+    rawPromo: {
+      id: 'LGH-MLB1000',
+      type: 'SMART_LIGHTNING',
+      status: 'started',
+      original_price: 100,
+      price: 88.71,
+    },
+  });
+  assert.ok(parsedSmart);
+  assert.equal(parsedSmart.modalityCode, 'SMART_LIGHTNING');
+  assert.equal(parsedSmart.promocaoTipo, 'SMART_LIGHTNING');
+  assert.equal(parsedSmart.coFunded, true);
+});
+
+// 48. ID LGH-MLB1000 vindo da API sem name preserva promocaoNome="" e nomeInformadoPelaApi=false
+test('[FIXTURE] 48 - preserva ID LGH-MLB1000 da API sem inventar nome ausente', () => {
+  const parsed = parseStrictOfficialMlPromotionEntry({
+    itemId: 'MLB1000',
+    rawPromo: {
+      id: 'LGH-MLB1000',
+      type: 'SMART_LIGHTNING',
+      status: 'started',
+      price: 88.71,
+    },
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.promocaoId, 'LGH-MLB1000');
+  assert.equal(parsed.promocaoNome, '');
+  assert.equal(parsed.nomeInformadoPelaApi, false);
+  assert.equal(formatMlPromotionDisplayName(parsed.promocaoNome), 'Nome não informado pela API');
+});
+
+// 49. missingFeeParams contendo billable_weight é preservado e explicado sem bloquear MLB
+test('[FIXTURE] 49 - missingFeeParams=[billable_weight] é propagado com nota MLB/MLA sem bloquear cotação', () => {
+  const feeWithoutWeight = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 12.42,
+        sale_fee_details: { percentage_fee: 14, fixed_fee: 0 },
+      },
+    ],
+    price: 88.71,
+    listingTypeId: 'gold_special',
+    categoryId: 'MLB108704',
+    logisticType: 'fulfillment',
+    shippingMode: 'me2',
+    billableWeight: null,
+  });
+  const shipResult = parseMlOfficialSellerShippingCost({
+    apiJson: { coverage: { all_country: { list_cost: 13.53 } } },
+    freeShipping: true,
+    price: 88.71,
+    endpointSource: 'users_shipping_options_free',
+  });
+  const quote = buildMlPromotionQuotePayload({
+    price: 88.71,
+    feeResult: feeWithoutWeight,
+    shipResult,
+  });
+  assert.deepEqual(quote.missingFeeParams, ['billable_weight']);
+  assert.ok(quote.billableWeightNota && /MLB/i.test(quote.billableWeightNota) && /MLA/i.test(quote.billableWeightNota));
+  assert.equal(quote.tarifaIndisponivel, false);
+  assert.equal(quote.voceRecebeMl, 62.76);
+  assert.equal(quote.voceRecebeMlOrigem, 'valor_calculado_radar');
 });

@@ -127,6 +127,9 @@ interface ProfitBreakdownTooltipProps {
   tier: 'favoravel' | 'atencao' | 'prejuizo' | 'sem_custo' | 'indisponivel';
   voceRecebeMlOrigem?: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
   tarifaOrigem?: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
+  freteOrigem?: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
+  freteCotacaoEstimada?: boolean;
+  missingFeeParams?: string[];
 }
 
 function ProfitBreakdownTooltip({
@@ -147,6 +150,9 @@ function ProfitBreakdownTooltip({
   tier,
   voceRecebeMlOrigem,
   tarifaOrigem,
+  freteOrigem,
+  freteCotacaoEstimada,
+  missingFeeParams,
 }: ProfitBreakdownTooltipProps) {
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -316,7 +322,14 @@ function ProfitBreakdownTooltip({
               ) : null}
               <div className="flex items-center justify-between gap-2">
                 <span className="font-sans text-slate-400">
-                  (-) {precoPromocao < 79 && frete > 0 ? 'Custo Fixo / Shipping API [Oficial ML]:' : 'Frete Oficial ML (API) [Oficial ML]:'}
+                  (-) {precoPromocao < 79 && frete > 0 ? 'Custo Fixo / Shipping API' : 'Frete Oficial ML (API)'}
+                  {freteCotacaoEstimada
+                    ? ' [Cotação CEP]'
+                    : freteOrigem === 'valor_oficial_api'
+                      ? ' [Oficial ML]'
+                      : freteOrigem === 'valor_calculado_radar'
+                        ? ' [Estimado]'
+                        : ''}:
                 </span>
                 <span className="text-rose-300">- {formatBrl(frete)}</span>
               </div>
@@ -326,6 +339,14 @@ function ProfitBreakdownTooltip({
                 </span>
                 <span className="font-bold text-sky-300">{formatBrl(voceRecebeMl)}</span>
               </div>
+              {Array.isArray(missingFeeParams) && missingFeeParams.length > 0 && (
+                <div className="rounded bg-slate-900/90 px-1.5 py-1 font-sans text-[10px] leading-snug text-slate-400">
+                  Parâmetros opcionais ausentes em listing_prices: {missingFeeParams.join(', ')}
+                  {missingFeeParams.includes('billable_weight')
+                    ? ' (opcional no MLB; obrigatório no MLA).'
+                    : '.'}
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <span className="font-sans text-slate-400">(-) Imposto cadastrado:</span>
                 <span className="text-rose-300">- {formatBrl(impostoValor)}</span>
@@ -368,12 +389,17 @@ function getCampaignOptionKey(opt: MlPromocaoRealItem): string {
 
 interface PromoLiveQuote {
   price: number;
+  currencyId?: string;
   comissaoPct: number;
   comissao: number;
+  comissaoCalculoOrigem?: 'valor_calculado_radar' | 'indisponivel';
   frete: number | null;
   voceRecebeMl: number | null;
   tarifaIndisponivel?: boolean;
   freteIndisponivel?: boolean;
+  tarifaFonte?: 'listing_prices' | 'user_listing_prices' | 'fallback';
+  tarifaOrigem?: 'valor_oficial_api' | 'indisponivel';
+  missingFeeParams?: string[];
   freteFonte?: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
   freteEndpointSource?: 'users_shipping_options_free' | 'items_shipping_options_quote' | 'none';
   freteClassificacao?:
@@ -382,8 +408,11 @@ interface PromoLiveQuote {
     | 'cotacao_estimada'
     | 'pago_pelo_comprador'
     | 'indisponivel';
+  freteOrigem?: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
   freteCotacaoEstimada?: boolean;
   freteMotivo?: string | null;
+  voceRecebeMlOrigem?: 'valor_calculado_radar' | 'indisponivel';
+  voceRecebeMlMotivo?: string;
 }
 
 export function PromotionsView({
@@ -469,6 +498,10 @@ export function PromotionsView({
         if (opt.categoryId) qs.set('categoryId', opt.categoryId);
         if (opt.listingTypeId) qs.set('listingTypeId', opt.listingTypeId);
         if (opt.logisticType) qs.set('logisticType', opt.logisticType);
+        if (opt.shippingMode) qs.set('shippingMode', opt.shippingMode);
+        if (typeof opt.billableWeight === 'number' && opt.billableWeight > 0) {
+          qs.set('billableWeight', String(Math.round(opt.billableWeight)));
+        }
         qs.set('price', roundedPrice.toFixed(2));
         if (typeof opt.freeShipping === 'boolean') {
           qs.set('freeShipping', String(opt.freeShipping));
@@ -493,17 +526,25 @@ export function PromotionsView({
         }
         const quote: PromoLiveQuote = {
           price: roundedPrice,
+          currencyId: json.currencyId,
           comissaoPct: json.comissaoPct,
           comissao: json.comissao,
+          comissaoCalculoOrigem: json.comissaoCalculoOrigem,
           frete: json.frete ?? null,
           voceRecebeMl: json.voceRecebeMl ?? null,
           tarifaIndisponivel: Boolean(json.tarifaIndisponivel),
           freteIndisponivel: Boolean(json.freteIndisponivel || json.frete === null),
+          tarifaFonte: json.tarifaFonte,
+          tarifaOrigem: json.tarifaOrigem,
+          missingFeeParams: Array.isArray(json.missingFeeParams) ? json.missingFeeParams : undefined,
           freteFonte: json.freteFonte,
           freteEndpointSource: json.freteEndpointSource,
           freteClassificacao: json.freteClassificacao,
+          freteOrigem: json.freteOrigem,
           freteCotacaoEstimada: json.freteCotacaoEstimada,
           freteMotivo: json.freteMotivo ?? null,
+          voceRecebeMlOrigem: json.voceRecebeMlOrigem,
+          voceRecebeMlMotivo: json.voceRecebeMlMotivo,
         };
         quoteCacheRef.current[quoteKey] = quote;
         setLiveQuoteByKey((prev) => ({ ...prev, [quoteKey]: quote }));
@@ -1124,6 +1165,44 @@ export function PromotionsView({
                                 ).toFixed(2)
                               )
                           : null;
+                    const displayTarifaOrigem: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel' =
+                      isTarifaIndisponivel
+                        ? 'indisponivel'
+                        : hasQuoteData
+                          ? liveQuote?.tarifaOrigem ?? 'valor_oficial_api'
+                          : activeOption.tarifaOrigem ?? 'valor_oficial_api';
+                    const displayFreteOrigem: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel' =
+                      isFreteIndisponivel
+                        ? 'indisponivel'
+                        : hasQuoteData
+                          ? liveQuote?.freteOrigem ??
+                            (liveQuote?.freteCotacaoEstimada
+                              ? 'valor_calculado_radar'
+                              : 'valor_oficial_api')
+                          : activeOption.freteOrigem ??
+                            (activeOption.freteCotacaoEstimada
+                              ? 'valor_calculado_radar'
+                              : 'valor_oficial_api');
+                    const displayFreteCotacaoEstimada = Boolean(
+                      hasQuoteData
+                        ? liveQuote?.freteCotacaoEstimada
+                        : activeOption.freteCotacaoEstimada
+                    );
+                    const displayVoceRecebeMlOrigem: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel' =
+                      isDadosMlIndisponiveis || displayVoceRecebeMl === null
+                        ? 'indisponivel'
+                        : hasConfirmedApiNetProceeds && isAtBaseDealPrice && !hasQuoteData
+                          ? 'valor_oficial_api'
+                          : hasQuoteData
+                            ? liveQuote?.voceRecebeMlOrigem ?? 'valor_calculado_radar'
+                            : activeOption.voceRecebeMlOrigem === 'valor_oficial_api' &&
+                                isAtBaseDealPrice &&
+                                hasConfirmedApiNetProceeds
+                              ? 'valor_oficial_api'
+                              : 'valor_calculado_radar';
+                    const displayMissingFeeParams = hasQuoteData
+                      ? liveQuote?.missingFeeParams ?? activeOption.missingFeeParams ?? []
+                      : activeOption.missingFeeParams ?? [];
                     const displayImpostoValor =
                       inferredImpostoPct > 0
                         ? Number((displayDealPrice * (inferredImpostoPct / 100)).toFixed(2))
@@ -1667,8 +1746,28 @@ export function PromotionsView({
                               Você recebe (ML): Aguardando retorno da API ML
                             </div>
                           ) : (
-                            <div className="mt-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                            <div
+                              className="mt-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300"
+                              title={
+                                displayVoceRecebeMlOrigem === 'valor_oficial_api'
+                                  ? 'Repasse oficial (net_proceeds) retornado pela API do Mercado Livre.'
+                                  : hasQuoteData && liveQuote?.voceRecebeMlMotivo
+                                    ? liveQuote.voceRecebeMlMotivo
+                                    : 'Calculado pelo Radar (preço - comissão - frete); não é repasse líquido oficial (net_proceeds) da API ML.'
+                              }
+                            >
                               Você recebe (ML): {formatBrl(displayVoceRecebeMl)}
+                              <span
+                                className={`ml-1 font-sans text-[9px] font-medium ${
+                                  displayVoceRecebeMlOrigem === 'valor_oficial_api'
+                                    ? 'text-emerald-300/90'
+                                    : 'text-slate-300/90'
+                                }`}
+                              >
+                                {displayVoceRecebeMlOrigem === 'valor_oficial_api'
+                                  ? '[Oficial ML]'
+                                  : '[Calculado]'}
+                              </span>
                             </div>
                           )}
                           <div className="mt-0.5 text-[10px] text-slate-400">
@@ -1793,8 +1892,11 @@ export function PromotionsView({
                                   lucroLiquido={displayLucroLiquido}
                                   margemPct={displayMargemPct ?? 0}
                                   tier={displayTier}
-                                  voceRecebeMlOrigem={hasQuoteData ? 'valor_calculado_radar' : activeOption.voceRecebeMlOrigem}
-                                  tarifaOrigem={hasQuoteData ? 'valor_oficial_api' : activeOption.tarifaOrigem}
+                                  voceRecebeMlOrigem={displayVoceRecebeMlOrigem}
+                                  tarifaOrigem={displayTarifaOrigem}
+                                  freteOrigem={displayFreteOrigem}
+                                  freteCotacaoEstimada={displayFreteCotacaoEstimada}
+                                  missingFeeParams={displayMissingFeeParams}
                                 />
                               </div>
                               <div

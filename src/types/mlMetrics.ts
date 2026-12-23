@@ -236,6 +236,7 @@ export type MlPromotionStatusCategory =
 
 export type MlPromotionModalityCode =
   | 'LIGHTNING'
+  | 'SMART_LIGHTNING'
   | 'DEAL'
   | 'DOD'
   | 'PRICE_DISCOUNT'
@@ -323,6 +324,7 @@ export interface MlPromocaoRealItem {
   permalink?: string;
   thumbnail: string;
   promocaoId: string;
+  promocaoIdOrigem?: 'api_ml' | 'interno' | 'ausente';
   promocaoNome: string;
   nomeInformadoPelaApi?: boolean;
   promocaoTipo: string;

@@ -24,6 +24,7 @@ import {
 } from './src/types/mlMetrics';
 import {
   buildOfficialHourlyRankings,
+  buildMlPromotionQuotePayload,
   computeWindowConversionPct,
   groupPromotionsByMlbId,
   resolveRealListingDisplayTitle,
@@ -22334,6 +22335,7 @@ interface MlRealPromotionEntry {
   permalink: string;
   thumbnail: string;
   promocaoId: string;
+  promocaoIdOrigem?: 'api_ml' | 'interno' | 'ausente';
   promocaoNome: string;
   nomeInformadoPelaApi: boolean;
   promocaoTipo: string;
@@ -22457,7 +22459,7 @@ async function handleMlPromotions(
 
   const reqContaId = String(req.query.contaId || req.query.conta_id || '').trim();
   const forceRefresh = isForceRefreshRequest(req);
-  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v20::${reqContaId.toLowerCase() || 'todos'}`;
+  const cacheKey = `${user.usuario.trim().toLowerCase()}::promocoes:v21::${reqContaId.toLowerCase() || 'todos'}`;
   const consultaIso = new Date().toISOString();
 
   if (!forceRefresh) {
@@ -23706,7 +23708,9 @@ async function handleMlPromotions(
             : 'valor_oficial_api';
         const freteOrigem: MlValueOrigin = dealFreteIndisponivel
           ? 'indisponivel'
-          : 'valor_oficial_api';
+          : dealOfficialShip.isEstimatedQuote
+            ? 'valor_calculado_radar'
+            : 'valor_oficial_api';
         const voceRecebeMlOrigem: MlValueOrigin = hasPromoNetProceeds
           ? 'valor_oficial_api'
           : !dealTarifaIndisponivel && !dealFreteIndisponivel
@@ -23757,6 +23761,7 @@ async function handleMlPromotions(
           shippingMode: meta.shippingMode || undefined,
           billableWeight: meta.billableWeight ?? null,
           promocaoId: parsed.promocaoId,
+          promocaoIdOrigem: parsed.promocaoId ? 'api_ml' : 'ausente',
           promocaoNome: parsed.promocaoNome,
           nomeInformadoPelaApi: parsed.nomeInformadoPelaApi,
           promocaoTipo: parsed.promocaoTipo,
@@ -29989,6 +29994,12 @@ async function startServer(): Promise<void> {
     const categoryId = String(req.query.categoryId || req.query.category_id || '').trim().toUpperCase();
     const listingTypeId = String(req.query.listingTypeId || req.query.listing_type_id || '').trim().toLowerCase();
     const logisticType = String(req.query.logisticType || req.query.logistic_type || '').trim().toLowerCase();
+    const shippingMode = String(req.query.shippingMode || req.query.shipping_mode || '').trim().toLowerCase();
+    const rawBillableWeight = Number(req.query.billableWeight ?? req.query.billable_weight ?? '');
+    const billableWeight =
+      Number.isFinite(rawBillableWeight) && rawBillableWeight > 0
+        ? Math.round(rawBillableWeight)
+        : null;
     const price = Number(Number(req.query.price || 0).toFixed(2));
     const rawFreeShip = String(req.query.freeShipping ?? req.query.free_shipping ?? '').trim().toLowerCase();
     const freeShipping =
@@ -30027,6 +30038,9 @@ async function startServer(): Promise<void> {
           categoryId,
           listingTypeId,
           logisticType,
+          shippingMode,
+          billableWeight,
+          currencyId: 'BRL',
           price,
         }),
         fetchMlOfficialSellerShippingCost({
@@ -30038,34 +30052,14 @@ async function startServer(): Promise<void> {
         }),
       ]);
 
-      const tarifaIndisponivel = Boolean(feeResult.tarifaIndisponivel || feeResult.source === 'fallback');
-      const freteIndisponivel =
-        shipResult.source === 'unavailable' || shipResult.cost === null;
-      const comissaoPct = tarifaIndisponivel ? 0 : Number((feeResult.comissaoPct || 0).toFixed(2));
-      const comissao = tarifaIndisponivel ? 0 : Number(((price * comissaoPct) / 100).toFixed(2));
-      const frete = freteIndisponivel ? null : Number((shipResult.cost as number).toFixed(2));
-      const voceRecebeMl =
-        tarifaIndisponivel || freteIndisponivel || frete === null
-          ? null
-          : Number((price - comissao - frete).toFixed(2));
-
-      res.status(200).json({
+      const quotePayload = buildMlPromotionQuotePayload({
         price,
-        comissaoPct,
-        comissao,
-        frete,
-        voceRecebeMl,
-        tarifaIndisponivel,
-        freteIndisponivel,
-        freteFonte: shipResult.source,
-        freteEndpointSource: shipResult.endpointSource,
-        freteClassificacao: shipResult.classification,
-        freteListCost: shipResult.listCost,
-        freteBuyerCost: shipResult.buyerCost,
-        freteDiscountAmount: shipResult.discountAmount,
-        freteCotacaoEstimada: shipResult.isEstimatedQuote,
-        freteMotivo: shipResult.reason ?? null,
+        feeResult,
+        shipResult,
+        currencyId: 'BRL',
       });
+
+      res.status(200).json(quotePayload);
     } catch (err) {
       console.error('[Promocoes Cotacao] Erro ao consultar API oficial ML:', err);
       res.status(502).json({ error: 'Falha ao consultar tarifa/frete oficial no Mercado Livre.' });
