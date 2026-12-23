@@ -34,7 +34,6 @@ import {
   formatBrl,
   generateListingSuggestions,
   getMlListingTypeBadgeInfo,
-  getMlOfficialFixedFeeByPrice,
   groupMonitoredListingsByModality,
   isAllowedBrazilMarketplaceUrl,
   parseNumeroBR,
@@ -845,13 +844,11 @@ export function ListingsManagerView({
         ? realMatch!.comissaoPct!
         : item.comissaoPct > 0
           ? item.comissaoPct
-          : modalityInfo.isPremium
-            ? 17
-            : 12;
+          : 0;
       const taxaFixa = hasOfficialFee
         ? realMatch!.taxaFixa ?? 0
-        : item.taxaFixa ?? getMlOfficialFixedFeeByPrice(item.preco);
-      const frete = item.freteEstimado ?? (item.preco >= 79 ? 18.5 : 0);
+        : item.taxaFixa ?? 0;
+      const frete = item.freteEstimado ?? 0;
 
       const baseBreakdown = calculatePricingBreakdown({
         precoVenda: item.preco,
@@ -895,10 +892,7 @@ export function ListingsManagerView({
         meuCusto: custo,
         impostoPct: imposto,
         comissaoPct: comissao,
-        taxaFixa:
-          promoPrice > 0 && promoPrice < 79 && item.taxaFixa === undefined
-            ? getMlOfficialFixedFeeByPrice(promoPrice)
-            : taxaFixa,
+        taxaFixa,
         freteEstimado: frete,
       });
 
@@ -1431,6 +1425,7 @@ export function ListingsManagerView({
 
       {subTab === 'promocoes' && (
         <PromotionsView
+          authToken={authToken}
           hasConnectedOAuth={hasConnectedOAuth}
           promosData={promosData}
           promosLoading={promosLoading}

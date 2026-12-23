@@ -3423,10 +3423,21 @@ test('buildCampaignSuggestionForListing computes roas_objetivo = 1 / Margem_Liqu
       atualizadoEmBr: '17/12/2026 10:00',
     },
   ];
+  const econWithoutOverride = resolveListingRealCostEconomics({
+    precoVenda: 200,
+    sellerSku: 'SKU-HIGH',
+    listingTypeId: 'gold_special',
+    freteOverride: 20,
+    inventoryItems: inv,
+  });
+  // Sem comissaoPctOverride vindo da API listing_prices, não inventa 12% fixo
+  assert.equal(econWithoutOverride.comissaoPct, 0);
+
   const econHigh = resolveListingRealCostEconomics({
     precoVenda: 200,
     sellerSku: 'SKU-HIGH',
-    listingTypeId: 'gold_special', // 12%
+    listingTypeId: 'gold_special',
+    comissaoPctOverride: 12,
     freteOverride: 20,
     inventoryItems: inv,
   });
@@ -3597,16 +3608,16 @@ test('buildMlPromotionsHeaders includes mandatory version: v2 header and Bearer 
   );
 });
 
-test('normalizeMlPromotionStatus maps active/started, candidate, pending, and ignores finished', () => {
+test('normalizeMlPromotionStatus maps active/started, candidate, pending, finished, and unknown', () => {
   assert.equal(normalizeMlPromotionStatus('started'), 'started');
   assert.equal(normalizeMlPromotionStatus('ACTIVE'), 'started');
   assert.equal(normalizeMlPromotionStatus('candidate'), 'candidate');
   assert.equal(normalizeMlPromotionStatus('pending'), 'pending');
-  assert.equal(normalizeMlPromotionStatus('finished'), null);
-  assert.equal(normalizeMlPromotionStatus(''), null);
+  assert.equal(normalizeMlPromotionStatus('finished'), 'finished');
+  assert.equal(normalizeMlPromotionStatus(''), 'unknown');
 });
 
-test('extractMlPromotionPriceAndDiscount parses explicit price, suggested_discounted_price, and percentage fallback', () => {
+test('extractMlPromotionPriceAndDiscount preserves null when price is missing and never invents percentage fallback or R$ 0,00', () => {
   const direct = extractMlPromotionPriceAndDiscount({
     rawPromo: { original_price: 200, price: 160 },
     fallbackPrice: 199,
@@ -3623,12 +3634,24 @@ test('extractMlPromotionPriceAndDiscount parses explicit price, suggested_discou
   assert.equal(suggested.dealPrice, 85);
   assert.equal(suggested.descontoPct, 15);
 
+  // Sem preço numérico explícito na API, preserva null (nunca 0 nem estimativa por discount_percentage)
   const pctOnly = extractMlPromotionPriceAndDiscount({
     rawPromo: { original_price: 120, discount_percentage: 25 },
     fallbackPrice: 120,
   });
-  assert.equal(pctOnly.dealPrice, 90);
-  assert.equal(pctOnly.descontoPct, 25);
+  assert.equal(pctOnly.dealPrice, null);
+  assert.equal(pctOnly.precoMin, null);
+  assert.equal(pctOnly.precoMax, null);
+  assert.equal(pctOnly.descontoPct, null);
+  assert.equal(pctOnly.hasOfficialRange, false);
+
+  // Zero literal explícito na API permanece 0 (distinto de null/ausente)
+  const explicitZero = extractMlPromotionPriceAndDiscount({
+    rawPromo: { status: 'started', original_price: 120, price: 0 },
+    fallbackPrice: 120,
+  });
+  assert.equal(explicitZero.dealPrice, 0);
+  assert.equal(explicitZero.descontoPct, 100);
 });
 
 test('calculateExactRoasItemMetrics blocks missing/zero cost and computes exact ROAS and daily budget when cost > 0', () => {
@@ -5976,7 +5999,7 @@ test('getMlListingTypeBadgeInfo identifica gold_pro como Premium e gold_special 
   assert.equal(classic.isClassic, true);
 });
 
-test('parseMlListingPriceFee extrai tarifa oficial exata de /sites/MLB/listing_prices e faz fallback seguro', () => {
+test('parseMlListingPriceFee extrai tarifa oficial exata de /sites/MLB/listing_prices e retorna tarifaIndisponivel quando ausente', () => {
   const officialObj = parseMlListingPriceFee({
     apiJson: {
       listing_type_id: 'gold_pro',
@@ -5991,9 +6014,12 @@ test('parseMlListingPriceFee extrai tarifa oficial exata de /sites/MLB/listing_p
     listingTypeId: 'gold_pro',
   });
   assert.equal(officialObj.source, 'listing_prices');
-  assert.equal(officialObj.saleFeeAmount, 16.5);
+  assert.equal(officialObj.officialSaleFeeAmount, 16.5);
+  assert.equal(officialObj.officialGrossAmount, 16.5);
+  assert.equal(officialObj.officialFixedFee, 6.25);
   assert.equal(officialObj.comissaoPct, 17.5);
-  assert.equal(officialObj.taxaFixa, 6.25);
+  assert.equal(officialObj.taxaFixa, 0);
+  assert.equal(officialObj.tarifaIndisponivel, false);
 
   const officialArr = parseMlListingPriceFee({
     apiJson: [
@@ -6013,16 +6039,19 @@ test('parseMlListingPriceFee extrai tarifa oficial exata de /sites/MLB/listing_p
   });
   assert.equal(officialArr.source, 'listing_prices');
   assert.equal(officialArr.saleFeeAmount, 21.6);
+  assert.equal(officialArr.officialSaleFeeAmount, 21.6);
   assert.equal(officialArr.comissaoPct, 12);
 
-  const fallbackFee = parseMlListingPriceFee({
+  const unavailableFee = parseMlListingPriceFee({
     apiJson: null,
     price: 60,
     listingTypeId: 'gold_pro',
   });
-  assert.equal(fallbackFee.source, 'fallback');
-  assert.equal(fallbackFee.comissaoPct, 17);
-  assert.equal(fallbackFee.taxaFixa, 6);
+  assert.equal(unavailableFee.source, 'fallback');
+  assert.equal(unavailableFee.tarifaIndisponivel, true);
+  assert.equal(unavailableFee.comissaoPct, 0);
+  assert.equal(unavailableFee.officialSaleFeeAmount, null);
+  assert.equal(unavailableFee.officialFixedFee, null);
 });
 
 test('parseStrictOfficialMlPromotionEntry filtra estritamente started/candidate com campanha real e rejeita pending/sintéticas', () => {
@@ -6195,7 +6224,7 @@ test('groupPromotionsByModality e groupMonitoredListingsByModality agrupam Clás
   assert.equal(listingCards[0].variants[1].modalityLabel, '💎 Premium');
 });
 
-test('parseMlOfficialSellerShippingCost extrai list_cost oficial quando free_shipping=true e retorna 0 sem estimativa R$ 18,50', () => {
+test('parseMlOfficialSellerShippingCost extrai list_cost oficial, diferencia cotação CEP e retorna unavailable/null quando API não responde', () => {
   const officialFreeShip = parseMlOfficialSellerShippingCost({
     apiJson: {
       coverage: {
@@ -6206,31 +6235,64 @@ test('parseMlOfficialSellerShippingCost extrai list_cost oficial quando free_shi
       },
     },
     freeShipping: true,
+    endpointSource: 'users_shipping_options_free',
   });
   assert.equal(officialFreeShip.source, 'shipping_options_free');
   assert.equal(officialFreeShip.cost, 21.45);
+  assert.equal(officialFreeShip.listCost, 21.45);
   assert.equal(officialFreeShip.freeShipping, true);
+  assert.equal(officialFreeShip.isEstimatedQuote, false);
 
-  const buyerPays = parseMlOfficialSellerShippingCost({
+  // Item < R$ 79 com free_shipping=false ainda cobra custo fixo operacional retornado em list_cost
+  const fixedOperationalUnder79 = parseMlOfficialSellerShippingCost({
     apiJson: {
       coverage: {
         all_country: {
-          list_cost: 24.9,
+          list_cost: 7.9,
         },
       },
     },
     freeShipping: false,
+    price: 49.9,
+    endpointSource: 'users_shipping_options_free',
   });
-  assert.equal(buyerPays.source, 'buyer_pays');
-  assert.equal(buyerPays.cost, 0);
-  assert.equal(buyerPays.freeShipping, false);
+  assert.equal(fixedOperationalUnder79.source, 'shipping_options_free');
+  assert.equal(fixedOperationalUnder79.classification, 'custo_operacional_vendedor');
+  assert.equal(fixedOperationalUnder79.cost, 7.9);
+  assert.equal(fixedOperationalUnder79.freeShipping, false);
+
+  const buyerPaysZeroListCost = parseMlOfficialSellerShippingCost({
+    apiJson: {
+      coverage: {
+        all_country: {
+          list_cost: 0,
+        },
+      },
+    },
+    freeShipping: false,
+    endpointSource: 'users_shipping_options_free',
+  });
+  assert.equal(buyerPaysZeroListCost.source, 'buyer_pays');
+  assert.equal(buyerPaysZeroListCost.classification, 'pago_pelo_comprador');
+  assert.equal(buyerPaysZeroListCost.cost, 0);
+  assert.equal(buyerPaysZeroListCost.freeShipping, false);
+
+  // Sem retorno da API, mesmo com free_shipping=false, NÃO assume custo zero ao vendedor!
+  const missingApiWithFreeShipFalse = parseMlOfficialSellerShippingCost({
+    apiJson: null,
+    freeShipping: false,
+  });
+  assert.equal(missingApiWithFreeShipFalse.source, 'unavailable');
+  assert.equal(missingApiWithFreeShipFalse.classification, 'indisponivel');
+  assert.equal(missingApiWithFreeShipFalse.cost, null);
 
   const unavailableNoFixedEstimate = parseMlOfficialSellerShippingCost({
     apiJson: null,
     freeShipping: true,
   });
   assert.equal(unavailableNoFixedEstimate.source, 'unavailable');
-  assert.equal(unavailableNoFixedEstimate.cost, 0);
+  assert.equal(unavailableNoFixedEstimate.classification, 'indisponivel');
+  assert.equal(unavailableNoFixedEstimate.cost, null);
 });
 
 test('groupPromotionsByMlbId consolida duplicatas de variação pelo mesmo nome/ID de campanha e prioriza started', () => {

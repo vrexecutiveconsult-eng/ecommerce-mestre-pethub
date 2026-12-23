@@ -214,6 +214,102 @@ export interface MlRoasItemRecord {
   sheetRow?: number;
 }
 
+export type MlPromotionCanonicalStatus =
+  | 'started'
+  | 'candidate'
+  | 'pending'
+  | 'paused'
+  | 'finished'
+  | 'cancelled'
+  | 'unavailable'
+  | 'unknown';
+
+export type MlPromotionStatusCategory =
+  | 'ativa'
+  | 'elegivel'
+  | 'futura'
+  | 'pausada'
+  | 'encerrada'
+  | 'cancelada'
+  | 'indisponivel'
+  | 'desconhecido';
+
+export type MlPromotionModalityCode =
+  | 'LIGHTNING'
+  | 'DEAL'
+  | 'DOD'
+  | 'PRICE_DISCOUNT'
+  | 'MARKETPLACE_CAMPAIGN'
+  | 'SELLER_CAMPAIGN'
+  | 'SMART'
+  | 'PRE_NEGOTIATED'
+  | 'VOLUME'
+  | 'SELLER_COUPON_CAMPAIGN'
+  | 'PRICE_MATCHING'
+  | 'PRICE_MATCHING_MELI_ALL'
+  | 'UNHEALTHY_STOCK'
+  | 'UNKNOWN';
+
+export interface MlNetProceedsDetails {
+  amount: number | null;
+  currencyId: string | null;
+  sellingFee: number | null;
+  shippingFee: number | null;
+  sourceFormat: 'number' | 'object';
+}
+
+export type MlValueOrigin =
+  | 'valor_oficial_api'
+  | 'valor_calculado_radar'
+  | 'indisponivel';
+
+export type MlSellerShippingClassification =
+  | 'custo_operacional_vendedor'
+  | 'beneficio_frete_gratis'
+  | 'cotacao_estimada'
+  | 'pago_pelo_comprador'
+  | 'indisponivel';
+
+export interface MlPromotionsQueryError {
+  endpoint: string;
+  itemId?: string;
+  campaignId?: string;
+  httpStatus?: number | null;
+  errorType:
+    | 'http_400'
+    | 'http_401'
+    | 'http_403'
+    | 'http_404'
+    | 'http_429'
+    | 'http_5xx'
+    | 'timeout'
+    | 'network_error'
+    | 'invalid_json'
+    | 'incomplete_response'
+    | 'token_expired'
+    | 'schema_mismatch';
+  message: string;
+  occurredAtIso: string;
+}
+
+export interface MlPromotionsCoverageSummary {
+  totalCampanhasEncontradas: number;
+  totalCampanhasConsultadas: number;
+  totalCampanhasNaoConsultadas?: number;
+  totalAnunciosAtivos: number;
+  totalAnunciosConsultados: number;
+  totalAnunciosProcessados?: number;
+  totalAnunciosPendentes?: number;
+  totalAnunciosComFalhaListingPrices?: number;
+  totalPaginasConsultadas: number;
+  coberturaIncompleta: boolean;
+  motivosIncompletude: string[];
+  anunciosComErro: number;
+  errosConsulta: MlPromotionsQueryError[];
+  totalRegistrosNaoAtivos: number;
+  totalModalidadesNaoMapeadas: number;
+}
+
 export interface MlPromocaoRealItem {
   contaId: string;
   nomeConta: string;
@@ -228,15 +324,43 @@ export interface MlPromocaoRealItem {
   thumbnail: string;
   promocaoId: string;
   promocaoNome: string;
+  nomeInformadoPelaApi?: boolean;
   promocaoTipo: string;
-  status: 'started' | 'candidate' | 'pending';
-  statusLabel: 'Ativa' | 'Elegível';
-  original_price: number;
+  modalidadeCodigo?: MlPromotionModalityCode;
+  modalidadeLabel?: string;
+  isModalidadeDesconhecida?: boolean;
+  modalidadeCoFunded?: boolean;
+  modalidadeMeliFullFunded?: boolean;
+  modalidadeFullLiquidation?: boolean;
+  status: MlPromotionCanonicalStatus;
+  rawStatus?: string;
+  statusCategoria?: MlPromotionStatusCategory;
+  statusLabel:
+    | 'Ativa'
+    | 'Elegível'
+    | 'Futura'
+    | 'Pausada'
+    | 'Encerrada'
+    | 'Cancelada'
+    | 'Indisponível'
+    | 'Desconhecido';
+  dataInicio?: string | null;
+  dataFim?: string | null;
+  original_price: number | null;
+  originalPriceSource?: 'api_promotion' | 'api_offer' | null;
   deal_price: number;
-  desconto_pct: number;
+  desconto_pct: number | null;
+  descontoSource?: 'api_offer' | 'calculado_radar' | 'indisponivel';
   preco_atual: number;
   precoMin?: number;
   precoMax?: number;
+  precoSugerido?: number | null;
+  hasSuggestedPrice?: boolean;
+  suggestedPriceSource?:
+    | 'suggested_discounted_price'
+    | 'offer_suggested_discounted_price'
+    | 'offer_new_price'
+    | null;
   lucroMin?: number | null;
   lucroMax?: number | null;
   margemMin?: number | null;
@@ -265,22 +389,49 @@ export interface MlPromocaoRealItem {
   mappedSku?: string;
   comissaoPct?: number;
   taxaFixa?: number;
+  officialSaleFeeAmount?: number | null;
+  officialGrossAmount?: number | null;
+  officialFixedFee?: number | null;
+  officialPercentageFee?: number | null;
+  officialFinancingAddOnFee?: number | null;
+  missingFeeParams?: string[];
   tarifaFonte?:
     | 'promotion_net_proceeds'
     | 'order_sale_fee'
     | 'user_listing_prices'
     | 'listing_prices'
     | 'fallback';
+  tarifaOrigem?: MlValueOrigin;
+  freteOrigem?: MlValueOrigin;
+  voceRecebeMlOrigem?: MlValueOrigin;
   tarifaIndisponivel?: boolean;
   freteIndisponivel?: boolean;
   voceRecebeMl?: number | null;
   netProceeds?: number | null;
+  netProceedsDetails?: MlNetProceedsDetails | null;
+  reducaoTarifaMl?: number | null;
+  reducaoTarifaOrigem?: MlValueOrigin;
+  reducaoTarifaIndisponivelMotivo?: string | null;
+  feeDiscount?: number | null;
+  meliPercentage?: number | null;
+  sellerPercentage?: number | null;
   logisticType?: string;
+  shippingMode?: string;
+  billableWeight?: number | null;
   freteFonte?: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
+  freteEndpointSource?: 'users_shipping_options_free' | 'items_shipping_options_quote' | 'none';
+  freteClassificacao?: MlSellerShippingClassification;
+  freteListCost?: number | null;
+  freteBuyerCost?: number | null;
+  freteDiscountAmount?: number | null;
+  freteCotacaoEstimada?: boolean;
+  freteMotivo?: string | null;
   freeShipping?: boolean;
   fonte_promocao?: 'seller_promotions' | 'vitrine_original_price';
   status_custo: 'Com Custo' | 'Sem Custo';
   classificacao: 'lucrativa' | 'prejuizo' | 'sem_custo';
+  dataConsultaIso?: string;
+  rawPayloadSnapshot?: Record<string, unknown>;
 }
 
 export interface MlGroupedPromotionItem {
@@ -300,7 +451,7 @@ export interface MlGroupedPromotionItem {
   categoryId?: string;
   catalogProductId?: string;
   mappedSku?: string;
-  statusPrincipal: 'started' | 'candidate' | 'pending';
+  statusPrincipal: MlPromotionCanonicalStatus;
   statusPrincipalLabel: '✅ Você já ativou' | '🔥 Promoção Válida - Ativar';
   hasActiveCampaign: boolean;
   hasEligibleCampaign: boolean;
@@ -339,6 +490,12 @@ export interface MlPromocoesResponse {
   cacheHit: boolean;
   cacheTtlMinutos: number;
   atualizadoEmBr?: string;
+  dataConsultaIso?: string;
+  cacheExpiresAtIso?: string;
+  dadosDesatualizados?: boolean;
+  isStale?: boolean;
+  avisoErroAtualizacao?: string | null;
+  consultaStatus?: 'ok' | 'parcial' | 'erro' | 'desatualizado' | 'sem_conexao';
   gastosMensaisTotais?: number;
   metaLucro?: { tipo: 'pct' | 'brl'; valor: number } | null;
   campanhasUsuario: Array<{
@@ -346,14 +503,38 @@ export interface MlPromocoesResponse {
     nomeConta: string;
     sellerId: string;
     id: string;
-    nome: string;
+    nome: string | null;
+    nomeInformadoPelaApi?: boolean;
     tipo: string;
     status: string;
     dataInicio: string;
     dataFim: string;
   }>;
   promocoes: MlPromocaoRealItem[];
+  promocoesNaoAtivas?: Array<{
+    contaId: string;
+    itemId: string;
+    promocaoId: string;
+    promocaoNome: string | null;
+    promocaoTipo: string;
+    status: MlPromotionCanonicalStatus;
+    rawStatus: string;
+    statusCategoria: MlPromotionStatusCategory;
+    dataInicio: string | null;
+    dataFim: string | null;
+    isModalidadeDesconhecida: boolean;
+    rawPayloadSnapshot?: Record<string, unknown>;
+  }>;
+  modalidadesNaoMapeadas?: Array<{
+    contaId: string;
+    itemId: string;
+    promocaoId: string;
+    rawType: string;
+    rawStatus: string;
+    rawPayloadSnapshot: Record<string, unknown>;
+  }>;
   promocoesAgrupadas?: MlGroupedPromotionItem[];
+  cobertura?: MlPromotionsCoverageSummary;
   resumo: {
     totalAnunciosUnicos?: number;
     totalPromocoes?: number;
@@ -363,6 +544,8 @@ export interface MlPromocoesResponse {
     totalLucroPositivo: number;
     totalPrejuizo?: number;
     totalEmPrejuizoOuAbaixoMeta?: number;
+    totalNaoAtivas?: number;
+    totalModalidadesNaoMapeadas?: number;
   };
   aviso_permissao?: string | null;
   permissionError?: boolean;

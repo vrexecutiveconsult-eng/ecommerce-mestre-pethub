@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   formatBrl,
+  formatMlPromotionDisplayName,
   getMlListingTypeBadgeInfo,
   groupPromotionsByMlbId,
   groupPromotionsByModality,
@@ -37,6 +38,7 @@ export type PromoStatusFilter =
   | 'sem_custo';
 
 interface PromotionsViewProps {
+  authToken?: string;
   hasConnectedOAuth: boolean;
   promosData: MlPromocoesResponse | null;
   promosLoading: boolean;
@@ -112,6 +114,8 @@ interface ProfitBreakdownTooltipProps {
   comissaoValor: number;
   comissaoPct: number;
   taxaFixa: number;
+  reducaoTarifaMl?: number | null;
+  reducaoTarifaIndisponivelMotivo?: string | null;
   frete: number;
   voceRecebeMl: number;
   impostoValor: number;
@@ -121,6 +125,8 @@ interface ProfitBreakdownTooltipProps {
   lucroLiquido: number;
   margemPct: number;
   tier: 'favoravel' | 'atencao' | 'prejuizo' | 'sem_custo' | 'indisponivel';
+  voceRecebeMlOrigem?: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
+  tarifaOrigem?: 'valor_oficial_api' | 'valor_calculado_radar' | 'indisponivel';
 }
 
 function ProfitBreakdownTooltip({
@@ -128,6 +134,8 @@ function ProfitBreakdownTooltip({
   comissaoValor,
   comissaoPct,
   taxaFixa,
+  reducaoTarifaMl = null,
+  reducaoTarifaIndisponivelMotivo = null,
   frete,
   voceRecebeMl,
   impostoValor,
@@ -137,6 +145,8 @@ function ProfitBreakdownTooltip({
   lucroLiquido,
   margemPct,
   tier,
+  voceRecebeMlOrigem,
+  tarifaOrigem,
 }: ProfitBreakdownTooltipProps) {
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -279,7 +289,7 @@ function ProfitBreakdownTooltip({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="font-sans text-slate-400">
-                  (-) Comissão ML ({comissaoPct.toFixed(1)}%):
+                  (-) Comissão ML ({comissaoPct.toFixed(1)}%){tarifaOrigem === 'valor_oficial_api' ? ' [Oficial ML]' : tarifaOrigem === 'valor_calculado_radar' ? ' [Calculado]' : ''}:
                 </span>
                 <span className="text-rose-300">- {formatBrl(comissaoValor)}</span>
               </div>
@@ -289,15 +299,30 @@ function ProfitBreakdownTooltip({
                   <span className="text-rose-300">- {formatBrl(taxaFixa)}</span>
                 </div>
               )}
+              {typeof reducaoTarifaMl === 'number' && reducaoTarifaMl > 0 ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-sans text-emerald-300">
+                    🎁 Redução de tarifa ML [Oficial ML]:
+                  </span>
+                  <span className="font-semibold text-emerald-300">
+                    +{formatBrl(reducaoTarifaMl)}
+                  </span>
+                </div>
+              ) : reducaoTarifaIndisponivelMotivo &&
+                /net_proceeds/i.test(reducaoTarifaIndisponivelMotivo) ? (
+                <div className="rounded bg-slate-900/90 px-1.5 py-1 font-sans text-[10px] leading-snug text-slate-400">
+                  Redução de tarifa ML: indisponível (API não comprova desconto sobre tarifa padrão).
+                </div>
+              ) : null}
               <div className="flex items-center justify-between gap-2">
                 <span className="font-sans text-slate-400">
-                  (-) {precoPromocao < 79 && frete > 0 ? 'Custo Fixo / Shipping API:' : 'Frete Oficial ML (API):'}
+                  (-) {precoPromocao < 79 && frete > 0 ? 'Custo Fixo / Shipping API [Oficial ML]:' : 'Frete Oficial ML (API) [Oficial ML]:'}
                 </span>
                 <span className="text-rose-300">- {formatBrl(frete)}</span>
               </div>
               <div className="my-1 flex items-center justify-between gap-2 border-y border-slate-700/70 py-1">
                 <span className="font-sans font-semibold text-sky-300">
-                  (=) Você recebe no ML:
+                  (=) Você recebe no ML{voceRecebeMlOrigem === 'valor_oficial_api' ? ' [Oficial ML]' : voceRecebeMlOrigem === 'valor_calculado_radar' ? ' [Calculado]' : ''}:
                 </span>
                 <span className="font-bold text-sky-300">{formatBrl(voceRecebeMl)}</span>
               </div>
@@ -341,7 +366,28 @@ function getCampaignOptionKey(opt: MlPromocaoRealItem): string {
   return `${opt.promocaoId}::${opt.promocaoNome}::${opt.deal_price.toFixed(2)}::${opt.status}`;
 }
 
+interface PromoLiveQuote {
+  price: number;
+  comissaoPct: number;
+  comissao: number;
+  frete: number | null;
+  voceRecebeMl: number | null;
+  tarifaIndisponivel?: boolean;
+  freteIndisponivel?: boolean;
+  freteFonte?: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
+  freteEndpointSource?: 'users_shipping_options_free' | 'items_shipping_options_quote' | 'none';
+  freteClassificacao?:
+    | 'custo_operacional_vendedor'
+    | 'beneficio_frete_gratis'
+    | 'cotacao_estimada'
+    | 'pago_pelo_comprador'
+    | 'indisponivel';
+  freteCotacaoEstimada?: boolean;
+  freteMotivo?: string | null;
+}
+
 export function PromotionsView({
+  authToken,
   hasConnectedOAuth,
   promosData,
   promosLoading,
@@ -370,6 +416,115 @@ export function PromotionsView({
     Record<string, number>
   >({});
   const [copiedPriceKey, setCopiedPriceKey] = useState<string | null>(null);
+  const [liveQuoteByKey, setLiveQuoteByKey] = useState<Record<string, PromoLiveQuote>>({});
+  const [quoteLoadingBySimKey, setQuoteLoadingBySimKey] = useState<Record<string, boolean>>({});
+  const quoteCacheRef = useRef<Record<string, PromoLiveQuote>>({});
+  const quoteTimersRef = useRef<Record<string, number>>({});
+  const latestQuotePriceRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(quoteTimersRef.current).forEach((timerId) => {
+        window.clearTimeout(timerId);
+      });
+    };
+  }, []);
+
+  const scheduleLiveQuote = (
+    simKey: string,
+    opt: MlPromocaoRealItem,
+    nextPrice: number,
+    immediate = false
+  ) => {
+    if (!authToken || !opt.itemId || !Number.isFinite(nextPrice) || nextPrice <= 0) {
+      return;
+    }
+    const roundedPrice = Number(nextPrice.toFixed(2));
+    const quoteKey = `${opt.itemId.toUpperCase()}::${roundedPrice.toFixed(2)}`;
+    latestQuotePriceRef.current[simKey] = roundedPrice;
+
+    const prevTimer = quoteTimersRef.current[simKey];
+    if (prevTimer) {
+      window.clearTimeout(prevTimer);
+      delete quoteTimersRef.current[simKey];
+    }
+
+    const cached = quoteCacheRef.current[quoteKey];
+    if (cached) {
+      setLiveQuoteByKey((prev) =>
+        prev[quoteKey] ? prev : { ...prev, [quoteKey]: cached }
+      );
+      setQuoteLoadingBySimKey((prev) =>
+        prev[simKey] ? { ...prev, [simKey]: false } : prev
+      );
+      return;
+    }
+
+    const runFetch = async () => {
+      setQuoteLoadingBySimKey((prev) => ({ ...prev, [simKey]: true }));
+      try {
+        const qs = new URLSearchParams();
+        if (opt.contaId) qs.set('contaId', opt.contaId);
+        qs.set('itemId', opt.itemId);
+        if (opt.categoryId) qs.set('categoryId', opt.categoryId);
+        if (opt.listingTypeId) qs.set('listingTypeId', opt.listingTypeId);
+        if (opt.logisticType) qs.set('logisticType', opt.logisticType);
+        qs.set('price', roundedPrice.toFixed(2));
+        if (typeof opt.freeShipping === 'boolean') {
+          qs.set('freeShipping', String(opt.freeShipping));
+        }
+
+        const resp = await fetch(`/api/ml/promocoes/cotacao?${qs.toString()}`, {
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        });
+        if (!resp.ok) return;
+        const json = (await resp.json().catch(() => null)) as Partial<PromoLiveQuote> | null;
+        if (
+          !json ||
+          typeof json.comissaoPct !== 'number' ||
+          typeof json.comissao !== 'number' ||
+          (json.frete !== null && typeof json.frete !== 'number') ||
+          (json.voceRecebeMl !== null && typeof json.voceRecebeMl !== 'number')
+        ) {
+          return;
+        }
+        const quote: PromoLiveQuote = {
+          price: roundedPrice,
+          comissaoPct: json.comissaoPct,
+          comissao: json.comissao,
+          frete: json.frete ?? null,
+          voceRecebeMl: json.voceRecebeMl ?? null,
+          tarifaIndisponivel: Boolean(json.tarifaIndisponivel),
+          freteIndisponivel: Boolean(json.freteIndisponivel || json.frete === null),
+          freteFonte: json.freteFonte,
+          freteEndpointSource: json.freteEndpointSource,
+          freteClassificacao: json.freteClassificacao,
+          freteCotacaoEstimada: json.freteCotacaoEstimada,
+          freteMotivo: json.freteMotivo ?? null,
+        };
+        quoteCacheRef.current[quoteKey] = quote;
+        setLiveQuoteByKey((prev) => ({ ...prev, [quoteKey]: quote }));
+      } catch {
+        // Mantém os últimos valores conhecidos em caso de erro de rede transitório
+      } finally {
+        if (latestQuotePriceRef.current[simKey] === roundedPrice) {
+          setQuoteLoadingBySimKey((prev) => ({ ...prev, [simKey]: false }));
+        }
+      }
+    };
+
+    if (immediate) {
+      void runFetch();
+    } else {
+      quoteTimersRef.current[simKey] = window.setTimeout(() => {
+        delete quoteTimersRef.current[simKey];
+        void runFetch();
+      }, 350);
+    }
+  };
 
   const handleCopySimulatedPrice = (simKey: string, price: number) => {
     const formatted = price.toFixed(2).replace('.', ',');
@@ -633,8 +788,53 @@ export function PromotionsView({
           </div>
         )}
 
+        {(promosData?.dadosDesatualizados || promosData?.isStale) && (
+          <div
+            role="status"
+            data-testid="promocoes-stale-warning"
+            className="flex items-start gap-2.5 rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 text-xs text-amber-100"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <div>
+              <div className="font-bold text-amber-200">
+                Dados desatualizados{promosData.atualizadoEmBr ? ` — última consulta válida em ${promosData.atualizadoEmBr}` : ''}
+              </div>
+              {promosData.avisoErroAtualizacao && (
+                <p className="mt-0.5 text-[11px] text-amber-200/85">
+                  {promosData.avisoErroAtualizacao}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {promosData?.cobertura?.coberturaIncompleta && (
+          <div
+            role="status"
+            data-testid="promocoes-incomplete-warning"
+            className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <div>
+              <div className="font-bold text-amber-200">
+                Resposta incompleta ({promosData.cobertura.totalCampanhasConsultadas}/{promosData.cobertura.totalCampanhasEncontradas} campanhas · {promosData.cobertura.totalAnunciosConsultados}/{promosData.cobertura.totalAnunciosAtivos} anúncios)
+              </div>
+              {promosData.cobertura.motivosIncompletude.length > 0 && (
+                <p className="mt-0.5 text-[11px] text-amber-200/85">
+                  {promosData.cobertura.motivosIncompletude.join(' ')}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
         {promosError && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+          <div
+            role="alert"
+            data-testid="promocoes-error-warning"
+            className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200"
+          >
+            <span className="font-bold">Falha na consulta: </span>
             {promosError}
           </div>
         )}
@@ -645,13 +845,17 @@ export function PromotionsView({
           {promosLoading && groupedPromos.length === 0 ? (
             <div className="flex items-center justify-center gap-2 p-10 text-xs text-slate-300">
               <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
-              Consultando promoções reais em /seller-promotions no Mercado Livre...
+              Consulta em andamento em /seller-promotions no Mercado Livre...
             </div>
           ) : visibleRows.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-400">
-              {groupedPromos.length === 0
-                ? 'Nenhuma promoção ativa ou elegível retornada para esta conta no momento.'
-                : 'Nenhuma promoção encontrada com o filtro selecionado.'}
+              {promosError && groupedPromos.length === 0
+                ? 'Falha na consulta ao Mercado Livre. Não é possível confirmar ausência de promoções.'
+                : promosData?.cobertura?.coberturaIncompleta && groupedPromos.length === 0
+                  ? 'Resposta incompleta da API do Mercado Livre. Tente atualizar novamente.'
+                  : groupedPromos.length === 0
+                    ? 'Nenhuma promoção encontrada para esta conta na última consulta concluída.'
+                    : 'Nenhuma promoção encontrada com o filtro selecionado.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -750,32 +954,65 @@ export function PromotionsView({
                         )
                       : Number(activeOption.deal_price || 0);
 
-                    const isTarifaIndisponivel = Boolean(
-                      activeOption.tarifaIndisponivel ||
-                        activeOption.tarifaFonte === 'fallback'
-                    );
-                    const isFreteIndisponivel = Boolean(
-                      activeOption.freteIndisponivel ||
-                        activeOption.freteFonte === 'unavailable'
-                    );
+                    const quoteKey = `${activeOption.itemId.toUpperCase()}::${effectiveSimPrice.toFixed(2)}`;
+                    const liveQuote = liveQuoteByKey[quoteKey];
+                    const isQuoteLoading = Boolean(quoteLoadingBySimKey[simKey]);
+                    const hasQuoteData = Boolean(liveQuote);
+
+                    const isTarifaIndisponivel = hasQuoteData
+                      ? Boolean(liveQuote?.tarifaIndisponivel)
+                      : Boolean(
+                          activeOption.tarifaIndisponivel ||
+                            activeOption.tarifaFonte === 'fallback'
+                        );
+                    const isFreteIndisponivel = hasQuoteData
+                      ? Boolean(liveQuote?.freteIndisponivel)
+                      : Boolean(
+                          activeOption.freteIndisponivel ||
+                            activeOption.freteFonte === 'unavailable'
+                        );
                     const isDadosMlIndisponiveis =
                       isTarifaIndisponivel || isFreteIndisponivel;
+
+                    const baseGastos = Number(activeOption.gastos ?? 0);
+                    const liveGastos =
+                      baseGastos > 0 && activeOption.deal_price > 0
+                        ? Number(
+                            (
+                              baseGastos *
+                              (effectiveSimPrice / activeOption.deal_price)
+                            ).toFixed(2)
+                          )
+                        : baseGastos;
+
+                    const activeComissaoPct = hasQuoteData
+                      ? liveQuote!.comissaoPct
+                      : Number(activeOption.comissaoPct ?? 0);
+                    const activeFrete = hasQuoteData
+                      ? Number(liveQuote!.frete ?? 0)
+                      : Number(activeOption.frete ?? 0);
 
                     const liveSim = hasRange
                       ? simulatePromoPriceMetrics({
                           simulatedPrice: effectiveSimPrice,
-                          originalPrice: activeOption.original_price,
+                          originalPrice: activeOption.original_price ?? 0,
                           custoReal:
                             activeOption.status_custo === 'Com Custo'
                               ? activeOption.custo_real
                               : null,
-                          comissaoPct: Number(activeOption.comissaoPct ?? 0),
-                          frete: Number(activeOption.frete ?? 0),
+                          comissaoPct: activeComissaoPct,
+                          frete: activeFrete,
                           impostoPct: inferredImpostoPct,
-                          gastosUnitario: Number(activeOption.gastos ?? 0),
-                          taxaFixaOverride: Number(activeOption.taxaFixa ?? 0),
-                          baseDealPrice: Number(activeOption.deal_price ?? 0),
-                          baseTarifaMl: Number(activeOption.tarifa_ml ?? 0),
+                          gastosUnitario: liveGastos,
+                          taxaFixaOverride: hasQuoteData
+                            ? 0
+                            : Number(activeOption.taxaFixa ?? 0),
+                          baseDealPrice: hasQuoteData
+                            ? effectiveSimPrice
+                            : Number(activeOption.deal_price ?? 0),
+                          baseTarifaMl: hasQuoteData
+                            ? liveQuote!.comissao
+                            : Number(activeOption.tarifa_ml ?? 0),
                           tarifaIndisponivel: isTarifaIndisponivel,
                           freteIndisponivel: isFreteIndisponivel,
                           profitTarget: promosData?.metaLucro ?? null,
@@ -785,7 +1022,7 @@ export function PromotionsView({
                     const minRangeSim = hasRange
                       ? simulatePromoPriceMetrics({
                           simulatedPrice: precoMin,
-                          originalPrice: activeOption.original_price,
+                          originalPrice: activeOption.original_price ?? 0,
                           custoReal:
                             activeOption.status_custo === 'Com Custo'
                               ? activeOption.custo_real
@@ -793,7 +1030,15 @@ export function PromotionsView({
                           comissaoPct: Number(activeOption.comissaoPct ?? 0),
                           frete: Number(activeOption.frete ?? 0),
                           impostoPct: inferredImpostoPct,
-                          gastosUnitario: Number(activeOption.gastos ?? 0),
+                          gastosUnitario:
+                            baseGastos > 0 && activeOption.deal_price > 0
+                              ? Number(
+                                  (
+                                    baseGastos *
+                                    (precoMin / activeOption.deal_price)
+                                  ).toFixed(2)
+                                )
+                              : baseGastos,
                           taxaFixaOverride: Number(activeOption.taxaFixa ?? 0),
                           baseDealPrice: Number(activeOption.deal_price ?? 0),
                           baseTarifaMl: Number(activeOption.tarifa_ml ?? 0),
@@ -806,7 +1051,7 @@ export function PromotionsView({
                     const maxRangeSim = hasRange
                       ? simulatePromoPriceMetrics({
                           simulatedPrice: precoMax,
-                          originalPrice: activeOption.original_price,
+                          originalPrice: activeOption.original_price ?? 0,
                           custoReal:
                             activeOption.status_custo === 'Com Custo'
                               ? activeOption.custo_real
@@ -814,7 +1059,15 @@ export function PromotionsView({
                           comissaoPct: Number(activeOption.comissaoPct ?? 0),
                           frete: Number(activeOption.frete ?? 0),
                           impostoPct: inferredImpostoPct,
-                          gastosUnitario: Number(activeOption.gastos ?? 0),
+                          gastosUnitario:
+                            baseGastos > 0 && activeOption.deal_price > 0
+                              ? Number(
+                                  (
+                                    baseGastos *
+                                    (precoMax / activeOption.deal_price)
+                                  ).toFixed(2)
+                                )
+                              : baseGastos,
                           taxaFixaOverride: Number(activeOption.taxaFixa ?? 0),
                           baseDealPrice: Number(activeOption.deal_price ?? 0),
                           baseTarifaMl: Number(activeOption.tarifa_ml ?? 0),
@@ -825,28 +1078,52 @@ export function PromotionsView({
                       : null;
 
                     const displayDealPrice = effectiveSimPrice;
-                    const displayDescontoPct = liveSim
-                      ? liveSim.descontoPct
+                    const displayDescontoPct: number | null = liveSim
+                      ? (activeOption.original_price !== null ? liveSim.descontoPct : null)
                       : activeOption.desconto_pct;
-                    const displayComissaoPct = Number(activeOption.comissaoPct ?? 0);
-                    const displayTaxaFixa = Number(activeOption.taxaFixa ?? 0);
-                    const custoShippingApi = Number(activeOption.frete ?? 0);
+                    const displayComissaoPct = activeComissaoPct;
+                    const displayTaxaFixa = hasQuoteData
+                      ? 0
+                      : Number(activeOption.taxaFixa ?? 0);
+                    const custoShippingApi = activeFrete;
                     const displayComissaoValor = !isTarifaIndisponivel
-                      ? Number((displayDealPrice * (displayComissaoPct / 100)).toFixed(2))
+                      ? hasQuoteData
+                        ? liveQuote!.comissao
+                        : Number((displayDealPrice * (displayComissaoPct / 100)).toFixed(2))
                       : 0;
                     const displayTarifaMl = !isTarifaIndisponivel
                       ? Number((displayComissaoValor + displayTaxaFixa).toFixed(2))
                       : 0;
-                    const displayVoceRecebeMl = !isDadosMlIndisponiveis
-                      ? Number(
-                          (
-                            displayDealPrice -
-                            displayComissaoValor -
-                            displayTaxaFixa -
-                            custoShippingApi
-                          ).toFixed(2)
-                        )
-                      : null;
+                    const hasConfirmedApiNetProceeds =
+                      typeof activeOption.netProceeds === 'number' &&
+                      Number.isFinite(activeOption.netProceeds) &&
+                      activeOption.netProceeds > 0 &&
+                      activeOption.netProceeds < activeOption.deal_price;
+                    const isAtBaseDealPrice =
+                      Math.abs(effectiveSimPrice - Number(activeOption.deal_price || 0)) < 0.01;
+                    const displayReducaoTarifaMl =
+                      typeof activeOption.reducaoTarifaMl === 'number' &&
+                      Number.isFinite(activeOption.reducaoTarifaMl) &&
+                      activeOption.reducaoTarifaMl > 0 &&
+                      activeOption.reducaoTarifaOrigem === 'valor_oficial_api' &&
+                      isAtBaseDealPrice
+                        ? Number(activeOption.reducaoTarifaMl)
+                        : null;
+                    const displayVoceRecebeMl =
+                      hasConfirmedApiNetProceeds && isAtBaseDealPrice && !hasQuoteData
+                        ? Number((activeOption.netProceeds as number).toFixed(2))
+                        : !isDadosMlIndisponiveis
+                          ? hasQuoteData
+                            ? liveQuote!.voceRecebeMl
+                            : Number(
+                                (
+                                  displayDealPrice -
+                                  displayComissaoValor -
+                                  displayTaxaFixa -
+                                  custoShippingApi
+                                ).toFixed(2)
+                              )
+                          : null;
                     const displayImpostoValor =
                       inferredImpostoPct > 0
                         ? Number((displayDealPrice * (inferredImpostoPct / 100)).toFixed(2))
@@ -856,7 +1133,6 @@ export function PromotionsView({
                       activeOption.custo_real !== null
                         ? Number(activeOption.custo_real)
                         : null;
-                    const liveGastos = Number(activeOption.gastos ?? 0);
                     const breakEvenDenom =
                       1 - (displayComissaoPct + inferredImpostoPct) / 100;
                     const displayBreakEvenPrice =
@@ -1030,8 +1306,13 @@ export function PromotionsView({
                                 <span>{group.nomeConta}</span>
                                 <span aria-hidden="true">·</span>
                                 <span className="text-slate-300">
-                                  {activeOption.promocaoNome}
+                                  {formatMlPromotionDisplayName(activeOption.promocaoNome)}
                                 </span>
+                                {activeOption.isModalidadeDesconhecida && (
+                                  <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.2 text-[9px] font-semibold text-amber-200">
+                                    Modalidade não identificada
+                                  </span>
+                                )}
                               </div>
 
                               {hasRange && (
@@ -1066,19 +1347,27 @@ export function PromotionsView({
                                           </>
                                         )}
                                     </span>
-                                    <span
-                                      className={`font-tabular rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                                        displayTier === 'favoravel'
-                                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                          : displayTier === 'atencao'
-                                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                                            : displayTier === 'prejuizo'
-                                              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-                                              : 'border-slate-600 bg-slate-900 text-slate-300'
-                                      }`}
-                                    >
-                                      Simulado: {formatBrl(effectiveSimPrice)}
-                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {isQuoteLoading && (
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-300">
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                          Atualizando tarifa/frete...
+                                        </span>
+                                      )}
+                                      <span
+                                        className={`font-tabular rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                          displayTier === 'favoravel'
+                                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                            : displayTier === 'atencao'
+                                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                                              : displayTier === 'prejuizo'
+                                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                                : 'border-slate-600 bg-slate-900 text-slate-300'
+                                        }`}
+                                      >
+                                        Simulado: {formatBrl(effectiveSimPrice)}
+                                      </span>
+                                    </div>
                                   </div>
 
                                   <input
@@ -1095,6 +1384,13 @@ export function PromotionsView({
                                           ...prev,
                                           [simKey]: nextVal,
                                         }));
+                                        scheduleLiveQuote(simKey, activeOption, nextVal);
+                                      }
+                                    }}
+                                    onPointerUp={(e) => {
+                                      const nextVal = Number((e.target as HTMLInputElement).value);
+                                      if (Number.isFinite(nextVal)) {
+                                        scheduleLiveQuote(simKey, activeOption, nextVal, true);
                                       }
                                     }}
                                     className={`h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 ${sliderAccentClass}`}
@@ -1104,12 +1400,13 @@ export function PromotionsView({
                                     <div className="flex items-center gap-1.5">
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
                                           setSimulatedPriceByOptKey((prev) => ({
                                             ...prev,
                                             [simKey]: precoMin,
-                                          }))
-                                        }
+                                          }));
+                                          scheduleLiveQuote(simKey, activeOption, precoMin, true);
+                                        }}
                                         className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
                                           Math.abs(effectiveSimPrice - precoMin) < 0.02
                                             ? 'border-sky-400 bg-sky-500/20 text-sky-200'
@@ -1120,12 +1417,13 @@ export function PromotionsView({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
                                           setSimulatedPriceByOptKey((prev) => ({
                                             ...prev,
                                             [simKey]: precoMax,
-                                          }))
-                                        }
+                                          }));
+                                          scheduleLiveQuote(simKey, activeOption, precoMax, true);
+                                        }}
                                         className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
                                           Math.abs(effectiveSimPrice - precoMax) < 0.02
                                             ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
@@ -1243,7 +1541,7 @@ export function PromotionsView({
                                         >
                                           <span>{opt.status === 'started' ? '✅' : '🔥'}</span>
                                           <span className="font-sans max-w-[140px] truncate font-medium">
-                                            {opt.promocaoNome}
+                                            {formatMlPromotionDisplayName(opt.promocaoNome)}
                                           </span>
                                           {opt.status === 'started' && (
                                             <span className="font-sans rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold text-emerald-300">
@@ -1252,7 +1550,11 @@ export function PromotionsView({
                                           )}
                                           <span className="text-slate-500">•</span>
                                           <span className="font-semibold text-amber-300">
-                                            {formatBrl(opt.deal_price)}
+                                            {typeof opt.deal_price === 'number' &&
+                                            Number.isFinite(opt.deal_price) &&
+                                            opt.deal_price > 0
+                                              ? formatBrl(opt.deal_price)
+                                              : 'Preço indisponível'}
                                           </span>
                                           <span className={`font-bold ${optProfitTone}`}>
                                             {opt.status_custo === 'Com Custo' &&
@@ -1272,13 +1574,22 @@ export function PromotionsView({
                         </td>
 
                         <td className="px-3 py-3.5 text-right whitespace-nowrap">
-                          <div className="text-[11px] text-slate-400 line-through">
-                            {formatBrl(activeOption.original_price)}
-                          </div>
+                          {activeOption.original_price !== null &&
+                          activeOption.original_price > 0 ? (
+                            <div className="text-[11px] text-slate-400 line-through">
+                              {formatBrl(activeOption.original_price)}
+                            </div>
+                          ) : (
+                            <div className="font-sans text-[10px] text-slate-500">
+                              Original não informado pela API
+                            </div>
+                          )}
                           <div className="text-sm font-bold text-amber-300">
-                            {formatBrl(displayDealPrice)}
+                            {Number.isFinite(displayDealPrice) && displayDealPrice > 0
+                              ? formatBrl(displayDealPrice)
+                              : 'Preço indisponível'}
                           </div>
-                          {displayDescontoPct > 0 && (
+                          {displayDescontoPct !== null && displayDescontoPct > 0 && (
                             <span className="text-[10px] font-semibold text-emerald-300">
                               -{displayDescontoPct.toFixed(1)}% OFF
                             </span>
@@ -1310,6 +1621,13 @@ export function PromotionsView({
                               Comissão ML ({displayComissaoPct.toFixed(1)}%): {formatBrl(displayComissaoValor)}
                             </div>
                           )}
+                          {!isTarifaIndisponivel &&
+                            typeof displayReducaoTarifaMl === 'number' &&
+                            displayReducaoTarifaMl > 0 && (
+                            <div className="mt-0.5 inline-flex items-center rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-300">
+                              🎁 Redução de tarifa ML: +{formatBrl(displayReducaoTarifaMl)}
+                            </div>
+                          )}
                           {isFreteIndisponivel ? (
                             <div className="font-sans text-[11px] font-medium text-amber-300">
                               Frete Oficial ML: Aguardando retorno da API ML
@@ -1322,11 +1640,26 @@ export function PromotionsView({
                               {formatBrl(custoShippingApi)}
                               {custoShippingApi === 0 &&
                                 (activeOption.freteFonte === 'buyer_pays' ||
-                                  activeOption.freeShipping === false) && (
+                                  activeOption.freteClassificacao === 'pago_pelo_comprador') && (
                                   <span className="ml-1 text-[10px] text-slate-400">
                                     (Comprador)
                                   </span>
                                 )}
+                              {(hasQuoteData
+                                ? liveQuote?.freteCotacaoEstimada
+                                : activeOption.freteCotacaoEstimada) && (
+                                <span
+                                  className="ml-1 text-[10px] text-amber-300/90"
+                                  title={
+                                    (hasQuoteData
+                                      ? liveQuote?.freteMotivo
+                                      : activeOption.freteMotivo) ||
+                                    'Cotação por CEP (pode divergir da cobrança final do vendedor).'
+                                  }
+                                >
+                                  (Cotação CEP)
+                                </span>
+                              )}
                             </div>
                           )}
                           {isDadosMlIndisponiveis || displayVoceRecebeMl === null ? (
@@ -1340,12 +1673,11 @@ export function PromotionsView({
                           )}
                           <div className="mt-0.5 text-[10px] text-slate-400">
                             Imposto: {formatBrl(displayImpostoValor)}
-                            {typeof activeOption.gastos === 'number' &&
-                              activeOption.gastos > 0 && (
-                                <span className="ml-1.5 text-amber-300">
-                                  · Gastos: {formatBrl(activeOption.gastos)}/un.
-                                </span>
-                              )}
+                            {liveGastos > 0 && (
+                              <span className="ml-1.5 text-amber-300">
+                                · Gastos: {formatBrl(liveGastos)}/un.
+                              </span>
+                            )}
                           </div>
                         </td>
 
@@ -1450,15 +1782,19 @@ export function PromotionsView({
                                   comissaoValor={displayComissaoValor}
                                   comissaoPct={displayComissaoPct}
                                   taxaFixa={displayTaxaFixa}
+                                  reducaoTarifaMl={displayReducaoTarifaMl}
+                                  reducaoTarifaIndisponivelMotivo={activeOption.reducaoTarifaIndisponivelMotivo ?? null}
                                   frete={custoShippingApi}
                                   voceRecebeMl={displayVoceRecebeMl ?? 0}
                                   impostoValor={displayImpostoValor}
                                   custoReal={activeOption.custo_real ?? 0}
-                                  gastosUnitario={activeOption.gastos ?? 0}
+                                  gastosUnitario={liveGastos}
                                   breakEvenPrice={displayBreakEvenPrice}
                                   lucroLiquido={displayLucroLiquido}
                                   margemPct={displayMargemPct ?? 0}
                                   tier={displayTier}
+                                  voceRecebeMlOrigem={hasQuoteData ? 'valor_calculado_radar' : activeOption.voceRecebeMlOrigem}
+                                  tarifaOrigem={hasQuoteData ? 'valor_oficial_api' : activeOption.tarifaOrigem}
                                 />
                               </div>
                               <div

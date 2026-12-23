@@ -2082,23 +2082,33 @@ export default function App() {
                   aria-label={pillar.label}
                   title={isCollapsed ? pillar.sidebarLabel : undefined}
                   data-testid={`pillar-nav-${pillar.id}`}
-                  className={`flex min-h-[44px] w-full items-center rounded-xl text-sm font-medium transition whitespace-nowrap ${
+                  className={`group relative flex min-h-[44px] w-full items-center rounded-xl text-sm font-medium transition-all duration-200 ease-out whitespace-nowrap ${
                     isCollapsed
                       ? 'justify-center px-2 py-2.5'
                       : 'gap-3 px-3.5 py-2.5 text-left'
                   } ${
                     isActive
                       ? 'border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 to-cyan-500/10 text-emerald-200 shadow-[0_6px_18px_rgba(16,185,129,0.12)]'
-                      : 'border border-transparent text-slate-300 hover:bg-white/[0.04] hover:text-slate-100'
+                      : 'border border-transparent text-slate-300 hover:translate-x-0.5 hover:bg-white/[0.04] hover:text-slate-100'
                   }`}
                 >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r bg-emerald-400 transition-all duration-200 ease-out ${
+                      isActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+                    }`}
+                  />
                   <Icon
-                    className={`h-[18px] w-[18px] shrink-0 ${
-                      isActive ? 'text-emerald-400' : 'text-slate-400'
+                    className={`h-[18px] w-[18px] shrink-0 transition-transform duration-200 ease-out ${
+                      isActive
+                        ? 'scale-105 text-emerald-400'
+                        : 'text-slate-400 group-hover:scale-105 group-hover:text-slate-200'
                     }`}
                   />
                   {!isCollapsed && (
-                    <span className="truncate">{pillar.sidebarLabel}</span>
+                    <span className="truncate transition-colors duration-200">
+                      {pillar.sidebarLabel}
+                    </span>
                   )}
                 </button>
               );
@@ -2495,9 +2505,10 @@ export default function App() {
             {/* Barra Horizontal de Sub-Abas do Pilar Atual */}
             {activePillar.tabs.length > 1 && (
               <div
+                key={`subtabs-${activePillar.id}`}
                 role="tablist"
                 aria-label={`Navegação de ${activePillar.label}`}
-                className="mb-4 flex items-center gap-1 overflow-x-auto border-b border-white/[0.08]"
+                className="subtab-bar-enter mb-4 flex items-center gap-1 overflow-x-auto border-b border-white/[0.08]"
               >
                 {activePillar.tabs.map((tab) => {
                   const TabIcon = tab.icon;
@@ -2510,22 +2521,24 @@ export default function App() {
                       aria-selected={isTabActive}
                       onClick={() => handleSelectModule(tab.id)}
                       data-testid={`subtab-${tab.id}`}
-                      className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 border-b-2 px-3.5 py-2 text-xs font-semibold transition whitespace-nowrap ${
+                      className={`group relative inline-flex min-h-[40px] shrink-0 items-center gap-2 border-b-2 px-3.5 py-2 text-xs font-semibold transition-all duration-200 ease-out whitespace-nowrap ${
                         isTabActive
                           ? 'border-emerald-400 text-emerald-300'
                           : 'border-transparent text-slate-400 hover:border-slate-600 hover:text-slate-100'
                       }`}
                     >
                       <TabIcon
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          isTabActive ? 'text-emerald-400' : 'text-slate-500'
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-out ${
+                          isTabActive
+                            ? 'scale-105 text-emerald-400'
+                            : 'text-slate-500 group-hover:scale-105 group-hover:text-slate-300'
                         }`}
                       />
                       <span>{tab.label}</span>
                       {tab.id === 'mapeamento_estoque' && stockMappingCounts && (
                         <span
                           data-testid="subtab-mapeamento-counts"
-                          className="font-tabular inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-semibold"
+                          className="font-tabular inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-semibold transition-colors duration-200"
                         >
                           <span className="inline-flex items-center gap-1 text-emerald-300">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
@@ -2544,7 +2557,10 @@ export default function App() {
               </div>
             )}
 
-            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+            <div
+              key={`header-${activePillar.id}-${currentSubTab.id}`}
+              className="pillar-header-enter mb-4 flex flex-wrap items-baseline justify-between gap-2"
+            >
               <div>
                 <h1 className="font-display text-xl font-bold tracking-tight text-slate-50 text-balance">
                   {currentSubTab.label}
@@ -2584,6 +2600,10 @@ export default function App() {
               </div>
             )}
 
+            <div
+              key={`panel-${activePillar.id}-${currentSubTab.id}`}
+              className="tab-panel-enter"
+            >
             {activeModule === 'resumo' && (
               <ExecutiveSummaryView
                 usuario={authSession.user.usuario}
@@ -2902,6 +2922,7 @@ export default function App() {
                 nomeExibicao={authSession.user.nomeExibicao}
               />
             )}
+            </div>
           </main>
         </div>
       </div>

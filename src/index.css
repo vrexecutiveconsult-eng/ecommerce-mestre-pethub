@@ -221,7 +221,10 @@
   .compare-hover-box:hover .compare-hover-cta,
   .badge-pulse-glow,
   .stats-bar-fade-enter,
-  .card-enter-smooth {
+  .card-enter-smooth,
+  .tab-panel-enter,
+  .pillar-header-enter,
+  .subtab-bar-enter {
     animation: none;
     transition: none;
     transform: none;
@@ -256,6 +259,54 @@
 
 .card-enter-smooth {
   animation: cardEnterSmooth 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes tabPanelEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tab-panel-enter {
+  animation: tabPanelEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes pillarHeaderEnter {
+  0% {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.pillar-header-enter {
+  animation: pillarHeaderEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes subtabBarEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.subtab-bar-enter {
+  animation: subtabBarEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
 }
 
 @keyframes pulseGlowEmerald {
