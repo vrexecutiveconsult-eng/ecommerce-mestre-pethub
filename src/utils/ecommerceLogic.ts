@@ -15893,10 +15893,50 @@ export interface ParsedMlListingPriceFee {
   officialFinancingAddOnFee: number | null;
   fixedFeeAlreadyIncludedInSaleFee: boolean;
   missingFeeParams: string[];
+  feeAmountDiffFromPercentage: number | null;
+  hasFeeAmountDivergence: boolean;
+  feeAmountDivergenceNota: string | null;
   comissaoPct: number;
   taxaFixa: number;
   listingTypeId: string;
   tarifaIndisponivel?: boolean;
+}
+
+/**
+ * Monta os query params oficiais de GET /sites/MLB/listing_prices sem inventar
+ * parâmetros logísticos ausentes (logistic_type, shipping_mode, billable_weight).
+ */
+export function buildMlListingPricesQueryParams(params: {
+  price: number;
+  categoryId?: string;
+  listingTypeId?: string;
+  logisticType?: string;
+  shippingMode?: string;
+  billableWeight?: number | null;
+  currencyId?: string;
+}): URLSearchParams {
+  const price = Number(Math.max(0, Number(params.price) || 0).toFixed(2));
+  const categoryId = String(params.categoryId || '').trim().toUpperCase();
+  const listingTypeId = String(params.listingTypeId || '').trim().toLowerCase();
+  const logisticType = String(params.logisticType || '').trim().toLowerCase();
+  const shippingMode = String(params.shippingMode || '').trim().toLowerCase();
+  const billableWeight =
+    typeof params.billableWeight === 'number' &&
+    Number.isFinite(params.billableWeight) &&
+    params.billableWeight > 0
+      ? Math.round(params.billableWeight)
+      : null;
+  const currencyId = String(params.currencyId || 'BRL').trim().toUpperCase() || 'BRL';
+
+  const qs = new URLSearchParams();
+  if (price > 0) qs.set('price', price.toFixed(2));
+  if (categoryId) qs.set('category_id', categoryId);
+  if (listingTypeId) qs.set('listing_type_id', listingTypeId);
+  qs.set('currency_id', currencyId);
+  if (logisticType) qs.set('logistic_type', logisticType);
+  if (shippingMode) qs.set('shipping_mode', shippingMode);
+  if (billableWeight !== null) qs.set('billable_weight', String(billableWeight));
+  return qs;
 }
 
 export function parseMlListingPriceFee(params: {
@@ -15987,6 +16027,9 @@ export function parseMlListingPriceFee(params: {
       officialFinancingAddOnFee: null,
       fixedFeeAlreadyIncludedInSaleFee: false,
       missingFeeParams,
+      feeAmountDiffFromPercentage: null,
+      hasFeeAmountDivergence: false,
+      feeAmountDivergenceNota: null,
       comissaoPct: 0,
       taxaFixa: 0,
       listingTypeId: resolvedListingTypeId,
@@ -16024,6 +16067,23 @@ export function parseMlListingPriceFee(params: {
   // para não somar a taxa fixa duas vezes quando o custo operacional vem da API de shipping.
   // Todos os valores literais da API permanecem preservados em official*.
   const comissaoValor = Number(((price * percentageFee) / 100).toFixed(2));
+  const expectedTotalWithDetails = Number(
+    (
+      comissaoValor +
+      (officialFixedFee ?? 0) +
+      (officialFinancingAddOnFee ?? 0)
+    ).toFixed(2)
+  );
+  const feeAmountDiffFromPercentage =
+    officialSaleFeeAmount !== null
+      ? Number((officialSaleFeeAmount - expectedTotalWithDetails).toFixed(2))
+      : null;
+  const hasFeeAmountDivergence =
+    feeAmountDiffFromPercentage !== null &&
+    Math.abs(feeAmountDiffFromPercentage) > 0.05;
+  const feeAmountDivergenceNota = hasFeeAmountDivergence
+    ? `Divergência entre sale_fee_amount oficial (${officialSaleFeeAmount!.toFixed(2)}) e soma percentual+fixa+financiamento (${expectedTotalWithDetails.toFixed(2)}): diferença de ${feeAmountDiffFromPercentage!.toFixed(2)}. Valores oficiais preservados sem ajuste silencioso.`
+    : null;
 
   return {
     source: params.officialSource || 'listing_prices',
@@ -16032,10 +16092,14 @@ export function parseMlListingPriceFee(params: {
     officialSaleFeeAmount,
     officialGrossAmount,
     officialFixedFee,
-    officialPercentageFee: percentageFee,
+    // Preserva estritamente o percentual retornado pela API (null quando omitido).
+    officialPercentageFee,
     officialFinancingAddOnFee,
     fixedFeeAlreadyIncludedInSaleFee,
     missingFeeParams,
+    feeAmountDiffFromPercentage,
+    hasFeeAmountDivergence,
+    feeAmountDivergenceNota,
     comissaoPct: percentageFee,
     taxaFixa: 0,
     listingTypeId: resolvedListingTypeId,
@@ -16079,6 +16143,10 @@ export interface MlPromotionQuotePayload {
   officialPercentageFee: number | null;
   officialFinancingAddOnFee: number | null;
   fixedFeeAlreadyIncludedInSaleFee: boolean;
+  fixedFeeNota: string;
+  feeAmountDiffFromPercentage: number | null;
+  hasFeeAmountDivergence: boolean;
+  feeAmountDivergenceNota: string | null;
   missingFeeParams: string[];
   billableWeightNota: string | null;
   freteFonte: 'shipping_options_free' | 'buyer_pays' | 'unavailable';
@@ -16090,6 +16158,7 @@ export interface MlPromotionQuotePayload {
   freteDiscountAmount: number | null;
   freteCotacaoEstimada: boolean;
   freteMotivo: string | null;
+  freteCobrancaEfetivaNota: string;
   voceRecebeMlOrigem: 'valor_calculado_radar' | 'indisponivel';
   voceRecebeMlMotivo: string;
   netProceeds: null;
@@ -16166,6 +16235,14 @@ export function buildMlPromotionQuotePayload(params: {
     officialPercentageFee: feeResult.officialPercentageFee ?? null,
     officialFinancingAddOnFee: feeResult.officialFinancingAddOnFee ?? null,
     fixedFeeAlreadyIncludedInSaleFee: Boolean(feeResult.fixedFeeAlreadyIncludedInSaleFee),
+    fixedFeeNota: feeResult.fixedFeeAlreadyIncludedInSaleFee
+      ? 'fixed_fee positivo já está incluído em sale_fee_amount e não é somado novamente.'
+      : feeResult.officialFixedFee === 0
+        ? 'API retornou fixed_fee = 0 (sem taxa fixa embutida nesta faixa/anúncio).'
+        : 'fixed_fee não retornado ou indisponível; nenhuma taxa fixa foi somada automaticamente.',
+    feeAmountDiffFromPercentage: feeResult.feeAmountDiffFromPercentage ?? null,
+    hasFeeAmountDivergence: Boolean(feeResult.hasFeeAmountDivergence),
+    feeAmountDivergenceNota: feeResult.feeAmountDivergenceNota ?? null,
     missingFeeParams,
     billableWeightNota,
     freteFonte: shipResult.source,
@@ -16177,6 +16254,8 @@ export function buildMlPromotionQuotePayload(params: {
     freteDiscountAmount: shipResult.discountAmount,
     freteCotacaoEstimada: shipResult.isEstimatedQuote,
     freteMotivo: shipResult.reason ?? null,
+    freteCobrancaEfetivaNota:
+      'Cotação informativa da API de frete; não comprova cobrança efetiva após uma venda concluída.',
     voceRecebeMlOrigem,
     voceRecebeMlMotivo,
     netProceeds: null,

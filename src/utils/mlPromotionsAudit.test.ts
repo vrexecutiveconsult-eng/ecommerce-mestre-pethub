@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildMlListingPricesQueryParams,
   buildMlPromotionQuotePayload,
   buildMlPromotionsHeaders,
   classifyMlPromotionModality,
@@ -16,6 +17,7 @@ import {
   parseMlOfficialSellerShippingCost,
   parseOptionalNonNegativeFiniteNumber,
   parseStrictOfficialMlPromotionEntry,
+  resolveListingRealCostEconomics,
   simulatePromoPriceMetrics,
 } from './ecommerceLogic';
 
@@ -871,4 +873,485 @@ test('[FIXTURE] 49 - missingFeeParams=[billable_weight] é propagado com nota ML
   assert.equal(quote.tarifaIndisponivel, false);
   assert.equal(quote.voceRecebeMl, 62.76);
   assert.equal(quote.voceRecebeMlOrigem, 'valor_calculado_radar');
+});
+
+// 50. Nova cotação real: 345.01 / 14% / 48.30 / gross_amount 48.30 / fixed_fee 0 / frete 24.68 / 272.03
+test('[FIXTURE] 50 - valida cotação real 345.01 com fixed_fee=0, billable_weight ausente sem erro e cotação ≠ cobrança efetiva', () => {
+  const feeResult = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 48.3,
+        sale_fee_details: {
+          percentage_fee: 14,
+          fixed_fee: 0,
+          gross_amount: 48.3,
+          financing_add_on_fee: 0,
+        },
+      },
+    ],
+    price: 345.01,
+    listingTypeId: 'gold_special',
+    categoryId: 'MLB108704',
+    logisticType: 'fulfillment',
+    shippingMode: 'me2',
+    billableWeight: null,
+  });
+
+  const shipResult = parseMlOfficialSellerShippingCost({
+    apiJson: { coverage: { all_country: { list_cost: 24.68 } } },
+    freeShipping: true,
+    price: 345.01,
+    endpointSource: 'users_shipping_options_free',
+  });
+
+  const quote = buildMlPromotionQuotePayload({
+    price: 345.01,
+    feeResult,
+    shipResult,
+    currencyId: 'BRL',
+  });
+
+  assert.equal(quote.price, 345.01);
+  assert.equal(quote.officialPercentageFee, 14);
+  assert.equal(quote.officialSaleFeeAmount, 48.3);
+  assert.equal(quote.officialGrossAmount, 48.3);
+  assert.equal(quote.officialFixedFee, 0);
+  assert.equal(quote.fixedFeeAlreadyIncludedInSaleFee, false);
+  assert.match(quote.fixedFeeNota, /fixed_fee = 0/i);
+  assert.equal(quote.comissao, 48.3);
+  assert.equal(quote.hasFeeAmountDivergence, false);
+  assert.equal(quote.feeAmountDiffFromPercentage, 0);
+  assert.equal(quote.feeAmountDivergenceNota, null);
+  assert.equal(quote.freteListCost, 24.68);
+  assert.equal(quote.frete, 24.68);
+  assert.equal(quote.freteClassificacao, 'custo_operacional_vendedor');
+  assert.equal(quote.freteCotacaoEstimada, false);
+  assert.match(quote.freteCobrancaEfetivaNota, /não comprova cobrança efetiva/i);
+  assert.equal(quote.voceRecebeMl, 272.03);
+  assert.equal(quote.voceRecebeMlOrigem, 'valor_calculado_radar');
+  assert.equal(quote.netProceeds, null);
+  assert.deepEqual(quote.missingFeeParams, ['billable_weight']);
+  assert.equal(quote.tarifaIndisponivel, false);
+});
+
+// 51. sale_fee_amount já incluindo fixed_fee positivo (sem dupla contagem) + gross_amount literal
+test('[UNITÁRIO] 51 - fixed_fee positivo já incluído em sale_fee_amount não gera dupla contagem e preserva gross_amount', () => {
+  const parsed = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 14.65,
+        sale_fee_details: {
+          percentage_fee: 12,
+          fixed_fee: 6.85,
+          gross_amount: 18.2,
+          financing_add_on_fee: 0,
+        },
+      },
+    ],
+    price: 65,
+    listingTypeId: 'gold_special',
+  });
+  assert.equal(parsed.fixedFeeAlreadyIncludedInSaleFee, true);
+  assert.equal(parsed.officialFixedFee, 6.85);
+  assert.equal(parsed.officialSaleFeeAmount, 14.65);
+  assert.equal(parsed.officialGrossAmount, 18.2);
+  assert.equal(parsed.taxaFixa, 0); // nunca soma fixed_fee novamente
+  assert.equal(parsed.saleFeeAmount, 7.8); // apenas parcela percentual (12% de 65)
+  assert.equal(parsed.feeAmountDiffFromPercentage, 0);
+  assert.equal(parsed.hasFeeAmountDivergence, false);
+});
+
+// 52. Divergência entre sale_fee_amount oficial e percentual+fixa+financiamento é sinalizada, não corrigida silenciosamente
+test('[UNITÁRIO] 52 - sinaliza divergência entre sale_fee_amount e cálculo percentual sem alterar valores oficiais', () => {
+  const parsed = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 51.0,
+        sale_fee_details: {
+          percentage_fee: 14,
+          fixed_fee: 0,
+          gross_amount: 51.0,
+          financing_add_on_fee: 0,
+        },
+      },
+    ],
+    price: 345.01,
+    listingTypeId: 'gold_special',
+  });
+  assert.equal(parsed.officialSaleFeeAmount, 51.0);
+  assert.equal(parsed.officialPercentageFee, 14);
+  assert.equal(parsed.officialGrossAmount, 51.0);
+  assert.equal(parsed.saleFeeAmount, 48.3);
+  assert.equal(parsed.hasFeeAmountDivergence, true);
+  assert.equal(parsed.feeAmountDiffFromPercentage, 2.7);
+  assert.ok(parsed.feeAmountDivergenceNota && /51\.00/.test(parsed.feeAmountDivergenceNota));
+});
+
+// 53. Quando percentage_fee não vem na API, officialPercentageFee permanece null (não mistura derivado com oficial)
+test('[UNITÁRIO] 53 - preserva officialPercentageFee=null quando percentage_fee é omitido pela API', () => {
+  const parsed = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 48.3,
+        sale_fee_details: {
+          fixed_fee: 0,
+          gross_amount: 48.3,
+        },
+      },
+    ],
+    price: 345.01,
+    listingTypeId: 'gold_special',
+  });
+  assert.equal(parsed.officialPercentageFee, null);
+  assert.equal(parsed.comissaoPct, 14); // derivado usado apenas no cálculo
+  assert.equal(parsed.officialSaleFeeAmount, 48.3);
+});
+
+// 54 & 55. buildMlListingPricesQueryParams envia logísticos quando disponíveis e omite quando ausentes
+test('[UNITÁRIO] 54/55 - buildMlListingPricesQueryParams envia logistic_type e shipping_mode presentes e não inventa ausentes', () => {
+  const fullQs = buildMlListingPricesQueryParams({
+    price: 345.01,
+    categoryId: 'MLB108704',
+    listingTypeId: 'gold_special',
+    logisticType: 'fulfillment',
+    shippingMode: 'me2',
+    billableWeight: 1200,
+    currencyId: 'BRL',
+  });
+  assert.equal(fullQs.get('price'), '345.01');
+  assert.equal(fullQs.get('category_id'), 'MLB108704');
+  assert.equal(fullQs.get('listing_type_id'), 'gold_special');
+  assert.equal(fullQs.get('currency_id'), 'BRL');
+  assert.equal(fullQs.get('logistic_type'), 'fulfillment');
+  assert.equal(fullQs.get('shipping_mode'), 'me2');
+  assert.equal(fullQs.get('billable_weight'), '1200');
+
+  const minimalQs = buildMlListingPricesQueryParams({
+    price: 345.01,
+    categoryId: 'MLB108704',
+    listingTypeId: 'gold_special',
+    logisticType: '',
+    shippingMode: '',
+    billableWeight: null,
+    currencyId: 'BRL',
+  });
+  assert.equal(minimalQs.get('price'), '345.01');
+  assert.equal(minimalQs.get('category_id'), 'MLB108704');
+  assert.equal(minimalQs.get('listing_type_id'), 'gold_special');
+  assert.equal(minimalQs.get('currency_id'), 'BRL');
+  assert.equal(minimalQs.has('logistic_type'), false);
+  assert.equal(minimalQs.has('shipping_mode'), false);
+  assert.equal(minimalQs.has('billable_weight'), false);
+});
+
+// 56. Ausência de dupla cobrança de taxa fixa independente da flag fixedFeeAlreadyIncludedInSaleFee
+test('[UNITÁRIO] 56 - fixedFeeAlreadyIncludedInSaleFee nunca aciona segunda cobrança nem altera valores originais', () => {
+  const withPositiveFixed = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 14.65,
+        sale_fee_details: {
+          percentage_fee: 12,
+          fixed_fee: 6.85,
+          gross_amount: 14.65,
+        },
+      },
+    ],
+    price: 65,
+    listingTypeId: 'gold_special',
+  });
+  const withZeroFixed = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 48.3,
+        sale_fee_details: {
+          percentage_fee: 14,
+          fixed_fee: 0,
+          gross_amount: 48.3,
+        },
+      },
+    ],
+    price: 345.01,
+    listingTypeId: 'gold_special',
+  });
+
+  // Em ambos os casos taxaFixa é 0 (nunca soma fixed_fee novamente) e os valores oficiais ficam intactos
+  assert.equal(withPositiveFixed.fixedFeeAlreadyIncludedInSaleFee, true);
+  assert.equal(withPositiveFixed.officialSaleFeeAmount, 14.65);
+  assert.equal(withPositiveFixed.officialFixedFee, 6.85);
+  assert.equal(withPositiveFixed.taxaFixa, 0);
+
+  assert.equal(withZeroFixed.fixedFeeAlreadyIncludedInSaleFee, false);
+  assert.equal(withZeroFixed.officialSaleFeeAmount, 48.3);
+  assert.equal(withZeroFixed.officialFixedFee, 0);
+  assert.equal(withZeroFixed.taxaFixa, 0);
+});
+
+// 57. Consistência entre diagnóstico de lucro e cotação usando os mesmos retornos oficiais
+test('[FIXTURE] 57 - diagnóstico de lucro (resolveListingRealCostEconomics) e cotação produzem tarifa e frete consistentes sem dupla taxa fixa', () => {
+  const feeResult = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 14.65,
+        sale_fee_details: {
+          percentage_fee: 12,
+          fixed_fee: 6.85,
+          gross_amount: 14.65,
+        },
+      },
+    ],
+    price: 65,
+    listingTypeId: 'gold_special',
+    logisticType: 'fulfillment',
+    shippingMode: 'me2',
+  });
+  const shipResult = parseMlOfficialSellerShippingCost({
+    apiJson: { coverage: { all_country: { list_cost: 6.85 } } },
+    freeShipping: false,
+    price: 65,
+    endpointSource: 'users_shipping_options_free',
+  });
+
+  const quote = buildMlPromotionQuotePayload({
+    price: 65,
+    feeResult,
+    shipResult,
+    currencyId: 'BRL',
+  });
+
+  const diagEcon = resolveListingRealCostEconomics({
+    precoVenda: 65,
+    sellerSku: 'SKU-TEST',
+    itemId: 'MLB999',
+    listingTypeId: 'gold_special',
+    comissaoPctOverride: feeResult.comissaoPct,
+    taxaFixaOverride: feeResult.taxaFixa,
+    tarifaMlOverride: feeResult.saleFeeAmount,
+    freteOverride: shipResult.cost ?? undefined,
+    freteIndisponivel: false,
+    inventoryItems: [],
+  });
+
+  assert.equal(diagEcon.comissaoPct, quote.comissaoPct);
+  assert.equal(diagEcon.taxaFixa, 0);
+  assert.equal(diagEcon.tarifaMl, quote.comissao);
+  assert.equal(diagEcon.freteEstimado, quote.frete);
+  assert.equal(
+    Number((65 - diagEcon.tarifaMl - diagEcon.freteEstimado).toFixed(2)),
+    quote.voceRecebeMl
+  );
+});
+
+// 58. Preservação/omissão segura de logistic_type e shipping_mode vindos do item
+test('[UNITÁRIO] 58 - parâmetros logísticos do item são preservados na URL quando presentes e omitidos quando ausentes', () => {
+  const presentMeta = extractMlItemMetadataFromApiBody({
+    id: 'MLB777',
+    shipping: { logistic_type: 'fulfillment', mode: 'me2', free_shipping: true },
+  });
+  assert.ok(presentMeta);
+  const presentQs = buildMlListingPricesQueryParams({
+    price: 345.01,
+    categoryId: 'MLB108704',
+    listingTypeId: 'gold_special',
+    logisticType: presentMeta.logisticType || undefined,
+    shippingMode: presentMeta.shippingMode || undefined,
+    currencyId: 'BRL',
+  });
+  assert.equal(presentQs.get('logistic_type'), 'fulfillment');
+  assert.equal(presentQs.get('shipping_mode'), 'me2');
+
+  const absentMeta = extractMlItemMetadataFromApiBody({
+    id: 'MLB778',
+    shipping: { free_shipping: true },
+  });
+  assert.ok(absentMeta);
+  const absentQs = buildMlListingPricesQueryParams({
+    price: 345.01,
+    categoryId: 'MLB108704',
+    listingTypeId: 'gold_special',
+    logisticType: absentMeta.logisticType || undefined,
+    shippingMode: absentMeta.shippingMode || undefined,
+    currencyId: 'BRL',
+  });
+  assert.equal(absentQs.has('logistic_type'), false);
+  assert.equal(absentQs.has('shipping_mode'), false);
+  assert.equal(absentQs.has('billable_weight'), false);
+});
+
+const DIAG_TEST_INVENTORY = [
+  {
+    id: 'inv-diag-1',
+    usuario: 'teste',
+    contaId: 'c1',
+    sku: 'SKU-DIAG',
+    titulo: 'Produto Teste',
+    categoria: 'Ração' as const,
+    marketplace: 'Mercado Livre' as const,
+    estoqueAtual: 10,
+    custoCompra: 120,
+    statusCusto: 'Com Custo' as const,
+    pesoKg: 1,
+    impostoPct: 0,
+    precoVendaAtual: 345.01,
+    url: 'https://www.mercadolivre.com.br',
+    atualizadoEmBr: '24/12/2026',
+  },
+];
+
+// 59. Diagnóstico com listing_prices disponível segue cálculo normalmente (sem regressão em comissão, taxa fixa e frete)
+test('[FIXTURE] 59 - currentEcon e promoEcon calculam lucro normalmente quando listing_prices está disponível', () => {
+  const baseFee = parseMlListingPriceFee({
+    apiJson: [
+      {
+        listing_type_id: 'gold_special',
+        sale_fee_amount: 48.3,
+        sale_fee_details: { percentage_fee: 14, fixed_fee: 0, gross_amount: 48.3 },
+      },
+    ],
+    price: 345.01,
+    listingTypeId: 'gold_special',
+    logisticType: 'fulfillment',
+    shippingMode: 'me2',
+    billableWeight: 1200,
+  });
+  const isBaseOfficial =
+    !baseFee.tarifaIndisponivel &&
+    (baseFee.source === 'user_listing_prices' || baseFee.source === 'listing_prices');
+  const currentEcon = resolveListingRealCostEconomics({
+    precoVenda: 345.01,
+    sellerSku: 'SKU-DIAG',
+    itemId: 'MLB345',
+    listingTypeId: 'gold_special',
+    comissaoPctOverride: isBaseOfficial ? baseFee.comissaoPct : undefined,
+    taxaFixaOverride: isBaseOfficial ? baseFee.taxaFixa : undefined,
+    tarifaMlOverride: isBaseOfficial ? baseFee.saleFeeAmount : undefined,
+    freteOverride: 24.68,
+    tarifaIndisponivel: !isBaseOfficial,
+    freteIndisponivel: false,
+    inventoryItems: DIAG_TEST_INVENTORY,
+  });
+  assert.equal(currentEcon.tarifaIndisponivel, false);
+  assert.equal(currentEcon.freteIndisponivel, false);
+  assert.equal(currentEcon.tarifaMl, 48.3);
+  assert.equal(currentEcon.taxaFixa, 0);
+  assert.equal(currentEcon.freteEstimado, 24.68);
+  assert.equal(currentEcon.lucro_liquido, Number((345.01 - 120 - 48.3 - 24.68).toFixed(2)));
+});
+
+// 60. Diagnóstico com listing_prices indisponível: currentEcon recebe tarifaIndisponivel=true e bloqueia lucro
+test('[UNITÁRIO] 60 - currentEcon recebe tarifaIndisponivel=true quando listing_prices falha e não inventa lucro', () => {
+  const unavailableFee = parseMlListingPriceFee({
+    apiJson: null,
+    price: 345.01,
+    listingTypeId: 'gold_special',
+  });
+  const isBaseOfficial =
+    !unavailableFee.tarifaIndisponivel &&
+    (unavailableFee.source === 'user_listing_prices' ||
+      unavailableFee.source === 'listing_prices');
+  const currentEcon = resolveListingRealCostEconomics({
+    precoVenda: 345.01,
+    sellerSku: 'SKU-DIAG',
+    itemId: 'MLB345',
+    listingTypeId: 'gold_special',
+    comissaoPctOverride: isBaseOfficial ? unavailableFee.comissaoPct : undefined,
+    taxaFixaOverride: isBaseOfficial ? unavailableFee.taxaFixa : undefined,
+    tarifaMlOverride: isBaseOfficial ? unavailableFee.saleFeeAmount : undefined,
+    freteOverride: 24.68,
+    tarifaIndisponivel: !isBaseOfficial,
+    freteIndisponivel: false,
+    inventoryItems: DIAG_TEST_INVENTORY,
+  });
+  assert.equal(currentEcon.tarifaIndisponivel, true);
+  assert.equal(currentEcon.lucro_liquido, null);
+  assert.equal(currentEcon.margem_real, null);
+  assert.equal(currentEcon.freteEstimado, 24.68); // preserva dados disponíveis
+});
+
+// 61. Diagnóstico promocional com listing_prices indisponível: promoEcon recebe tarifaIndisponivel=true e bloqueia lucro
+test('[UNITÁRIO] 61 - promoEcon recebe tarifaIndisponivel=true quando listing_prices promocional falha', () => {
+  const promoFee = parseMlListingPriceFee({
+    apiJson: null,
+    price: 299.9,
+    listingTypeId: 'gold_pro',
+  });
+  const isPromoOfficial =
+    !promoFee.tarifaIndisponivel &&
+    (promoFee.source === 'user_listing_prices' || promoFee.source === 'listing_prices');
+  const promoEcon = resolveListingRealCostEconomics({
+    precoVenda: 299.9,
+    sellerSku: 'SKU-DIAG',
+    itemId: 'MLB345',
+    listingTypeId: 'gold_pro',
+    comissaoPctOverride: isPromoOfficial ? promoFee.comissaoPct : undefined,
+    taxaFixaOverride: isPromoOfficial ? promoFee.taxaFixa : undefined,
+    tarifaMlOverride: isPromoOfficial ? promoFee.saleFeeAmount : undefined,
+    freteOverride: 22.5,
+    tarifaIndisponivel: !isPromoOfficial,
+    freteIndisponivel: false,
+    inventoryItems: DIAG_TEST_INVENTORY,
+  });
+  assert.equal(promoEcon.tarifaIndisponivel, true);
+  assert.equal(promoEcon.lucro_liquido, null);
+  assert.equal(promoEcon.margem_real, null);
+  assert.equal(promoEcon.freteEstimado, 22.5);
+});
+
+// 62. billable_weight presente é extraído fielmente (sem confundir com peso físico) e encaminhado à URL
+test('[UNITÁRIO] 62 - extractMlItemMetadataFromApiBody extrai billable_weight sem confundir com weight físico', () => {
+  const metaWithBillable = extractMlItemMetadataFromApiBody({
+    id: 'MLB555',
+    weight: 999,
+    shipping: {
+      logistic_type: 'fulfillment',
+      mode: 'me2',
+      billable_weight: 1450,
+    },
+  });
+  assert.ok(metaWithBillable);
+  assert.equal(metaWithBillable.billableWeight, 1450);
+
+  const qs = buildMlListingPricesQueryParams({
+    price: 345.01,
+    categoryId: 'MLB108704',
+    listingTypeId: 'gold_special',
+    logisticType: metaWithBillable.logisticType || undefined,
+    shippingMode: metaWithBillable.shippingMode || undefined,
+    billableWeight: metaWithBillable.billableWeight,
+    currencyId: 'BRL',
+  });
+  assert.equal(qs.get('billable_weight'), '1450');
+  assert.equal(qs.get('logistic_type'), 'fulfillment');
+  assert.equal(qs.get('shipping_mode'), 'me2');
+});
+
+// 63. billable_weight ausente (mesmo com weight físico presente) permanece null e é omitido da URL
+test('[UNITÁRIO] 63 - ausência de billable_weight não usa weight físico nem zero e é omitida da URL', () => {
+  const metaWithoutBillable = extractMlItemMetadataFromApiBody({
+    id: 'MLB556',
+    weight: 850,
+    shipping: { logistic_type: 'drop_off', mode: 'me2' },
+  });
+  assert.ok(metaWithoutBillable);
+  assert.equal(metaWithoutBillable.billableWeight, null);
+
+  const qs = buildMlListingPricesQueryParams({
+    price: 345.01,
+    categoryId: 'MLB108704',
+    listingTypeId: 'gold_special',
+    logisticType: metaWithoutBillable.logisticType || undefined,
+    shippingMode: metaWithoutBillable.shippingMode || undefined,
+    billableWeight: metaWithoutBillable.billableWeight,
+    currencyId: 'BRL',
+  });
+  assert.equal(qs.has('billable_weight'), false);
+  assert.equal(qs.get('logistic_type'), 'drop_off');
+  assert.equal(qs.get('shipping_mode'), 'me2');
 });
